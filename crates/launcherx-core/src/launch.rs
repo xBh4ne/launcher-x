@@ -301,8 +301,12 @@ mod tests {
             LaunchMode::Steam,
         );
         game.app_id = Some("10".into());
+        // Tests must not depend on Steam being installed on the host.
+        let dir = tempfile::tempdir().unwrap();
+        let steam = dir.path().join("steam");
+        fs::write(&steam, b"").unwrap();
         let settings = Settings {
-            steam_binary: Some(PathBuf::from("/usr/bin/steam")),
+            steam_binary: Some(steam),
             ..Default::default()
         };
         let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();

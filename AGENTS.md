@@ -21,6 +21,8 @@ accounts, no logins, no game installation/update management.
 - Repo is private for now; do not publish or change visibility.
 - Keep GTK/Libadwaita feature flags at `v4_22` / `v1_9`: CI runs on Ubuntu
   with GTK 4.22 and Libadwaita 1.9, while local dev may use newer versions.
+- Tests must be self-contained: never depend on host binaries such as
+  `/usr/bin/steam` existing.
 - Imports are **local-data only** (manifests/install logs/folders). Do not add
   account-based or network-required import paths.
 - Games without online-fix must keep launching normally; fix handling must be
