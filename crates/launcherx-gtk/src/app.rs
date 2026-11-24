@@ -639,17 +639,16 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     let button = gtk::Button::builder()
         .css_classes(["game-tile", "card"])
         .tooltip_text("Left click: play · Right click: edit")
-        .hexpand(true)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
         .build();
     button.set_widget_name(&game.id);
 
     let box_ = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
-        .halign(gtk::Align::Fill)
-        .valign(gtk::Align::Fill)
-        .hexpand(true)
-        .vexpand(true)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
         .build();
 
     let generation = Rc::new(Cell::new(0u64));
@@ -659,10 +658,8 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .content_fit(gtk::ContentFit::Cover)
                 .width_request(150)
                 .height_request(225)
-                .hexpand(true)
-                .vexpand(true)
-                .halign(gtk::Align::Fill)
-                .valign(gtk::Align::Fill)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
                 .css_classes(["game-cover"])
                 .build();
             animated::apply(&picture, &path, animated, &generation);
@@ -674,8 +671,6 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .icon_size(gtk::IconSize::Large)
                 .width_request(150)
                 .height_request(225)
-                .hexpand(true)
-                .vexpand(true)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
                 .css_classes(["game-cover"])
@@ -711,7 +706,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     let edit_id = game.id.clone();
     let edit_ui = ui.clone();
     let click = gtk::GestureClick::builder().button(0).build();
-    click.connect_pressed(move |gesture, _, _, _| match gesture.button() {
+    click.connect_pressed(move |gesture, _, _, _| match gesture.current_button() {
         1 => ui_click.launch_game(&launch_id),
         3 => dialogs::open_editor(edit_ui.clone(), &edit_id),
         _ => {}
@@ -740,8 +735,8 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
             let cover = gtk::Picture::builder()
                 .file(&gio::File::for_path(&path))
                 .content_fit(gtk::ContentFit::Cover)
-                .width_request(36)
-                .height_request(54)
+                .width_request(56)
+                .height_request(84)
                 .css_classes(["game-cover"])
                 .build();
             row.add_prefix(&cover);
@@ -749,7 +744,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
         None => {
             let icon = gtk::Image::builder()
                 .icon_name("applications-games-symbolic")
-                .pixel_size(36)
+                .pixel_size(56)
                 .build();
             row.add_prefix(&icon);
         }
@@ -773,7 +768,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
     let click_id = game.id.clone();
     let click = gtk::GestureClick::builder().button(0).build();
     click.connect_pressed(move |gesture, _, _, _| {
-        if gesture.button() == 3 {
+        if gesture.current_button() == 3 {
             dialogs::open_editor(click_ui.clone(), &click_id);
         }
     });

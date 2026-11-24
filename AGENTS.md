@@ -50,7 +50,8 @@ accounts, no logins, no game installation/update management.
   win. Reference behaviour comes from `onlinefix-linux`.
 - Covers: static and animated are stored separately; the UI can switch between
   them. Animated WebP/APNG frames are advanced manually as `gdk::Texture`
-  because GTK 4 cannot render `PixbufAnimation` directly.
+  because GTK 4 cannot render `PixbufAnimation` directly. Tiles and list rows
+  use a fixed 2:3 cover aspect ratio so covers stay compact and uniform.
 - Game grid is the default Cartridges-style view; a compact list view is also
   available from the header toggle. Left click launches, right click opens the
   game editor, in both views.
