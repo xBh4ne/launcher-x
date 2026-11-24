@@ -959,18 +959,6 @@ pub fn open_settings(ui: Rc<Ui>) {
         });
     }
     fix_group.add(&ensure_switch);
-    let overlay_switch = adw::SwitchRow::builder()
-        .title("Steam overlay in Proton games")
-        .active(settings.use_steam_overlay)
-        .build();
-    {
-        let ui = ui.clone();
-        overlay_switch.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.use_steam_overlay = row.is_active();
-            persist(&ui);
-        });
-    }
-    fix_group.add(&overlay_switch);
     page.add(&fix_group);
 
     let cover_group = adw::PreferencesGroup::builder()

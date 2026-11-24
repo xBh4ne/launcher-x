@@ -122,8 +122,9 @@ WINEDLLOVERRIDES=winmm=n,b;version=n,b;...
 The override list is detected again at launch time, so updating a fix does not
 require a rescan. User overrides entered in the game editor are merged on top.
 Games without a fix keep their normal Steam/Epic/native launch mode and still
-work. If needed, Steam can be started automatically before the game and the
-Steam overlay can be enabled for umu games (both off/limited by default).
+work. If needed, Steam can be started automatically before the game. The old
+`STEAM_OVERLAY` override is not used: it made the overlay fail to load on
+some Proton builds.
 
 ### Files and directories
 

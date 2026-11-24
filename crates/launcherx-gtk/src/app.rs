@@ -575,6 +575,7 @@ impl Ui {
         let dirs = state.dirs.clone();
         drop(state);
 
+        tracing::info!("launch requested: {} ({})", game.name, game.id);
         let tx = self.tx.clone();
         let id = game.id.clone();
         let name = game.name.clone();
@@ -815,19 +816,33 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     box_.append(&badge);
     button.set_child(Some(&box_));
 
-    // Left click uses GtkButton's own `clicked` signal, which is never
-    // swallowed by other controllers. A right-only gesture handles editing.
-    let ui_click = ui.clone();
-    let launch_id = game.id.clone();
-    button.connect_clicked(move |_| ui_click.launch_game(&launch_id));
-
-    let edit_ui = ui.clone();
-    let edit_id = game.id.clone();
-    let right_click = gtk::GestureClick::builder().button(3).build();
-    right_click.connect_pressed(move |_, _, _, _| {
-        dialogs::open_editor(edit_ui.clone(), &edit_id);
+    // A legacy controller in the capture phase sees the raw button press
+    // before GtkButton/GtkListBoxRow consume it, so mouse actions are reliable.
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let press_ui = ui.clone();
+    let press_id = game.id.clone();
+    controller.connect_event(move |_, event| {
+        if event.event_type() == gtk::gdk::EventType::ButtonPress
+            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
+        {
+            match button.button() {
+                1 => {
+                    tracing::info!("tile left-click: launching {press_id}");
+                    press_ui.launch_game(&press_id);
+                    return glib::Propagation::Stop;
+                }
+                3 => {
+                    tracing::info!("tile right-click: editing {press_id}");
+                    dialogs::open_editor(press_ui.clone(), &press_id);
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
+            }
+        }
+        glib::Propagation::Proceed
     });
-    button.add_controller(right_click);
+    button.add_controller(controller);
 
     let child = gtk::FlowBoxChild::new();
     child.set_child(Some(&button));
@@ -876,17 +891,31 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
     edit.connect_clicked(move |_| dialogs::open_editor(edit_ui.clone(), &edit_id));
     row.add_suffix(&edit);
 
-    let play_ui = ui.clone();
-    let play_id = game.id.clone();
-    row.connect_activated(move |_| play_ui.launch_game(&play_id));
-
-    let click_ui = ui.clone();
-    let click_id = game.id.clone();
-    let right_click = gtk::GestureClick::builder().button(3).build();
-    right_click.connect_pressed(move |_, _, _, _| {
-        dialogs::open_editor(click_ui.clone(), &click_id);
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let press_ui = ui.clone();
+    let press_id = game.id.clone();
+    controller.connect_event(move |_, event| {
+        if event.event_type() == gtk::gdk::EventType::ButtonPress
+            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
+        {
+            match button.button() {
+                1 => {
+                    tracing::info!("tile left-click: launching {press_id}");
+                    press_ui.launch_game(&press_id);
+                    return glib::Propagation::Stop;
+                }
+                3 => {
+                    tracing::info!("tile right-click: editing {press_id}");
+                    dialogs::open_editor(press_ui.clone(), &press_id);
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
+            }
+        }
+        glib::Propagation::Proceed
     });
-    row.add_controller(right_click);
+    row.add_controller(controller);
     row
 }
 

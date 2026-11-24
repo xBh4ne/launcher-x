@@ -150,9 +150,6 @@ impl LaunchPlan {
                 env.entry("WINEPREFIX".into())
                     .or_insert_with(|| prefix.display().to_string());
                 env.entry("GAMEID".into()).or_insert(game_id);
-                if settings.use_steam_overlay && !env.contains_key("STEAM_OVERLAY") {
-                    env.insert("STEAM_OVERLAY".into(), "1".into());
-                }
                 let mut args = vec![executable.display().to_string()];
                 args.extend(arguments);
                 Self {
