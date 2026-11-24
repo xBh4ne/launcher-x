@@ -68,6 +68,10 @@ pub fn discover() -> Vec<ProtonInstallation> {
             home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"),
         ]);
     }
+    if let Some(home) = dirs::home_dir() {
+        // The native Epic launcher ships GE-Proton builds here.
+        roots.push(home.join(".local/share/com.epicgames.eglv2/compat/runtime"));
+    }
     roots.extend([
         PathBuf::from("/usr/share/steam/compatibilitytools.d"),
         PathBuf::from("/usr/lib/steam/compatibilitytools.d"),

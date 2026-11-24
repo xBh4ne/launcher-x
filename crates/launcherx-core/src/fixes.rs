@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 const MAX_FILES: usize = 4000;
 const MAX_DEPTH: usize = 2;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OnlineFixInfo {
     /// At least one online-fix/steamfix marker was found.
     pub detected: bool,
@@ -30,6 +30,8 @@ pub struct OnlineFixInfo {
     /// Files that identified the fix.
     pub markers: Vec<String>,
     pub fix_dir: Option<PathBuf>,
+    /// The ini file holding RealAppId/FakeAppId, if any.
+    pub ini_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,7 +99,7 @@ pub fn detect(exe_dir: &Path, game_root: Option<&Path>) -> OnlineFixInfo {
         }
     }
 
-    let (app_id, fake_app_id) = parse_app_ids(&files, exe_dir);
+    let (app_id, fake_app_id, ini_path) = parse_app_ids(&files, exe_dir);
     let overrides = build_overrides(dlls.iter().map(String::as_str));
 
     OnlineFixInfo {
@@ -108,6 +110,7 @@ pub fn detect(exe_dir: &Path, game_root: Option<&Path>) -> OnlineFixInfo {
         dlls: dlls.into_iter().collect(),
         markers,
         fix_dir,
+        ini_path,
     }
 }
 
@@ -230,9 +233,13 @@ pub fn merge_overrides(existing: &str, extra: &str) -> String {
     entries.into_values().collect::<Vec<_>>().join(";")
 }
 
-fn parse_app_ids(files: &[FoundFile], exe_dir: &Path) -> (Option<String>, Option<String>) {
+fn parse_app_ids(
+    files: &[FoundFile],
+    exe_dir: &Path,
+) -> (Option<String>, Option<String>, Option<PathBuf>) {
     let mut real_id = None;
     let mut fake_id = None;
+    let mut ini_path = None;
 
     for file in files {
         if !file.name.ends_with(".ini") {
@@ -247,6 +254,13 @@ fn parse_app_ids(files: &[FoundFile], exe_dir: &Path) -> (Option<String>, Option
         let Ok(ini) = ini::Ini::load_from_str(&text) else {
             continue;
         };
+        if ini_path.is_none()
+            && ini
+                .section(Some("Main"))
+                .is_some_and(|section| section.get("FakeAppId").is_some())
+        {
+            ini_path = Some(file.path.clone());
+        }
         for section in ["onlinefix linux", "main"] {
             if let Some(values) = find_section(&ini, section) {
                 if real_id.is_none() {
@@ -285,7 +299,7 @@ fn parse_app_ids(files: &[FoundFile], exe_dir: &Path) -> (Option<String>, Option
         }
     }
 
-    (real_id, fake_id)
+    (real_id, fake_id, ini_path)
 }
 
 fn find_section(ini: &ini::Ini, section_name: &str) -> Option<(Option<String>, Option<String>)> {
@@ -316,6 +330,56 @@ fn is_app_id(value: &str) -> bool {
         && value != "0"
         && value.chars().all(|ch| ch.is_ascii_digit())
         && value.len() <= 10
+}
+
+/// Swaps `[Main] RealAppId` to the fake id before launch, exactly like
+/// onlinefix-linux does. The original id is kept in `[OnlineFix Linux]` so
+/// repeated launches stay stable.
+pub fn patch_for_launch(info: &OnlineFixInfo) -> Result<bool, String> {
+    let (Some(path), Some(fake_id), Some(real_id)) =
+        (&info.ini_path, &info.fake_app_id, &info.app_id)
+    else {
+        return Ok(false);
+    };
+    if fake_id == real_id {
+        return Ok(false);
+    }
+    // The reference launcher only patches steamfix.ini, never OnlineFix.ini.
+    if !path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("steamfix.ini"))
+    {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut ini = ini::Ini::load_from_str(&text).map_err(|error| error.to_string())?;
+    let main_real = ini
+        .section(Some("Main"))
+        .and_then(|section| section.get("RealAppId"))
+        .unwrap_or_default()
+        .trim()
+        .trim_matches(['\'', '"'])
+        .to_string();
+    let stored_real = ini
+        .section(Some("OnlineFix Linux"))
+        .and_then(|section| section.get("RealAppId"))
+        .map(str::trim)
+        .unwrap_or_default();
+    if stored_real.is_empty() && !main_real.is_empty() {
+        ini.set_to(Some("OnlineFix Linux"), "RealAppId".to_string(), main_real);
+    }
+    let current = ini
+        .section(Some("Main"))
+        .and_then(|section| section.get("RealAppId"))
+        .map(str::trim)
+        .unwrap_or_default();
+    if current != fake_id {
+        ini.set_to(Some("Main"), "RealAppId".to_string(), fake_id.clone());
+        ini.write_to_file(path).map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use thiserror::Error;
 
-use crate::fixes;
+use crate::fixes::{self, OnlineFixInfo};
 use crate::import::epic;
 use crate::model::{Game, LaunchMode, Source, meta};
 use crate::paths::AppDirs;
@@ -47,6 +47,8 @@ pub struct LaunchPlan {
     pub env: BTreeMap<String, String>,
     pub working_dir: Option<PathBuf>,
     pub mode: LaunchMode,
+    /// Online-fix metadata used to patch the ini right before spawning.
+    pub fix: Option<OnlineFixInfo>,
 }
 
 impl LaunchPlan {
@@ -58,16 +60,20 @@ impl LaunchPlan {
             env.insert(key.clone(), value.clone());
         }
 
-        // Online-fix overrides must reflect the current files; a rescan of the
+        // Online-fix data must reflect the current files; a rescan of the
         // install folder can happen between library scans and launching.
-        let fix_overrides = match &game.executable {
+        let fix_info = match &game.executable {
             Some(exe) if exe.is_file() => {
                 let exe_dir = exe.parent().unwrap_or(Path::new("."));
                 let root = game.meta_path(meta::ROOT).or_else(|| game.location());
-                fixes::overrides_for(exe_dir, root.as_deref())
+                Some(fixes::detect(exe_dir, root.as_deref()))
             }
-            _ => String::new(),
+            _ => None,
         };
+        let fix_overrides = fix_info
+            .as_ref()
+            .map(|info| info.overrides.clone())
+            .unwrap_or_default();
         if !fix_overrides.is_empty() && !env.contains_key("WINEDLLOVERRIDES") {
             env.insert(
                 "WINEDLLOVERRIDES".to_string(),
@@ -82,6 +88,41 @@ impl LaunchPlan {
                 "WINEDLLOVERRIDES".to_string(),
                 fixes::merge_overrides(&current, &game.overrides),
             );
+        }
+
+        if game.online_fix {
+            // Matches onlinefix-linux: disable Wine's DXVK builtins so the
+            // fix's native DLLs are used, and keep Proton quiet.
+            const DX_OVERRIDES: &str = "d3d11=n;d3d10=n;d3d10core=n;dxgi=n;openvr_api_dxvk=n;d3d12=n;d3d12core=n;d3d9=n;d3d8=n;";
+            let current = env.get("WINEDLLOVERRIDES").cloned().unwrap_or_default();
+            env.insert(
+                "WINEDLLOVERRIDES".to_string(),
+                fixes::merge_overrides(DX_OVERRIDES, &current),
+            );
+            env.entry("WINEDEBUG".into()).or_insert("-all".into());
+            if let Some(home) = dirs::home_dir() {
+                let steam = home.join(".steam/steam");
+                env.entry("STEAM_COMPAT_CLIENT_INSTALL_PATH".into())
+                    .or_insert_with(|| steam.display().to_string());
+                if settings.use_steam_overlay {
+                    let preload = format!(
+                        ":{}:{}{}",
+                        steam.join("ubuntu12_32/gameoverlayrenderer.so").display(),
+                        steam.join("ubuntu12_64/gameoverlayrenderer.so").display(),
+                        env.get("LD_PRELOAD")
+                            .map(|value| format!(":{value}"))
+                            .unwrap_or_default()
+                    );
+                    env.insert("LD_PRELOAD".into(), preload);
+                    env.insert("ENABLE_VK_LAYER_VALVE_steam_overlay_1".into(), "1".into());
+                    if let Some(fake) = fix_info
+                        .as_ref()
+                        .and_then(|info| info.fake_app_id.as_deref())
+                    {
+                        env.insert("SteamOverlayGameId".into(), fake.to_string());
+                    }
+                }
+            }
         }
 
         let arguments = split_arguments(&game.arguments)?;
@@ -100,6 +141,7 @@ impl LaunchPlan {
                     env,
                     working_dir: game.working_dir.clone(),
                     mode: game.launch_mode,
+                    fix: fix_info.clone(),
                 }
             }
             LaunchMode::Epic => {
@@ -123,6 +165,7 @@ impl LaunchPlan {
                     env,
                     working_dir: None,
                     mode: game.launch_mode,
+                    fix: fix_info.clone(),
                 }
             }
             LaunchMode::Umu => {
@@ -141,20 +184,52 @@ impl LaunchPlan {
                     }
                     dirs.prefixes_dir().join(slugify(&game.id))
                 });
-                let game_id = format!(
-                    "umu-{}",
-                    slugify(game.app_id.as_deref().unwrap_or(&game.id))
-                );
-                env.entry("PROTONPATH".into())
-                    .or_insert_with(|| installation.path.display().to_string());
-                env.entry("WINEPREFIX".into())
-                    .or_insert_with(|| prefix.display().to_string());
-                env.entry("GAMEID".into()).or_insert(game_id);
-                let mut args = vec![executable.display().to_string()];
+                let mut args = Vec::new();
+                let program = if game.online_fix {
+                    // Mirror onlinefix-linux: call Proton directly instead of
+                    // going through umu, with the exact environment it uses.
+                    let proton_exe = installation.path.join("proton");
+                    if !proton_exe.is_file() {
+                        return Err(LaunchError::Proton(proton::ProtonError::InvalidConfigured(
+                            installation.path.clone(),
+                        )));
+                    }
+                    let _ = fs::create_dir_all(&prefix);
+                    env.remove("GAMEID");
+                    env.remove("PROTONPATH");
+                    env.remove("WINEPREFIX");
+                    env.entry("STEAM_COMPAT_DATA_PATH".into())
+                        .or_insert_with(|| prefix.display().to_string());
+                    env.entry("PROTON_USE_WINED3D".into())
+                        .or_insert("false".into());
+                    env.entry("PROTON_ENABLE_WAYLAND".into())
+                        .or_insert("false".into());
+                    args.push("run".to_string());
+                    args.push(executable.display().to_string());
+                    proton_exe
+                } else {
+                    let fix_id = fix_info
+                        .as_ref()
+                        .and_then(|info| info.fake_app_id.as_deref())
+                        .map(str::to_string);
+                    let game_id = format!(
+                        "umu-{}",
+                        slugify(&fix_id.unwrap_or_else(|| {
+                            game.app_id.clone().unwrap_or_else(|| game.id.clone())
+                        }))
+                    );
+                    env.entry("PROTONPATH".into())
+                        .or_insert_with(|| installation.path.display().to_string());
+                    env.entry("WINEPREFIX".into())
+                        .or_insert_with(|| prefix.display().to_string());
+                    env.entry("GAMEID".into()).or_insert(game_id);
+                    args.push(executable.display().to_string());
+                    umu
+                };
                 args.extend(arguments);
                 Self {
                     game_id: game.id.clone(),
-                    program: umu,
+                    program,
                     args,
                     env,
                     working_dir: Some(
@@ -164,6 +239,7 @@ impl LaunchPlan {
                             .unwrap_or_else(|| dirs.data_dir.clone()),
                     ),
                     mode: game.launch_mode,
+                    fix: fix_info.clone(),
                 }
             }
             LaunchMode::Native => {
@@ -186,6 +262,7 @@ impl LaunchPlan {
                             .unwrap_or_else(|| dirs.data_dir.clone()),
                     ),
                     mode: game.launch_mode,
+                    fix: fix_info.clone(),
                 }
             }
         };
@@ -199,6 +276,13 @@ impl LaunchPlan {
 
     /// Starts the process, redirecting its output to the launcher log file.
     pub fn spawn(&self, dirs: &AppDirs) -> Result<u32, LaunchError> {
+        if let Some(fix) = &self.fix {
+            match fixes::patch_for_launch(fix) {
+                Ok(true) => tracing::info!("patched online-fix ini: swapped RealAppId to fake id"),
+                Ok(false) => {}
+                Err(error) => tracing::warn!("could not patch online-fix ini: {error}"),
+            }
+        }
         let log_dir = dirs.logs_dir();
         fs::create_dir_all(&log_dir).map_err(|error| LaunchError::Log(error.to_string()))?;
         let log = OpenOptions::new()

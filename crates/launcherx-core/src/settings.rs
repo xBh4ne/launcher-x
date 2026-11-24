@@ -85,6 +85,8 @@ pub struct Settings {
     /// `None` uses the application data directory.
     pub local_prefix_dir: Option<PathBuf>,
     pub ensure_steam_for_onlinefix: bool,
+    /// Enable the Steam overlay for online-fix games (follows onlinefix-linux).
+    pub use_steam_overlay: bool,
     pub download_covers: bool,
     pub cover_type: CoverType,
     pub view_mode: ViewMode,
@@ -110,6 +112,7 @@ impl Default for Settings {
             local_library_dirs: Vec::new(),
             local_prefix_dir: None,
             ensure_steam_for_onlinefix: true,
+            use_steam_overlay: true,
             download_covers: true,
             cover_type: CoverType::Static,
             view_mode: ViewMode::Grid,

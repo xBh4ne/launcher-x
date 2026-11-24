@@ -122,9 +122,10 @@ WINEDLLOVERRIDES=winmm=n,b;version=n,b;...
 The override list is detected again at launch time, so updating a fix does not
 require a rescan. User overrides entered in the game editor are merged on top.
 Games without a fix keep their normal Steam/Epic/native launch mode and still
-work. If needed, Steam can be started automatically before the game. The old
-`STEAM_OVERLAY` override is not used: it made the overlay fail to load on
-some Proton builds.
+work. Steam is started automatically when needed, and the Steam overlay is enabled
+by default for online-fix games using the same `LD_PRELOAD` /
+`SteamOverlayGameId` setup as onlinefix-linux. The bogus `STEAM_OVERLAY=1`
+variable is not used: it made the overlay fail to load (`err 126`).
 
 ### Files and directories
 

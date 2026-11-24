@@ -81,6 +81,13 @@ fn check_launch(id: &str) {
     );
     println!("Executable: {:?}", game.executable);
     println!("Online-fix: {}, app id: {:?}", game.online_fix, game.app_id);
+    for install in launcherx_core::proton::discover() {
+        println!(
+            "Proton found: {} -> {}",
+            install.label(),
+            install.path.display()
+        );
+    }
     match LaunchPlan::build(game, &settings, &dirs) {
         Ok(plan) => {
             println!("Command: {}", plan.command_line());
