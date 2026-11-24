@@ -18,11 +18,26 @@ struct Args {
     /// Open the Preferences dialog on startup (useful for debugging).
     #[arg(long)]
     preferences: bool,
+    /// Print the resolved launch command for a game id and exit.
+    #[arg(long, value_name = "GAME_ID")]
+    check: Option<String>,
+    /// Launch a game directly and print the result (for debugging).
+    #[arg(long, value_name = "GAME_ID")]
+    launch: Option<String>,
 }
 
 fn main() {
     let args = Args::parse();
     init_logging();
+
+    if let Some(id) = &args.check {
+        check_launch(id);
+        return;
+    }
+    if let Some(id) = &args.launch {
+        launch_now(id);
+        return;
+    }
 
     let application = adw::Application::new(Some(APP_ID), gio::ApplicationFlags::default());
     application.connect_activate(move |app| app::activate(app, args.scan, args.preferences));
@@ -42,5 +57,63 @@ fn init_logging() {
         .is_err()
     {
         eprintln!("Launcher X {VERSION}: logging already initialized");
+    }
+}
+
+fn check_launch(id: &str) {
+    use launcherx_core::launch::LaunchPlan;
+    use launcherx_core::library::Library;
+    use launcherx_core::paths::AppDirs;
+    use launcherx_core::settings;
+
+    let dirs = AppDirs::system();
+    let settings = settings::load_settings(&dirs.settings_file()).settings;
+    let library = Library::open(dirs.library_file()).library;
+    let Some(game) = library.game(id) else {
+        println!("Game \"{id}\" is not in the library");
+        return;
+    };
+    println!("Game: {} ({})", game.name, game.id);
+    println!(
+        "Source: {}, launch mode: {}",
+        game.source.label(),
+        game.launch_mode.label()
+    );
+    println!("Executable: {:?}", game.executable);
+    println!("Online-fix: {}, app id: {:?}", game.online_fix, game.app_id);
+    match LaunchPlan::build(game, &settings, &dirs) {
+        Ok(plan) => {
+            println!("Command: {}", plan.command_line());
+            println!("Working dir: {:?}", plan.working_dir);
+            for (key, value) in &plan.env {
+                println!("  {key}={value}");
+            }
+        }
+        Err(error) => println!("Launch error: {error}"),
+    }
+}
+
+fn launch_now(id: &str) {
+    use launcherx_core::launch::{self, LaunchPlan};
+    use launcherx_core::library::Library;
+    use launcherx_core::paths::AppDirs;
+    use launcherx_core::settings;
+
+    let dirs = AppDirs::system();
+    let settings = settings::load_settings(&dirs.settings_file()).settings;
+    let library = Library::open(dirs.library_file()).library;
+    let Some(game) = library.game(id) else {
+        println!("Game \"{id}\" is not in the library");
+        return;
+    };
+    if game.online_fix {
+        println!("ensure Steam: {:?}", launch::ensure_steam(&settings));
+    }
+    match LaunchPlan::build(game, &settings, &dirs).and_then(|plan| {
+        println!("command: {}", plan.command_line());
+        plan.spawn(&dirs)
+    }) {
+        Ok(pid) => println!("started pid {pid}"),
+        Err(error) => println!("launch error: {error}"),
     }
 }

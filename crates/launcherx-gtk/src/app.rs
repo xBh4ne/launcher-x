@@ -73,6 +73,7 @@ pub struct Ui {
     pub category_list: gtk::ListBox,
     pub add_button: gtk::Button,
     pub scan_button: gtk::Button,
+    pub covers_button: gtk::Button,
     pub preferences_button: gtk::Button,
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
@@ -161,6 +162,11 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .tooltip_text("Rescan installed games")
         .build();
     header.pack_start(&scan_button);
+    let covers_button = gtk::Button::builder()
+        .icon_name("folder-pictures-symbolic")
+        .tooltip_text("Refresh all covers")
+        .build();
+    header.pack_start(&covers_button);
 
     let view_group = adw::ToggleGroup::builder().build();
     for (name, icon, tooltip) in [
@@ -338,6 +344,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         category_list,
         add_button,
         scan_button,
+        covers_button,
         preferences_button,
         about_button,
         quit_button,
@@ -387,6 +394,9 @@ impl Ui {
         let ui = self.clone();
         self.scan_button
             .connect_clicked(move |_| ui.start_scan(true));
+        let ui = self.clone();
+        self.covers_button
+            .connect_clicked(move |_| ui.refresh_covers());
 
         let ui = self.clone();
         self.sidebar_toggle.connect_toggled(move |button| {
@@ -686,6 +696,22 @@ impl Ui {
         }
     }
 
+    /// Drops every stored cover path and downloads them again using the
+    /// currently selected cover type (static or animated).
+    pub fn refresh_covers(self: &Rc<Self>) {
+        let games = {
+            let mut state = self.state.borrow_mut();
+            for game in state.library.games_mut() {
+                game.cover = None;
+            }
+            let _ = state.library.save();
+            state.library.games().to_vec()
+        };
+        self.toast(&format!("Refreshing {} covers…", games.len()));
+        self.rebuild();
+        self.start_cover_download(games);
+    }
+
     fn add_library_folder(self: &Rc<Self>) {
         let ui = self.clone();
         let dialog = gtk::FileDialog::builder()
@@ -789,17 +815,19 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     box_.append(&badge);
     button.set_child(Some(&box_));
 
+    // Left click uses GtkButton's own `clicked` signal, which is never
+    // swallowed by other controllers. A right-only gesture handles editing.
     let ui_click = ui.clone();
     let launch_id = game.id.clone();
-    let edit_id = game.id.clone();
+    button.connect_clicked(move |_| ui_click.launch_game(&launch_id));
+
     let edit_ui = ui.clone();
-    let click = gtk::GestureClick::builder().button(0).build();
-    click.connect_pressed(move |gesture, _, _, _| match gesture.current_button() {
-        1 => ui_click.launch_game(&launch_id),
-        3 => dialogs::open_editor(edit_ui.clone(), &edit_id),
-        _ => {}
+    let edit_id = game.id.clone();
+    let right_click = gtk::GestureClick::builder().button(3).build();
+    right_click.connect_pressed(move |_, _, _, _| {
+        dialogs::open_editor(edit_ui.clone(), &edit_id);
     });
-    button.add_controller(click);
+    button.add_controller(right_click);
 
     let child = gtk::FlowBoxChild::new();
     child.set_child(Some(&button));
@@ -854,13 +882,11 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
 
     let click_ui = ui.clone();
     let click_id = game.id.clone();
-    let click = gtk::GestureClick::builder().button(0).build();
-    click.connect_pressed(move |gesture, _, _, _| {
-        if gesture.current_button() == 3 {
-            dialogs::open_editor(click_ui.clone(), &click_id);
-        }
+    let right_click = gtk::GestureClick::builder().button(3).build();
+    right_click.connect_pressed(move |_, _, _, _| {
+        dialogs::open_editor(click_ui.clone(), &click_id);
     });
-    row.add_controller(click);
+    row.add_controller(right_click);
     row
 }
 

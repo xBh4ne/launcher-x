@@ -78,7 +78,9 @@ cargo build --release -p launcher-x
 ```
 
 Useful flags: `launcher-x --scan` forces a rescan on startup and
-`launcher-x --preferences` opens Preferences directly.
+`launcher-x --preferences` opens Preferences directly, `--check <game-id>`
+prints the resolved launch command and `--launch <game-id>` starts a game
+directly (both useful when debugging a launch).
 
 ## Usage
 
