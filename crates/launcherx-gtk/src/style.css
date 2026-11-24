@@ -1,21 +1,10 @@
-.game-tile {
-  padding: 4px;
-  border-radius: 12px;
-  background: transparent;
-}
-
-.game-tile:hover {
-  background: alpha(currentColor, 0.06);
-}
-
-.game-tile:active {
-  background: alpha(currentColor, 0.12);
+.no-hover > flowboxchild:hover {
+  background-color: transparent;
 }
 
 .grid-cover {
-  /* The parent card fixes the size; the image never decides it. */
-  min-width: 150px;
-  min-height: 225px;
+  min-width: 180px;
+  min-height: 270px;
   border-radius: 10px;
   background-color: #242424;
   box-shadow: 0 2px 8px alpha(black, 0.25);

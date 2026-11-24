@@ -261,6 +261,8 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .valign(gtk::Align::Start)
         .hexpand(true)
         .homogeneous(true)
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["no-hover"])
         .min_children_per_line(1)
         .max_children_per_line(24)
         .column_spacing(14)
@@ -744,7 +746,7 @@ impl Ui {
 
 fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
     let button = gtk::Button::builder()
-        .css_classes(["game-tile", "card"])
+        .css_classes(["card"])
         .tooltip_text("Left click: play · Right click: edit")
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Start)
@@ -763,8 +765,8 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
         Some(path) => {
             let picture = gtk::Picture::builder()
                 .content_fit(gtk::ContentFit::Cover)
-                .width_request(150)
-                .height_request(225)
+                .width_request(180)
+                .height_request(270)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
                 .css_classes(["grid-cover"])
@@ -776,8 +778,8 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
             let placeholder = gtk::Image::builder()
                 .icon_name("applications-games-symbolic")
                 .icon_size(gtk::IconSize::Large)
-                .width_request(150)
-                .height_request(225)
+                .width_request(180)
+                .height_request(270)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
                 .css_classes(["grid-cover"])
@@ -838,8 +840,15 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     });
     button.add_controller(controller);
 
+    // Single clamp like Cartridges: no visible nested container on hover.
+    let clamp = adw::Clamp::builder()
+        .child(&button)
+        .maximum_size(180)
+        .build();
+    clamp.set_unit(adw::LengthUnit::Px);
+
     let child = gtk::FlowBoxChild::new();
-    child.set_child(Some(&button));
+    child.set_child(Some(&clamp));
     child
 }
 

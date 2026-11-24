@@ -20,8 +20,8 @@ use gtk::gdk_pixbuf::prelude::*;
 use gtk::gdk_pixbuf::{InterpType, Pixbuf, PixbufAnimation, PixbufAnimationIter};
 
 const MIN_DELAY: Duration = Duration::from_millis(20);
-const COVER_WIDTH: i32 = 150;
-const COVER_HEIGHT: i32 = 225;
+const COVER_WIDTH: i32 = 180;
+const COVER_HEIGHT: i32 = 270;
 
 /// Displays a cover. `generation` invalidates a previous animation loop when
 /// the same picture is reused for another cover.
