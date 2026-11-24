@@ -1041,8 +1041,19 @@ pub fn open_settings(ui: Rc<Ui>) {
 }
 
 fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<Ui>) {
-    while let Some(child) = group.first_child() {
-        group.remove(&child);
+    // The group also owns its header suffix (the add button). Removing
+    // `first_child()` in a loop would try to remove that suffix forever and
+    // freeze the dialog, so collect only the rows we added ourselves.
+    let mut rows = Vec::new();
+    let mut child = group.first_child();
+    while let Some(widget) = child {
+        if let Ok(row) = widget.clone().downcast::<adw::ActionRow>() {
+            rows.push(row);
+        }
+        child = widget.next_sibling();
+    }
+    for row in rows {
+        group.remove(&row);
     }
     for path in paths {
         let row = action_row("", &path.display().to_string());

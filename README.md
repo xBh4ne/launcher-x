@@ -77,6 +77,9 @@ under `~/.local`. To build only:
 cargo build --release -p launcher-x
 ```
 
+Useful flags: `launcher-x --scan` forces a rescan on startup and
+`launcher-x --preferences` opens Preferences directly.
+
 ## Usage
 
 1. Launch **Launcher X** (or run `launcher-x`).

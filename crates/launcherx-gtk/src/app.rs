@@ -80,7 +80,7 @@ pub struct Ui {
     rx: RefCell<Option<jobs::Receiver>>,
 }
 
-pub fn activate(application: &adw::Application, scan_on_start: bool) {
+pub fn activate(application: &adw::Application, scan_on_start: bool, open_preferences: bool) {
     let dirs = AppDirs::system();
     let _ = std::fs::create_dir_all(&dirs.config_dir);
     let _ = std::fs::create_dir_all(&dirs.data_dir);
@@ -355,6 +355,9 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         ui.toast(&warning);
     }
     ui.window.present();
+    if open_preferences {
+        dialogs::open_settings(ui.clone());
+    }
 
     let weak = Rc::downgrade(&ui);
     glib::timeout_add_local(Duration::from_millis(80), move || {
