@@ -628,17 +628,6 @@ impl Ui {
                 if let Err(error) = state.library.save() {
                     tracing::error!("could not save library: {error}");
                 }
-                let mut missing = Vec::new();
-                if state.settings.download_covers {
-                    missing = state
-                        .library
-                        .games()
-                        .iter()
-                        .filter(|game| !game.has_valid_cover())
-                        .take(8)
-                        .cloned()
-                        .collect();
-                }
                 let message = format!(
                     "Scan complete: {} added, {} updated, {} removed",
                     stats.added,
@@ -651,9 +640,6 @@ impl Ui {
                     self.toast(warning);
                 }
                 self.rebuild();
-                if !missing.is_empty() {
-                    self.start_cover_download(missing);
-                }
             }
             Job::Cover {
                 game_id,

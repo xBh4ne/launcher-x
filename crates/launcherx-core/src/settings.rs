@@ -87,7 +87,6 @@ pub struct Settings {
     pub ensure_steam_for_onlinefix: bool,
     /// Enable the Steam overlay for online-fix games (follows onlinefix-linux).
     pub use_steam_overlay: bool,
-    pub download_covers: bool,
     pub cover_type: CoverType,
     pub view_mode: ViewMode,
     /// SteamGridDB API key. Kept only in the local config file.
@@ -113,7 +112,6 @@ impl Default for Settings {
             local_prefix_dir: None,
             ensure_steam_for_onlinefix: true,
             use_steam_overlay: true,
-            download_covers: true,
             cover_type: CoverType::Static,
             view_mode: ViewMode::Grid,
             sgdb_api_key: String::new(),

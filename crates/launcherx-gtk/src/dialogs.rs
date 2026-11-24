@@ -978,19 +978,6 @@ pub fn open_settings(ui: Rc<Ui>) {
         .title("Covers")
         .description("SteamGridDB API keys are saved only in the local config file")
         .build();
-    let download_switch = adw::SwitchRow::builder()
-        .title("Download covers automatically")
-        .active(settings.download_covers)
-        .build();
-    {
-        let ui = ui.clone();
-        download_switch.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.download_covers = row.is_active();
-            persist(&ui);
-        });
-    }
-    cover_group.add(&download_switch);
-
     let animated_switch = adw::SwitchRow::builder()
         .title("Animated covers")
         .subtitle("Use animated grids when available (WebP/APNG)")
