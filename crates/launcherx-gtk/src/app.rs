@@ -1,0 +1,681 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Main window, game grid and background job handling.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+
+use launcherx_core::covers;
+use launcherx_core::import;
+use launcherx_core::launch::{self, LaunchPlan};
+use launcherx_core::library::Library;
+use launcherx_core::model::{Game, Source};
+use launcherx_core::paths::AppDirs;
+use launcherx_core::proton::{self, ProtonInstallation};
+use launcherx_core::settings::{self, CoverType, Settings};
+use launcherx_core::sgdb::{GridType, SgdbClient};
+use launcherx_core::{APP_NAME, util};
+
+use crate::animated;
+use crate::dialogs;
+use crate::jobs::{self, Job};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Steam,
+    Epic,
+    Local,
+    Fixed,
+}
+
+impl Filter {
+    fn from_name(name: Option<&str>) -> Self {
+        match name.unwrap_or("all") {
+            "steam" => Filter::Steam,
+            "epic" => Filter::Epic,
+            "local" => Filter::Local,
+            "fixed" => Filter::Fixed,
+            _ => Filter::All,
+        }
+    }
+}
+
+pub struct AppState {
+    pub dirs: AppDirs,
+    pub settings: Settings,
+    pub library: Library,
+    pub proton: Vec<ProtonInstallation>,
+    pub filter: Filter,
+    pub search: String,
+}
+
+pub struct Ui {
+    pub state: RefCell<AppState>,
+    pub window: adw::ApplicationWindow,
+    pub overlay: adw::ToastOverlay,
+    pub flow: gtk::FlowBox,
+    pub stack: gtk::Stack,
+    pub status: adw::StatusPage,
+    pub search: gtk::SearchEntry,
+    pub filter_group: adw::ToggleGroup,
+    pub add_button: gtk::Button,
+    pub scan_button: gtk::Button,
+    pub preferences_button: gtk::Button,
+    pub about_button: gtk::Button,
+    pub quit_button: gtk::Button,
+    pub tx: jobs::Sender,
+    rx: RefCell<Option<jobs::Receiver>>,
+}
+
+pub fn activate(application: &adw::Application, scan_on_start: bool) {
+    let dirs = AppDirs::system();
+    let _ = std::fs::create_dir_all(&dirs.config_dir);
+    let _ = std::fs::create_dir_all(&dirs.data_dir);
+    let _ = std::fs::create_dir_all(dirs.covers_dir());
+    let _ = std::fs::create_dir_all(dirs.prefixes_dir());
+    let _ = std::fs::create_dir_all(dirs.logs_dir());
+
+    let loaded_settings = settings::load_settings(&dirs.settings_file());
+    let loaded_library = Library::open(dirs.library_file());
+    let mut warnings = Vec::new();
+    if let Some(warning) = loaded_settings.warning {
+        warnings.push(warning);
+    }
+    if let Some(warning) = loaded_library.warning {
+        warnings.push(warning);
+    }
+
+    let state = AppState {
+        dirs: dirs.clone(),
+        settings: loaded_settings.settings,
+        library: loaded_library.library,
+        proton: proton::discover(),
+        filter: Filter::All,
+        search: String::new(),
+    };
+
+    let (tx, rx) = jobs::channel();
+    let window = adw::ApplicationWindow::builder()
+        .application(application)
+        .title(APP_NAME)
+        .default_width(1120)
+        .default_height(780)
+        .build();
+
+    let header = adw::HeaderBar::new();
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search games")
+        .width_request(260)
+        .build();
+    header.set_title_widget(Some(&search));
+
+    let add_button = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Add a folder of games")
+        .build();
+    header.pack_start(&add_button);
+    let scan_button = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("Rescan installed games")
+        .build();
+    header.pack_start(&scan_button);
+
+    let menu_button = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Main menu")
+        .build();
+    header.pack_end(&menu_button);
+    let popover = gtk::Popover::new();
+    let menu_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let preferences_button = gtk::Button::builder()
+        .label("Preferences")
+        .css_classes(["flat"])
+        .build();
+    let about_button = gtk::Button::builder()
+        .label("About Launcher X")
+        .css_classes(["flat"])
+        .build();
+    let quit_button = gtk::Button::builder()
+        .label("Quit")
+        .css_classes(["flat"])
+        .build();
+    menu_box.append(&preferences_button);
+    menu_box.append(&about_button);
+    menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    menu_box.append(&quit_button);
+    popover.set_child(Some(&menu_box));
+    menu_button.set_popover(Some(&popover));
+
+    let filters = adw::ToggleGroup::builder().build();
+    for (name, label) in [
+        ("all", "All"),
+        ("steam", "Steam"),
+        ("epic", "Epic"),
+        ("local", "Local"),
+        ("fixed", "Online-fix"),
+    ] {
+        let toggle = adw::Toggle::builder().label(label).build();
+        toggle.set_name(Some(name));
+        filters.add(toggle);
+        if name == "all" {
+            filters.set_active_name(Some("all"));
+        }
+    }
+
+    let flow = gtk::FlowBox::builder()
+        .valign(gtk::Align::Start)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(6)
+        .column_spacing(14)
+        .row_spacing(14)
+        .margin_top(16)
+        .margin_bottom(24)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&flow)
+        .build();
+    let status = adw::StatusPage::builder()
+        .title("No games to show")
+        .description("Add a folder of games or rescan your Steam and Epic libraries.")
+        .icon_name("applications-games-symbolic")
+        .build();
+    let stack = gtk::Stack::builder().build();
+    stack.add_named(&scrolled, Some("games"));
+    stack.add_named(&status, Some("empty"));
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    let filter_wrapper = gtk::Box::builder().halign(gtk::Align::Center).build();
+    filter_wrapper.set_margin_top(12);
+    filter_wrapper.append(&filters);
+    content.append(&filter_wrapper);
+    content.append(&stack);
+    stack.set_vexpand(true);
+
+    let toolbar = adw::ToolbarView::builder().build();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&content));
+
+    let overlay = adw::ToastOverlay::new();
+    overlay.set_child(Some(&toolbar));
+    window.set_content(Some(&overlay));
+
+    let ui = Rc::new(Ui {
+        state: RefCell::new(state),
+        window,
+        overlay,
+        flow,
+        stack,
+        status,
+        search,
+        filter_group: filters,
+        add_button,
+        scan_button,
+        preferences_button,
+        about_button,
+        quit_button,
+        tx,
+        rx: RefCell::new(Some(rx)),
+    });
+
+    install_css();
+    ui.connect_signals();
+    ui.rebuild();
+    if scan_on_start || ui.state.borrow().settings.scan_on_startup {
+        ui.start_scan(false);
+    }
+    for warning in warnings {
+        ui.toast(&warning);
+    }
+    ui.window.present();
+
+    let weak = Rc::downgrade(&ui);
+    glib::timeout_add_local(Duration::from_millis(80), move || {
+        let Some(ui) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        ui.poll_jobs();
+        glib::ControlFlow::Continue
+    });
+}
+
+impl Ui {
+    pub fn toast(&self, message: &str) {
+        self.overlay.add_toast(adw::Toast::new(message));
+    }
+
+    fn connect_signals(self: &Rc<Self>) {
+        let ui = self.clone();
+        self.search.connect_search_changed(move |entry| {
+            ui.state.borrow_mut().search = entry.text().to_string();
+            ui.rebuild();
+        });
+
+        let ui = self.clone();
+        self.add_button
+            .connect_clicked(move |_| ui.add_library_folder());
+        let ui = self.clone();
+        self.scan_button
+            .connect_clicked(move |_| ui.start_scan(true));
+
+        let ui = self.clone();
+        self.filter_group.connect_active_name_notify(move |group| {
+            ui.state.borrow_mut().filter = Filter::from_name(group.active_name().as_deref());
+            ui.rebuild();
+        });
+
+        let ui = self.clone();
+        self.preferences_button
+            .connect_clicked(move |_| dialogs::open_settings(ui.clone()));
+        let window = self.window.clone();
+        self.about_button
+            .connect_clicked(move |_| show_about(&window));
+        let application = self.window.application();
+        self.quit_button.connect_clicked(move |_| {
+            if let Some(application) = &application {
+                application.quit();
+            }
+        });
+
+        let ui = self.clone();
+        self.window.connect_close_request(move |_| {
+            let state = ui.state.borrow();
+            if let Err(error) =
+                settings::save_settings(&state.dirs.settings_file(), &state.settings)
+            {
+                tracing::error!("could not save settings: {error}");
+            }
+            if let Err(error) = state.library.save() {
+                tracing::error!("could not save library: {error}");
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    pub fn rebuild(self: &Rc<Self>) {
+        self.flow.remove_all();
+        let state = self.state.borrow();
+        let needle = state.search.to_lowercase();
+        let mut games: Vec<Game> = state
+            .library
+            .games()
+            .iter()
+            .filter(|game| !game.hidden)
+            .filter(|game| match state.filter {
+                Filter::All => true,
+                Filter::Steam => game.source == Source::Steam,
+                Filter::Epic => game.source == Source::Epic,
+                Filter::Local => game.source == Source::Local,
+                Filter::Fixed => game.online_fix,
+            })
+            .filter(|game| needle.is_empty() || game.name.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        games.sort_by(|a, b| {
+            b.last_played
+                .cmp(&a.last_played)
+                .then(b.added.cmp(&a.added))
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let animated = state.settings.cover_type == CoverType::Animated;
+        let dirs = state.dirs.clone();
+        let show_count = games.len();
+        drop(state);
+
+        for game in &games {
+            let child = make_tile(self, game, animated, &dirs);
+            self.flow.append(&child);
+        }
+        self.status.set_title(if show_count == 0 {
+            "No games to show"
+        } else {
+            "No matches"
+        });
+        self.stack
+            .set_visible_child_name(if games.is_empty() { "empty" } else { "games" });
+    }
+
+    pub fn start_scan(&self, prune: bool) {
+        let settings = self.state.borrow().settings.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            tracing::info!("scanning Steam, Epic and local libraries");
+            let report = import::scan_all(&settings);
+            let _ = tx.send(Job::Scanned(report));
+            let _ = prune;
+        });
+    }
+
+    pub fn start_cover_download(&self, games: Vec<Game>) {
+        let state = self.state.borrow();
+        let key = state.settings.sgdb_key();
+        let dirs = state.dirs.clone();
+        let kind = match state.settings.cover_type {
+            CoverType::Static => GridType::Static,
+            CoverType::Animated => GridType::Animated,
+        };
+        let tx = self.tx.clone();
+        drop(state);
+
+        std::thread::spawn(move || {
+            let client = key.and_then(|key| SgdbClient::from_key(Some(key)).ok());
+            let mut first = true;
+            for game in games {
+                if game.has_valid_cover() {
+                    continue;
+                }
+                if !first && client.is_some() {
+                    // SteamGridDB allows roughly one request per second.
+                    std::thread::sleep(Duration::from_millis(1200));
+                }
+                first = false;
+                let result = if let Some(url) = &game.cover_url {
+                    covers::download_url(url, &game, &dirs).map_err(|error| error.to_string())
+                } else if let Some(client) = &client {
+                    covers::fetch_for_game(client, &game, kind, &dirs)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("no SteamGridDB key configured".to_string())
+                };
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: result.as_ref().ok().cloned(),
+                    error: result.err(),
+                });
+            }
+        });
+    }
+
+    pub fn launch_game(&self, game_id: &str) {
+        let state = self.state.borrow();
+        let Some(game) = state.library.game(game_id).cloned() else {
+            return;
+        };
+        let settings = state.settings.clone();
+        let dirs = state.dirs.clone();
+        drop(state);
+
+        let tx = self.tx.clone();
+        let id = game.id.clone();
+        let name = game.name.clone();
+        std::thread::spawn(move || {
+            if game.online_fix
+                && let Err(error) = launch::ensure_steam(&settings)
+            {
+                tracing::warn!("could not ensure Steam is running: {error}");
+            }
+            let result = LaunchPlan::build(&game, &settings, &dirs).and_then(|plan| {
+                plan.spawn(&dirs)
+                    .map_err(|error| launcherx_core::launch::LaunchError::Spawn(error.to_string()))
+            });
+            let error = match result {
+                Ok(pid) => {
+                    tracing::info!("started {name} (pid {pid})");
+                    None
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    tracing::error!("could not start {name}: {message}");
+                    Some(message)
+                }
+            };
+            let _ = tx.send(Job::Launched { game_id: id, error });
+        });
+    }
+
+    fn poll_jobs(self: &Rc<Self>) {
+        let mut rx = self.rx.borrow_mut();
+        let Some(receiver) = rx.as_mut() else {
+            return;
+        };
+        while let Ok(job) = receiver.try_recv() {
+            self.handle_job(job);
+        }
+    }
+
+    fn handle_job(self: &Rc<Self>, job: Job) {
+        match job {
+            Job::Scanned(report) => {
+                let mut state = self.state.borrow_mut();
+                let stats = state.library.upsert_imported(report.games);
+                let roots = state.settings.local_library_dirs.clone();
+                let removed = if state.settings.scan_local {
+                    state.library.prune_missing_local(&roots)
+                } else {
+                    0
+                };
+                if let Err(error) = state.library.save() {
+                    tracing::error!("could not save library: {error}");
+                }
+                let mut missing = Vec::new();
+                if state.settings.download_covers {
+                    missing = state
+                        .library
+                        .games()
+                        .iter()
+                        .filter(|game| !game.has_valid_cover())
+                        .take(8)
+                        .cloned()
+                        .collect();
+                }
+                let message = format!(
+                    "Scan complete: {} added, {} updated, {} removed",
+                    stats.added,
+                    stats.updated,
+                    stats.removed + removed
+                );
+                drop(state);
+                self.toast(&message);
+                for warning in report.warnings.iter().take(2) {
+                    self.toast(warning);
+                }
+                self.rebuild();
+                if !missing.is_empty() {
+                    self.start_cover_download(missing);
+                }
+            }
+            Job::Cover {
+                game_id,
+                path,
+                error,
+            } => {
+                let mut state = self.state.borrow_mut();
+                let mut updated = false;
+                if let Some(path) = path
+                    && let Some(game) = state.library.game_mut(&game_id)
+                {
+                    game.cover = Some(path);
+                    updated = true;
+                }
+                if updated {
+                    let _ = state.library.save();
+                }
+                drop(state);
+                if let Some(error) = error {
+                    tracing::warn!("cover download for {game_id} failed: {error}");
+                }
+                self.rebuild();
+            }
+            Job::Launched { game_id, error } => {
+                if let Some(error) = error {
+                    self.toast(&format!("Could not launch game: {error}"));
+                    return;
+                }
+                let mut state = self.state.borrow_mut();
+                let name = state
+                    .library
+                    .game(&game_id)
+                    .map(|game| game.name.clone())
+                    .unwrap_or_default();
+                state.library.mark_played(&game_id);
+                let _ = state.library.save();
+                drop(state);
+                self.toast(&format!("Launching {name}"));
+                self.rebuild();
+            }
+        }
+    }
+
+    fn add_library_folder(self: &Rc<Self>) {
+        let ui = self.clone();
+        let dialog = gtk::FileDialog::builder()
+            .title("Select a folder containing games")
+            .modal(true)
+            .build();
+        dialog.select_folder(
+            None::<&gtk::Window>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(file) => {
+                    if let Some(path) = file.path() {
+                        let mut state = ui.state.borrow_mut();
+                        if state.settings.add_local_dir(&path)
+                            && let Err(error) = settings::save_settings(
+                                &state.dirs.settings_file(),
+                                &state.settings,
+                            )
+                        {
+                            tracing::error!("could not save settings: {error}");
+                        }
+                        drop(state);
+                        ui.start_scan(true);
+                    }
+                }
+                Err(error) => {
+                    if !error.message().to_lowercase().contains("cancel") {
+                        ui.toast(&format!("Could not select folder: {error}"));
+                    }
+                }
+            },
+        );
+    }
+}
+
+fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
+    let button = gtk::Button::builder()
+        .css_classes(["game-tile", "card"])
+        .build();
+    button.set_widget_name(&game.id);
+
+    let box_ = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .build();
+    let image = gtk::Image::builder()
+        .width_request(170)
+        .height_request(255)
+        .css_classes(["game-cover"])
+        .build();
+    let generation = Rc::new(Cell::new(0u64));
+    let cover = cover_path_for(dirs, game, animated);
+    match cover {
+        Some(path) => animated::apply(&image, &path, animated, &generation),
+        None => {
+            image.set_icon_name(Some("applications-games-symbolic"));
+            image.set_icon_size(gtk::IconSize::Large);
+        }
+    }
+
+    let name = gtk::Label::builder()
+        .label(&game.name)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(22)
+        .css_classes(["dim-label"])
+        .build();
+    let mut badges = vec![game.source.label().to_string()];
+    if game.online_fix {
+        badges.push("online-fix".to_string());
+    }
+    let badge = gtk::Label::builder()
+        .label(badges.join(" · "))
+        .css_classes(["dim-label", "caption"])
+        .build();
+    box_.append(&image);
+    box_.append(&name);
+    box_.append(&badge);
+    button.set_child(Some(&box_));
+
+    let ui = ui.clone();
+    let id = game.id.clone();
+    button.connect_clicked(move |_| dialogs::open_editor(ui.clone(), &id));
+
+    let child = gtk::FlowBoxChild::new();
+    child.set_child(Some(&button));
+    child
+}
+
+/// Finds a stored cover matching the requested display type, falling back to
+/// the other type so a game always shows something.
+fn cover_path_for(dirs: &AppDirs, game: &Game, animated: bool) -> Option<PathBuf> {
+    let prefix = format!("{}-", util::slugify(&game.id));
+    let Ok(entries) = std::fs::read_dir(dirs.covers_dir()) else {
+        return game.cover.clone().filter(|path| path.is_file());
+    };
+    let mut static_cover = None;
+    let mut animated_cover = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        if name.starts_with(&format!("{prefix}animated.")) {
+            animated_cover = Some(entry.path());
+        } else if name.starts_with(&format!("{prefix}static.")) {
+            static_cover = Some(entry.path());
+        }
+    }
+    if animated {
+        animated_cover.or(static_cover)
+    } else {
+        static_cover.or(animated_cover)
+    }
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+fn show_about(window: &adw::ApplicationWindow) {
+    let dialog = adw::AboutDialog::builder()
+        .application_name(APP_NAME)
+        .application_icon("io.github.xBh4ne.LauncherX")
+        .version(launcherx_core::VERSION)
+        .developer_name("xBh4ne")
+        .comments("A minimal Linux launcher for Steam, Epic and DRM-free games.")
+        .website("https://github.com/xBh4ne/launcher-x")
+        .license_type(gtk::License::Gpl30)
+        .build();
+    dialog.add_credit_section(
+        Some("Credits"),
+        &["onlinefix-linux by ZzEdovec", "Cartridges by kramo"],
+    );
+    dialog.present(Some(window));
+}

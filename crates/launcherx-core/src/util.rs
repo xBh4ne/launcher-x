@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::{Path, PathBuf};
+
+/// Returns the current unix timestamp in seconds.
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// Stable 64 bit FNV-1a hash, rendered as 16 hex characters.
+///
+/// Used for game ids and cache file names. Unlike `DefaultHasher` the output
+/// never changes between builds, which keeps library ids stable.
+pub fn fnv1a_hex(value: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Makes a value safe for file names, WINEPREFIX paths and umu GAMEIDs.
+pub fn slugify(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut last_dash = false;
+    for ch in value.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' {
+            Some(ch.to_ascii_lowercase())
+        } else if ch.is_whitespace() || ch == '-' || ch == ':' || ch == '/' || ch == '\\' {
+            Some('-')
+        } else {
+            None
+        };
+        match mapped {
+            Some('-') => {
+                if !last_dash && !out.is_empty() {
+                    out.push('-');
+                    last_dash = true;
+                }
+            }
+            Some(ch) => {
+                out.push(ch);
+                last_dash = false;
+            }
+            None => {}
+        }
+    }
+    while out.ends_with('-') || out.ends_with('.') {
+        out.pop();
+    }
+    out.truncate(80);
+    if out.is_empty() {
+        "game".to_string()
+    } else {
+        out
+    }
+}
+
+/// Turns a folder name into a human readable game name.
+pub fn prettify_name(value: &str) -> String {
+    let trimmed = value.trim();
+    let replaced = trimmed.replace(['_', '+'], " ");
+    let mut out = String::with_capacity(replaced.len());
+    let mut previous_space = false;
+    for ch in replaced.chars() {
+        if ch.is_whitespace() {
+            if !previous_space && !out.is_empty() {
+                out.push(' ');
+            }
+            previous_space = true;
+        } else {
+            out.push(ch);
+            previous_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Finds an executable in `PATH`.
+pub fn which(binary: &str) -> Option<PathBuf> {
+    let candidate = Path::new(binary);
+    if candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_path_buf());
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(binary))
+        .find(|path| is_executable(path))
+}
+
+#[cfg(unix)]
+pub fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+pub fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Checks whether a process with this exact name is currently running.
+/// Reads `/proc` directly to avoid depending on `pgrep`.
+pub fn process_running(name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(pid) = file_name
+            .to_str()
+            .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let comm = entry.path().join("comm");
+        if let Ok(content) = std::fs::read_to_string(comm)
+            && content.trim() == name
+        {
+            let _ = pid;
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv_hash_is_stable() {
+        assert_eq!(fnv1a_hex("launcher-x"), "5dfd4ed4c32e6624");
+    }
+
+    #[test]
+    fn slugifies() {
+        assert_eq!(slugify("steam:105600"), "steam-105600");
+        assert_eq!(slugify("Epic: 9773AA1 #1"), "epic-9773aa1-1");
+        assert_eq!(slugify("///"), "game");
+    }
+
+    #[test]
+    fn prettifies_names() {
+        assert_eq!(prettify_name("Among_Us"), "Among Us");
+        assert_eq!(
+            prettify_name("  Ori   and  the  Blind  Forest "),
+            "Ori and the Blind Forest"
+        );
+    }
+}

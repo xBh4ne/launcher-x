@@ -1,0 +1,27 @@
+[package]
+name = "launcher-x"
+description = "A minimal Linux game launcher for Steam, Epic and DRM-free games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "launcher-x"
+path = "src/main.rs"
+
+[dependencies]
+launcherx-core = { path = "../launcherx-core" }
+gtk.workspace = true
+adw.workspace = true
+glib.workspace = true
+gio.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

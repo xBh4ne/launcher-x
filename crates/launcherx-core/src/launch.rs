@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Turns a [`Game`] into an executable command.
+//!
+//! Steam and Epic games are handed to their official clients by default.
+//! Windows games that use umu get a fresh online-fix scan at launch time, so
+//! DLL overrides always match the files currently on disk.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use thiserror::Error;
+
+use crate::fixes;
+use crate::import::epic;
+use crate::model::{Game, LaunchMode, meta};
+use crate::paths::AppDirs;
+use crate::proton;
+use crate::settings::Settings;
+use crate::util::{self, slugify};
+
+#[derive(Debug, Error)]
+pub enum LaunchError {
+    #[error("game has no executable configured")]
+    MissingExecutable,
+    #[error("game has no Steam app id")]
+    MissingAppId,
+    #[error(transparent)]
+    Proton(#[from] proton::ProtonError),
+    #[error("\"{0}\" was not found; install it or set its path in Settings")]
+    MissingTool(String),
+    #[error("invalid launch arguments: {0}")]
+    Arguments(String),
+    #[error("could not create the log file: {0}")]
+    Log(String),
+    #[error("could not start the game: {0}")]
+    Spawn(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlan {
+    pub game_id: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub working_dir: Option<PathBuf>,
+    pub mode: LaunchMode,
+}
+
+impl LaunchPlan {
+    /// Builds the command without starting it. Useful for a "show command"
+    /// feature and for tests.
+    pub fn build(game: &Game, settings: &Settings, dirs: &AppDirs) -> Result<Self, LaunchError> {
+        let mut env = settings.global_env.clone();
+        for (key, value) in &game.env {
+            env.insert(key.clone(), value.clone());
+        }
+
+        // Online-fix overrides must reflect the current files; a rescan of the
+        // install folder can happen between library scans and launching.
+        let fix_overrides = match &game.executable {
+            Some(exe) if exe.is_file() => {
+                let exe_dir = exe.parent().unwrap_or(Path::new("."));
+                let root = game.meta_path(meta::ROOT).or_else(|| game.location());
+                fixes::overrides_for(exe_dir, root.as_deref())
+            }
+            _ => String::new(),
+        };
+        if !fix_overrides.is_empty() && !env.contains_key("WINEDLLOVERRIDES") {
+            env.insert(
+                "WINEDLLOVERRIDES".to_string(),
+                fixes::merge_overrides(&fix_overrides, &game.overrides),
+            );
+        } else if !game.overrides.is_empty() {
+            let current = env
+                .get("WINEDLLOVERRIDES")
+                .cloned()
+                .unwrap_or_else(|| fix_overrides.clone());
+            env.insert(
+                "WINEDLLOVERRIDES".to_string(),
+                fixes::merge_overrides(&current, &game.overrides),
+            );
+        }
+
+        let arguments = split_arguments(&game.arguments)?;
+        let plan = match game.launch_mode {
+            LaunchMode::Steam => {
+                let app_id = game
+                    .app_id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+                    .ok_or(LaunchError::MissingAppId)?;
+                let steam = tool_path(settings.steam_binary.as_deref(), "steam")?;
+                Self {
+                    game_id: game.id.clone(),
+                    program: steam,
+                    args: vec!["-applaunch".to_string(), app_id],
+                    env,
+                    working_dir: game.working_dir.clone(),
+                    mode: game.launch_mode,
+                }
+            }
+            LaunchMode::Epic => {
+                let uri = epic::launch_uri(game).ok_or(LaunchError::MissingAppId)?;
+                let opener = tool_path(None, "xdg-open")
+                    .or_else(|_| tool_path(None, "gio"))
+                    .map_err(|_| LaunchError::MissingTool("xdg-open or gio".into()))?;
+                let mut args = Vec::new();
+                if opener
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == "gio")
+                {
+                    args.push("open".to_string());
+                }
+                args.push(uri);
+                Self {
+                    game_id: game.id.clone(),
+                    program: opener,
+                    args,
+                    env,
+                    working_dir: None,
+                    mode: game.launch_mode,
+                }
+            }
+            LaunchMode::Umu => {
+                let executable = game
+                    .executable
+                    .clone()
+                    .filter(|path| path.is_file())
+                    .ok_or(LaunchError::MissingExecutable)?;
+                let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
+                let installation = proton::resolve(settings, game)?;
+                let prefix = game
+                    .prefix
+                    .clone()
+                    .unwrap_or_else(|| dirs.prefixes_dir().join(slugify(&game.id)));
+                let game_id = format!(
+                    "umu-{}",
+                    slugify(game.app_id.as_deref().unwrap_or(&game.id))
+                );
+                env.entry("PROTONPATH".into())
+                    .or_insert_with(|| installation.path.display().to_string());
+                env.entry("WINEPREFIX".into())
+                    .or_insert_with(|| prefix.display().to_string());
+                env.entry("GAMEID".into()).or_insert(game_id);
+                if settings.use_steam_overlay && !env.contains_key("STEAM_OVERLAY") {
+                    env.insert("STEAM_OVERLAY".into(), "1".into());
+                }
+                let mut args = vec![executable.display().to_string()];
+                args.extend(arguments);
+                Self {
+                    game_id: game.id.clone(),
+                    program: umu,
+                    args,
+                    env,
+                    working_dir: Some(
+                        game.working_dir
+                            .clone()
+                            .or_else(|| executable.parent().map(Path::to_path_buf))
+                            .unwrap_or_else(|| dirs.data_dir.clone()),
+                    ),
+                    mode: game.launch_mode,
+                }
+            }
+            LaunchMode::Native => {
+                let executable = game
+                    .executable
+                    .clone()
+                    .filter(|path| path.is_file())
+                    .ok_or(LaunchError::MissingExecutable)?;
+                let mut args = Vec::new();
+                args.extend(arguments);
+                Self {
+                    game_id: game.id.clone(),
+                    program: executable.clone(),
+                    args,
+                    env,
+                    working_dir: Some(
+                        game.working_dir
+                            .clone()
+                            .or_else(|| executable.parent().map(Path::to_path_buf))
+                            .unwrap_or_else(|| dirs.data_dir.clone()),
+                    ),
+                    mode: game.launch_mode,
+                }
+            }
+        };
+        if let Some(prefix) = plan.env.get("WINEPREFIX")
+            && let Some(parent) = Path::new(prefix).parent()
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        Ok(plan)
+    }
+
+    /// Starts the process, redirecting its output to the launcher log file.
+    pub fn spawn(&self, dirs: &AppDirs) -> Result<u32, LaunchError> {
+        let log_dir = dirs.logs_dir();
+        fs::create_dir_all(&log_dir).map_err(|error| LaunchError::Log(error.to_string()))?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("games.log"))
+            .map_err(|error| LaunchError::Log(error.to_string()))?;
+        let stderr = log
+            .try_clone()
+            .map_err(|error| LaunchError::Log(error.to_string()))?;
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .envs(&self.env)
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(stderr));
+        if let Some(dir) = &self.working_dir
+            && dir.is_dir()
+        {
+            command.current_dir(dir);
+        }
+        let child = command
+            .spawn()
+            .map_err(|error| LaunchError::Spawn(format!("{}: {error}", self.program.display())))?;
+        Ok(child.id())
+    }
+
+    /// Human readable command, for the game editor preview.
+    pub fn command_line(&self) -> String {
+        let mut parts = vec![shell_quote(&self.program.display().to_string())];
+        parts.extend(self.args.iter().map(|arg| shell_quote(arg)));
+        parts.join(" ")
+    }
+}
+
+/// Splits a launch argument string using shell-style quoting.
+pub fn split_arguments(arguments: &str) -> Result<Vec<String>, LaunchError> {
+    shlex::split(arguments).ok_or_else(|| LaunchError::Arguments(arguments.to_string()))
+}
+
+fn shell_quote(value: &str) -> String {
+    if value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | ':' | '='))
+    {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn tool_path(configured: Option<&Path>, binary: &str) -> Result<PathBuf, LaunchError> {
+    if let Some(path) = configured {
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+        return Err(LaunchError::MissingTool(path.display().to_string()));
+    }
+    if let Some(path) = util::which(binary) {
+        return Ok(path);
+    }
+    for fallback in ["/usr/bin", "/bin", "/usr/local/bin"] {
+        let candidate = Path::new(fallback).join(binary);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err(LaunchError::MissingTool(binary.to_string()))
+}
+
+/// Starts Steam when needed for an online-fix game.
+pub fn ensure_steam(settings: &Settings) -> Result<bool, LaunchError> {
+    if !settings.ensure_steam_for_onlinefix || util::process_running("steam") {
+        return Ok(false);
+    }
+    let steam = tool_path(settings.steam_binary.as_deref(), "steam")?;
+    Command::new(steam)
+        .arg("-silent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| LaunchError::Spawn(error.to_string()))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> AppDirs {
+        AppDirs::from_root(Path::new("/tmp/launcherx-test"))
+    }
+
+    #[test]
+    fn steam_plan_uses_app_id() {
+        let mut game = Game::new(
+            "steam:10",
+            "Game",
+            crate::model::Source::Steam,
+            LaunchMode::Steam,
+        );
+        game.app_id = Some("10".into());
+        let settings = Settings {
+            steam_binary: Some(PathBuf::from("/usr/bin/steam")),
+            ..Default::default()
+        };
+        let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
+        assert_eq!(plan.args, ["-applaunch", "10"]);
+        assert!(plan.command_line().contains("-applaunch 10"));
+    }
+
+    #[test]
+    fn splits_quoted_arguments() {
+        assert_eq!(
+            split_arguments("-windowed -name \"My Game\"").unwrap(),
+            ["-windowed", "-name", "My Game"]
+        );
+        assert!(split_arguments("\"unclosed").is_err());
+    }
+
+    #[test]
+    fn umu_plan_sets_umu_variables() {
+        let root = tempfile::tempdir().unwrap();
+        let proton = root.path().join("Proton");
+        fs::create_dir_all(&proton).unwrap();
+        fs::write(proton.join("proton"), b"").unwrap();
+        let exe = root.path().join("Game.exe");
+        fs::write(&exe, b"x").unwrap();
+        let mut game = Game::new(
+            "local:1",
+            "Game",
+            crate::model::Source::Local,
+            LaunchMode::Umu,
+        );
+        game.executable = Some(exe.clone());
+        game.arguments = "-windowed".into();
+        let settings = Settings {
+            proton_path: Some(proton.clone()),
+            umu_run: Some(root.path().join("umu-run")),
+            ..Default::default()
+        };
+        fs::write(settings.umu_run.as_ref().unwrap(), b"").unwrap();
+        let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
+        assert_eq!(plan.env["PROTONPATH"], proton.display().to_string());
+        assert_eq!(plan.env["GAMEID"], "umu-local-1");
+        assert_eq!(plan.args[1], "-windowed");
+    }
+}

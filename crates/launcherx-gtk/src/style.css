@@ -1,0 +1,24 @@
+.game-tile {
+  padding: 4px;
+  border-radius: 12px;
+  background: transparent;
+}
+
+.game-tile:hover {
+  background: alpha(currentColor, 0.06);
+}
+
+.game-tile:active {
+  background: alpha(currentColor, 0.12);
+}
+
+.game-cover {
+  border-radius: 10px;
+  background-color: #242424;
+  box-shadow: 0 2px 8px alpha(black, 0.25);
+}
+
+.cover-preview {
+  border-radius: 6px;
+  background-color: #242424;
+}

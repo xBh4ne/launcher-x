@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Thin client for the public SteamGridDB v2 API.
+//!
+//! The API key is supplied by the user and is only stored in the local
+//! configuration file (or the `LAUNCHERX_SGDB_KEY` environment variable).
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SgdbError {
+    #[error("no SteamGridDB API key configured")]
+    NoApiKey,
+    #[error("SteamGridDB request failed: {0}")]
+    Request(String),
+    #[error("SteamGridDB returned {status}: {message}")]
+    Api { status: u16, message: String },
+    #[error("invalid SteamGridDB response: {0}")]
+    InvalidResponse(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GameMatch {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Grid {
+    pub id: u64,
+    pub url: String,
+    #[serde(default)]
+    pub thumb: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridType {
+    Static,
+    Animated,
+}
+
+impl GridType {
+    pub fn api_value(self) -> &'static str {
+        match self {
+            GridType::Static => "static",
+            GridType::Animated => "animated",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SgdbClient {
+    agent: ureq::Agent,
+    key: String,
+}
+
+impl SgdbClient {
+    pub fn new(key: impl Into<String>) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .user_agent(format!("LauncherX/{}", crate::VERSION))
+            .timeout_per_call(Some(Duration::from_secs(20)))
+            .build()
+            .new_agent();
+        Self {
+            agent,
+            key: key.into(),
+        }
+    }
+
+    pub fn from_key(key: Option<String>) -> Result<Self, SgdbError> {
+        let key = key
+            .filter(|key| !key.trim().is_empty())
+            .ok_or(SgdbError::NoApiKey)?;
+        Ok(Self::new(key))
+    }
+
+    fn response<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, SgdbError> {
+        let mut response = self
+            .agent
+            .get(&format!("https://www.steamgriddb.com{path}"))
+            .header("Authorization", &format!("Bearer {}", self.key))
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|error| SgdbError::Request(error.to_string()))?;
+        let status = response.status().as_u16();
+        if status >= 400 {
+            let message = response
+                .body_mut()
+                .read_to_string()
+                .unwrap_or_else(|_| "unknown error".to_string());
+            return Err(SgdbError::Api { status, message });
+        }
+        let bytes = response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|error| SgdbError::InvalidResponse(error.to_string()))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| SgdbError::InvalidResponse(error.to_string()))
+    }
+
+    /// Search for a game by name.
+    pub fn search(&self, name: &str) -> Result<Vec<GameMatch>, SgdbError> {
+        let term = percent_encode(name.trim());
+        if term.is_empty() {
+            return Ok(Vec::new());
+        }
+        let response: ApiResponse<Vec<GameMatch>> =
+            self.response(&format!("/api/v2/search/autocomplete/{term}"))?;
+        Ok(response.data.unwrap_or_default())
+    }
+
+    /// Fetch portrait grids for a SteamGridDB game id.
+    pub fn grids(&self, game_id: u64, kind: GridType) -> Result<Vec<Grid>, SgdbError> {
+        let response: ApiResponse<Vec<Grid>> = self.response(&format!(
+            "/api/v2/grids/game/{game_id}?dimensions=600x900&types={}",
+            kind.api_value()
+        ))?;
+        let mut grids = response.data.unwrap_or_default();
+        grids.retain(|grid| !grid.url.is_empty());
+        // Prefer full size grids, then alphabetical url for stable ordering.
+        grids.sort_by(|a, b| {
+            b.width
+                .cmp(&a.width)
+                .then_with(|| b.height.cmp(&a.height))
+                .then_with(|| a.url.cmp(&b.url))
+        });
+        Ok(grids)
+    }
+
+    /// Downloads an image from SteamGridDB's CDN.
+    pub fn download(&self, url: &str) -> Result<Vec<u8>, SgdbError> {
+        let mut response = self
+            .agent
+            .get(url)
+            .header("User-Agent", format!("LauncherX/{}", crate::VERSION))
+            .call()
+            .map_err(|error| SgdbError::Request(error.to_string()))?;
+        if response.status().as_u16() >= 400 {
+            return Err(SgdbError::Api {
+                status: response.status().as_u16(),
+                message: format!("download failed for {url}"),
+            });
+        }
+        // Animated grids can be tens of megabytes; ureq's default 10 MB cap
+        // is too small (80 MB still protects against runaway responses).
+        response
+            .body_mut()
+            .with_config()
+            .limit(80 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|error| SgdbError::Request(error.to_string()))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiResponse<T> {
+    #[allow(dead_code)]
+    success: Option<bool>,
+    data: Option<T>,
+}
+
+/// Minimal percent encoding for URL path segments (RFC 3986 unreserved set).
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_search_terms() {
+        assert_eq!(percent_encode("Among Us"), "Among%20Us");
+        assert_eq!(percent_encode("Hades&Hades II"), "Hades%26Hades%20II");
+    }
+}

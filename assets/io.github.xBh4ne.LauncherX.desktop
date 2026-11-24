@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Launcher X
+GenericName=Game Launcher
+Comment=Launch Steam, Epic and DRM-free games from one place
+Exec=launcher-x
+TryExec=launcher-x
+Icon=io.github.xBh4ne.LauncherX
+Terminal=false
+Categories=Game;Utility;
+Keywords=game;launcher;steam;epic;proton;umu;
+StartupNotify=true

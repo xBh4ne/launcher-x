@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::fsutil::write_atomic;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverType {
+    #[default]
+    Static,
+    Animated,
+}
+
+impl CoverType {
+    pub fn label(self) -> &'static str {
+        match self {
+            CoverType::Static => "Static",
+            CoverType::Animated => "Animated",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EpicLaunchMode {
+    /// Ask the official Epic Games Launcher to start the game (recommended).
+    #[default]
+    Launcher,
+    /// Run the game executable directly through umu. Works around a broken
+    /// URI handler, but games that need Epic authentication may not start.
+    Direct,
+}
+
+impl EpicLaunchMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            EpicLaunchMode::Launcher => "Epic Games Launcher (recommended)",
+            EpicLaunchMode::Direct => "Direct executable (Proton/umu)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Global Proton directory used by every umu game without a per-game override.
+    pub proton_path: Option<PathBuf>,
+    /// Empty means "find `umu-run` in PATH".
+    pub umu_run: Option<PathBuf>,
+    /// Empty means "find `steam` in PATH".
+    pub steam_binary: Option<PathBuf>,
+    pub epic_launch_mode: EpicLaunchMode,
+    /// Override for `~/.local/share/com.epicgames.eglv2`.
+    pub epic_data_dir: Option<PathBuf>,
+    /// Extra legacy `*.item` manifest directories (Wine-based Epic installs).
+    pub epic_extra_manifest_dirs: Vec<PathBuf>,
+    /// Folders the user added; every child folder is treated as a game.
+    pub local_library_dirs: Vec<PathBuf>,
+    pub ensure_steam_for_onlinefix: bool,
+    pub use_steam_overlay: bool,
+    pub download_covers: bool,
+    pub cover_type: CoverType,
+    /// SteamGridDB API key. Kept only in the local config file.
+    pub sgdb_api_key: String,
+    pub scan_on_startup: bool,
+    pub scan_steam: bool,
+    pub scan_epic: bool,
+    pub scan_local: bool,
+    /// Environment variables applied to every game.
+    pub global_env: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            proton_path: None,
+            umu_run: None,
+            steam_binary: None,
+            epic_launch_mode: EpicLaunchMode::Launcher,
+            epic_data_dir: None,
+            epic_extra_manifest_dirs: Vec::new(),
+            local_library_dirs: Vec::new(),
+            ensure_steam_for_onlinefix: true,
+            use_steam_overlay: false,
+            download_covers: true,
+            cover_type: CoverType::Static,
+            sgdb_api_key: String::new(),
+            scan_on_startup: true,
+            scan_steam: true,
+            scan_epic: true,
+            scan_local: true,
+            global_env: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn sgdb_key(&self) -> Option<String> {
+        for var in ["LAUNCHERX_SGDB_KEY", "STEAMGRIDDB_API_KEY"] {
+            if let Ok(value) = std::env::var(var) {
+                let trimmed = value.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+        let trimmed = self.sgdb_api_key.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    pub fn add_local_dir(&mut self, dir: &Path) -> bool {
+        let dir = dir.to_path_buf();
+        if self
+            .local_library_dirs
+            .iter()
+            .any(|existing| existing == &dir)
+        {
+            return false;
+        }
+        self.local_library_dirs.push(dir);
+        true
+    }
+
+    pub fn remove_local_dir(&mut self, dir: &Path) -> bool {
+        let before = self.local_library_dirs.len();
+        self.local_library_dirs.retain(|existing| existing != dir);
+        self.local_library_dirs.len() != before
+    }
+}
+
+/// Settings plus a non fatal warning when the file had to be recovered.
+#[derive(Debug, Clone)]
+pub struct LoadedSettings {
+    pub settings: Settings,
+    pub warning: Option<String>,
+}
+
+pub fn load_settings(path: &Path) -> LoadedSettings {
+    match fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Settings>(&text) {
+            Ok(settings) => LoadedSettings {
+                settings,
+                warning: None,
+            },
+            Err(error) => {
+                let backup = backup_broken(path);
+                LoadedSettings {
+                    settings: Settings::default(),
+                    warning: Some(format!(
+                        "config.json is invalid ({error}); a backup was saved{}",
+                        backup
+                            .map(|path| format!(" to {}", path.display()))
+                            .unwrap_or_default()
+                    )),
+                }
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => LoadedSettings {
+            settings: Settings::default(),
+            warning: None,
+        },
+        Err(error) => LoadedSettings {
+            settings: Settings::default(),
+            warning: Some(format!("could not read config.json: {error}")),
+        },
+    }
+}
+
+pub fn save_settings(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(settings)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    write_atomic(path, &bytes, true)
+}
+
+fn backup_broken(path: &Path) -> Option<PathBuf> {
+    let backup = path.with_file_name(format!("config.json.broken-{}", crate::util::now_unix()));
+    fs::copy(path, &backup).ok().map(|_| backup)
+}
+
+/// Parses newline separated `KEY=value` entries.
+///
+/// Several entries may share a line when separated by a comma followed by a
+/// valid variable name. Values themselves may contain commas, equals signs
+/// and semicolons (as `WINEDLLOVERRIDES` often does).
+pub fn parse_env_text(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut env = BTreeMap::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let mut rest = line;
+        loop {
+            let Some((key, value)) = rest.split_once('=') else {
+                return Err(format!("expected KEY=VALUE, got \"{rest}\""));
+            };
+            let key = key.trim();
+            if !valid_env_name(key) {
+                return Err(format!("invalid environment variable name \"{key}\""));
+            }
+            // Find a comma that starts another KEY=VALUE pair.
+            let next = value.char_indices().find_map(|(index, ch)| {
+                if ch != ',' {
+                    return None;
+                }
+                let candidate = value[index + 1..].trim_start();
+                let name = candidate.split('=').next().unwrap_or("");
+                (candidate.contains('=') && valid_env_name(name)).then_some((index, candidate))
+            });
+            match next {
+                Some((index, candidate)) => {
+                    env.insert(key.to_string(), value[..index].trim().to_string());
+                    rest = candidate;
+                }
+                None => {
+                    env.insert(key.to_string(), value.trim().to_string());
+                    break;
+                }
+            }
+        }
+    }
+    Ok(env)
+}
+
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && !name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+}
+
+pub fn env_to_text(env: &BTreeMap<String, String>) -> String {
+    env.iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parses a comma or newline separated list of paths.
+pub fn parse_path_list(text: &str) -> Vec<PathBuf> {
+    text.split([',', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn path_list_to_text(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_env_text() {
+        let parsed = parse_env_text("WINEDLLOVERRIDES=winmm=n,b\nA=1, B=x=y").unwrap();
+        assert_eq!(parsed.get("A").unwrap(), "1");
+        assert_eq!(parsed.get("B").unwrap(), "x=y");
+        assert!(parse_env_text("nope").is_err());
+    }
+
+    #[test]
+    fn roundtrips_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut settings = Settings::default();
+        settings.local_library_dirs.push(PathBuf::from("/games"));
+        settings.global_env.insert("MANGOHUD".into(), "1".into());
+        save_settings(&path, &settings).unwrap();
+        let loaded = load_settings(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(
+            loaded.settings.local_library_dirs,
+            vec![PathBuf::from("/games")]
+        );
+        assert_eq!(loaded.settings.global_env.get("MANGOHUD").unwrap(), "1");
+    }
+}

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Game discovery for Steam, Epic Games and user selected folders.
+//!
+//! Every importer returns [`Game`] values that are merged into the library by
+//! [`crate::library::Library`], which keeps user edits intact.
+
+pub mod epic;
+pub mod local;
+pub mod steam;
+
+use std::collections::HashSet;
+
+use crate::model::Game;
+use crate::settings::Settings;
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportReport {
+    pub games: Vec<Game>,
+    pub warnings: Vec<String>,
+}
+
+impl ImportReport {
+    pub fn extend(&mut self, other: ImportReport) {
+        self.games.extend(other.games);
+        self.warnings.extend(other.warnings);
+    }
+}
+
+/// Runs the importers enabled in the settings.
+pub fn scan_all(settings: &Settings) -> ImportReport {
+    let mut report = ImportReport::default();
+    if settings.scan_steam {
+        match steam::import() {
+            Ok(mut import) => {
+                if import.games.is_empty() {
+                    import
+                        .warnings
+                        .push("No installed Steam games were found".to_string());
+                }
+                report.extend(import);
+            }
+            Err(error) => report
+                .warnings
+                .push(format!("Steam import skipped: {error}")),
+        }
+    }
+    if settings.scan_epic {
+        match epic::import(settings) {
+            Ok(import) => report.extend(import),
+            Err(error) => report
+                .warnings
+                .push(format!("Epic import skipped: {error}")),
+        }
+    }
+    if settings.scan_local {
+        report.extend(local::import(&settings.local_library_dirs));
+    }
+    report
+}
+
+/// Removes duplicates that two importers may find (for example a local folder
+/// inside another local library) keeping user-visible order stable.
+pub(crate) fn dedupe(games: Vec<Game>) -> Vec<Game> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(games.len());
+    for game in games {
+        if seen.insert(game.id.clone()) {
+            out.push(game);
+        }
+    }
+    out
+}

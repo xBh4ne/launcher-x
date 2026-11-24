@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Detection of online-fix.me style patches.
+//!
+//! Online-fix releases drop a set of native DLLs next to the game executable
+//! and require Wine to load them instead of its builtins. The reference
+//! implementation is <https://github.com/ZzEdovec/onlinefix-linux>: it scans
+//! the fix directory, reads `dlllist.txt`/`winmm.txt` and builds
+//! `WINEDLLOVERRIDES`. This module ports that behaviour to Rust.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_FILES: usize = 4000;
+const MAX_DEPTH: usize = 2;
+
+#[derive(Debug, Clone, Default)]
+pub struct OnlineFixInfo {
+    /// At least one online-fix/steamfix marker was found.
+    pub detected: bool,
+    /// Real Steam appid from `steamfix.ini`/`steam_appid.txt`.
+    pub app_id: Option<String>,
+    /// Fake/emulated appid (usually 480, Spacewar) when present.
+    pub fake_app_id: Option<String>,
+    /// Prebuilt `WINEDLLOVERRIDES` fragment, empty when nothing is needed.
+    pub overrides: String,
+    /// DLL file names that will be overridden.
+    pub dlls: Vec<String>,
+    /// Files that identified the fix.
+    pub markers: Vec<String>,
+    pub fix_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+struct FoundFile {
+    path: PathBuf,
+    name: String,
+}
+
+/// Scans the executable directory and, optionally, the game root for fix files.
+pub fn detect(exe_dir: &Path, game_root: Option<&Path>) -> OnlineFixInfo {
+    let mut files = Vec::new();
+    let mut budget = MAX_FILES;
+    collect_dir(exe_dir, 0, &mut files, &mut budget);
+    if let Some(root) = game_root
+        && root != exe_dir
+    {
+        collect_dir(root, 0, &mut files, &mut budget);
+    }
+
+    let names: BTreeSet<&str> = files.iter().map(|file| file.name.as_str()).collect();
+    let has_steam_api = names.iter().any(|name| name.starts_with("steam_api"));
+
+    let mut markers = Vec::new();
+    let mut fix_dir = None;
+    for file in &files {
+        if is_marker(&file.name, has_steam_api) {
+            markers.push(file.name.clone());
+            if fix_dir.is_none() {
+                fix_dir = file.path.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    let detected = !markers.is_empty();
+
+    let mut dlls: BTreeSet<String> = BTreeSet::new();
+    for file in &files {
+        if !file.name.ends_with(".dll") {
+            continue;
+        }
+        let keep = if detected {
+            is_fix_dll(&file.name)
+        } else {
+            is_proxy_dll(&file.name)
+        };
+        if keep {
+            dlls.insert(file.name.clone());
+        }
+    }
+
+    // Some releases list additional DLLs in a plain text file.
+    for file in &files {
+        if (file.name == "dlllist.txt" || file.name == "winmm.txt")
+            && let Ok(text) = fs::read_to_string(&file.path)
+        {
+            for line in text.lines() {
+                let line = line.trim().replace('\\', "/");
+                if !line.to_ascii_lowercase().ends_with(".dll") {
+                    continue;
+                }
+                let name = line.rsplit('/').next().unwrap_or(&line);
+                if !name.is_empty() {
+                    dlls.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
+    let (app_id, fake_app_id) = parse_app_ids(&files, exe_dir);
+    let overrides = build_overrides(dlls.iter().map(String::as_str));
+
+    OnlineFixInfo {
+        detected,
+        app_id,
+        fake_app_id,
+        overrides,
+        dlls: dlls.into_iter().collect(),
+        markers,
+        fix_dir,
+    }
+}
+
+/// Convenience helper for launch time: only the override fragment is needed.
+pub fn overrides_for(exe_dir: &Path, game_root: Option<&Path>) -> String {
+    detect(exe_dir, game_root).overrides
+}
+
+fn collect_dir(dir: &Path, depth: usize, out: &mut Vec<FoundFile>, budget: &mut usize) {
+    if depth > MAX_DEPTH || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let path = entry.path();
+        if file_type.is_dir() {
+            if depth > 0 && crate::executables::is_junk_dir(&name) {
+                continue;
+            }
+            collect_dir(&path, depth + 1, out, budget);
+        } else if file_type.is_file() {
+            out.push(FoundFile { path, name });
+        }
+    }
+}
+
+fn is_marker(name: &str, has_steam_api: bool) -> bool {
+    if name == "winmm.txt" || name == "dlllist.txt" || name.starts_with("launch_data.of") {
+        return true;
+    }
+    if name.ends_with(".dll") || name.ends_with(".ini") || name.ends_with(".json") {
+        for prefix in ["onlinefix", "steamfix", "eosfix", "epicfix"] {
+            if name.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+    has_steam_api && (name == "winmm.dll" || name == "winhttp.dll")
+}
+
+fn is_fix_dll(name: &str) -> bool {
+    let stem = name.trim_end_matches(".dll");
+    stem.starts_with("onlinefix")
+        || stem.starts_with("steamfix")
+        || stem.starts_with("eosfix")
+        || stem.starts_with("epicfix")
+        || stem.starts_with("steam_api")
+        || stem.starts_with("steamclient")
+        || stem.starts_with("win")
+        || stem.starts_with("xinput")
+        || matches!(stem, "version" | "dinput8" | "dsound" | "emp" | "custom")
+}
+
+fn is_proxy_dll(name: &str) -> bool {
+    let stem = name.trim_end_matches(".dll");
+    stem.starts_with("win")
+        || stem.starts_with("xinput")
+        || matches!(stem, "version" | "dinput8" | "dsound")
+}
+
+fn build_overrides<'a>(dlls: impl Iterator<Item = &'a str>) -> String {
+    let mut entries = BTreeMap::new();
+    for dll in dlls {
+        let stem = dll.trim_end_matches(".dll").trim().to_ascii_lowercase();
+        if stem.is_empty() {
+            continue;
+        }
+        let flags = if stem.starts_with("win")
+            || stem.starts_with("xinput")
+            || matches!(stem.as_str(), "version" | "dinput8" | "dsound")
+        {
+            "n,b"
+        } else {
+            "n"
+        };
+        entries.insert(stem, flags);
+    }
+    entries
+        .into_iter()
+        .map(|(name, flags)| format!("{name}={flags}"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Merges two `WINEDLLOVERRIDES` fragments. Entries from `extra` win, which
+/// lets a game specific override beat the auto-detected one.
+pub fn merge_overrides(existing: &str, extra: &str) -> String {
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    for fragment in [existing, extra] {
+        for entry in fragment.split(';') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let name = entry
+                .split('=')
+                .next()
+                .unwrap_or(entry)
+                .trim()
+                .to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            entries.insert(name, entry.to_string());
+        }
+    }
+    entries.into_values().collect::<Vec<_>>().join(";")
+}
+
+fn parse_app_ids(files: &[FoundFile], exe_dir: &Path) -> (Option<String>, Option<String>) {
+    let mut real_id = None;
+    let mut fake_id = None;
+
+    for file in files {
+        if !file.name.ends_with(".ini") {
+            continue;
+        }
+        if !(file.name.contains("fix") || file.name == "onlinefix.ini") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file.path) else {
+            continue;
+        };
+        let Ok(ini) = ini::Ini::load_from_str(&text) else {
+            continue;
+        };
+        for section in ["onlinefix linux", "main"] {
+            if let Some(values) = find_section(&ini, section) {
+                if real_id.is_none() {
+                    real_id = values.0.clone();
+                }
+                if fake_id.is_none() {
+                    fake_id = values.1.clone();
+                }
+            }
+        }
+        if real_id.is_none() || fake_id.is_none() {
+            for (_, section) in ini.iter() {
+                let values = read_ids_from_section(section);
+                if real_id.is_none() {
+                    real_id = values.0;
+                }
+                if fake_id.is_none() {
+                    fake_id = values.1;
+                }
+            }
+        }
+    }
+
+    if real_id.is_none() {
+        for candidate in [
+            exe_dir.join("steam_appid.txt"),
+            exe_dir.join("steam_settings/steam_appid.txt"),
+        ] {
+            if let Ok(text) = fs::read_to_string(candidate) {
+                let value = text.trim();
+                if is_app_id(value) {
+                    real_id = Some(value.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    (real_id, fake_id)
+}
+
+fn find_section(ini: &ini::Ini, section_name: &str) -> Option<(Option<String>, Option<String>)> {
+    ini.iter()
+        .find(|(name, _)| name.is_some_and(|name| name.eq_ignore_ascii_case(section_name)))
+        .map(|(_, section)| read_ids_from_section(section))
+}
+
+fn read_ids_from_section(section: &ini::Properties) -> (Option<String>, Option<String>) {
+    let mut real = None;
+    let mut fake = None;
+    for (key, value) in section.iter() {
+        let cleaned = value.trim().trim_matches(['"', '\'']).trim();
+        if !is_app_id(cleaned) {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("RealAppId") {
+            real = Some(cleaned.to_string());
+        } else if key.eq_ignore_ascii_case("FakeAppId") {
+            fake = Some(cleaned.to_string());
+        }
+    }
+    (real, fake)
+}
+
+fn is_app_id(value: &str) -> bool {
+    !value.is_empty()
+        && value != "0"
+        && value.chars().all(|ch| ch.is_ascii_digit())
+        && value.len() <= 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_onlinefix_and_builds_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Among Us");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Among Us.exe"), b"x").unwrap();
+        fs::write(game.join("OnlineFix64.dll"), b"x").unwrap();
+        fs::write(game.join("winmm.dll"), b"x").unwrap();
+        fs::write(game.join("winmm.txt"), "steam_api64.dll\nfoo.dll\n").unwrap();
+        fs::write(
+            game.join("steamfix.ini"),
+            "[Main]\nRealAppId=945360\nFakeAppId=480\n",
+        )
+        .unwrap();
+
+        let info = detect(&game, Some(&game));
+        assert!(info.detected);
+        assert_eq!(info.app_id.as_deref(), Some("945360"));
+        assert_eq!(info.fake_app_id.as_deref(), Some("480"));
+        let overrides = info.overrides;
+        assert!(overrides.contains("winmm=n,b"));
+        assert!(overrides.contains("onlinefix64=n"));
+        assert!(overrides.contains("steam_api64=n"));
+        assert!(overrides.contains("foo=n"));
+    }
+
+    #[test]
+    fn proxy_dlls_without_fix_still_need_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Game.exe"), b"x").unwrap();
+        fs::write(dir.path().join("winhttp.dll"), b"x").unwrap();
+        let info = detect(dir.path(), None);
+        assert!(!info.detected);
+        assert_eq!(info.overrides, "winhttp=n,b");
+    }
+
+    #[test]
+    fn detects_fix_next_to_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("UE Game");
+        let bin = root.join("Binaries/Win64");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("Game.exe"), b"x").unwrap();
+        fs::write(root.join("OnlineFix64.dll"), b"x").unwrap();
+        fs::write(root.join("steamfix.ini"), "[Main]\nRealAppId=1234\n").unwrap();
+        let info = detect(&bin, Some(&root));
+        assert!(info.detected);
+        assert!(info.dlls.contains(&"onlinefix64.dll".to_string()));
+        assert_eq!(info.app_id.as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn merges_overrides_with_user_priority() {
+        assert_eq!(
+            merge_overrides("winmm=n,b;foo=n", "foo=n,b;bar=n"),
+            "bar=n;foo=n,b;winmm=n,b"
+        );
+    }
+}

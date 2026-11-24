@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::fsutil::write_atomic;
+use crate::model::{Game, MergeStats, Source, meta};
+
+const FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LibraryFile {
+    version: u32,
+    #[serde(default)]
+    ignored: BTreeSet<String>,
+    #[serde(default)]
+    last_scan: Option<i64>,
+    #[serde(default)]
+    games: Vec<Game>,
+}
+
+impl Default for LibraryFile {
+    fn default() -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            ignored: BTreeSet::new(),
+            last_scan: None,
+            games: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedLibrary {
+    pub library: Library,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Library {
+    path: PathBuf,
+    file: LibraryFile,
+}
+
+impl Library {
+    pub fn open(path: impl Into<PathBuf>) -> LoadedLibrary {
+        let path = path.into();
+        match fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<LibraryFile>(&text) {
+                Ok(mut file) => {
+                    file.version = FORMAT_VERSION;
+                    LoadedLibrary {
+                        library: Self { path, file },
+                        warning: None,
+                    }
+                }
+                Err(error) => {
+                    let backup = path
+                        .with_file_name(format!("library.json.broken-{}", crate::util::now_unix()));
+                    let backup_note = fs::copy(&path, &backup)
+                        .ok()
+                        .map(|_| format!(" (backup: {})", backup.display()))
+                        .unwrap_or_default();
+                    LoadedLibrary {
+                        library: Self {
+                            path,
+                            file: LibraryFile::default(),
+                        },
+                        warning: Some(format!("library.json is invalid: {error}{backup_note}")),
+                    }
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => LoadedLibrary {
+                library: Self {
+                    path,
+                    file: LibraryFile::default(),
+                },
+                warning: None,
+            },
+            Err(error) => LoadedLibrary {
+                library: Self {
+                    path,
+                    file: LibraryFile::default(),
+                },
+                warning: Some(format!("could not read library.json: {error}")),
+            },
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&self.file)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        write_atomic(&self.path, &bytes, false)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn games(&self) -> &[Game] {
+        &self.file.games
+    }
+
+    pub fn games_mut(&mut self) -> &mut Vec<Game> {
+        &mut self.file.games
+    }
+
+    pub fn game(&self, id: &str) -> Option<&Game> {
+        self.file.games.iter().find(|game| game.id == id)
+    }
+
+    pub fn game_mut(&mut self, id: &str) -> Option<&mut Game> {
+        self.file.games.iter_mut().find(|game| game.id == id)
+    }
+
+    pub fn add(&mut self, game: Game) {
+        if let Some(existing) = self.game_mut(&game.id) {
+            merge_imported(existing, game);
+        } else {
+            self.file.games.push(game);
+        }
+    }
+
+    pub fn upsert_imported(&mut self, incoming: Vec<Game>) -> MergeStats {
+        let mut stats = MergeStats::default();
+        for new_game in incoming {
+            if self.file.ignored.contains(&new_game.id) {
+                stats.skipped += 1;
+                continue;
+            }
+            if let Some(existing) = self
+                .file
+                .games
+                .iter_mut()
+                .find(|game| game.id == new_game.id)
+            {
+                merge_imported(existing, new_game);
+                stats.updated += 1;
+                continue;
+            }
+            // Defensive dedupe for local games whose id scheme changed between versions.
+            if new_game.source == Source::Local
+                && let Some(root) = new_game.meta_path(meta::ROOT)
+                && let Some(existing) = self.file.games.iter_mut().find(|game| {
+                    game.source == Source::Local
+                        && game
+                            .meta_path(meta::ROOT)
+                            .is_some_and(|other| other == root)
+                })
+            {
+                merge_imported(existing, new_game);
+                stats.updated += 1;
+                continue;
+            }
+            self.file.games.push(new_game);
+            stats.added += 1;
+        }
+        self.file.last_scan = Some(crate::util::now_unix());
+        stats
+    }
+
+    /// Removes a game and remembers the id so a later scan does not resurrect it.
+    pub fn remove(&mut self, id: &str) -> Option<Game> {
+        let position = self.file.games.iter().position(|game| game.id == id)?;
+        let game = self.file.games.remove(position);
+        self.file.ignored.insert(id.to_string());
+        Some(game)
+    }
+
+    pub fn unignore(&mut self, id: &str) -> bool {
+        self.file.ignored.remove(id)
+    }
+
+    pub fn unignore_all(&mut self) {
+        self.file.ignored.clear();
+    }
+
+    pub fn ignored(&self) -> &BTreeSet<String> {
+        &self.file.ignored
+    }
+
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
+        match self.game_mut(id) {
+            Some(game) => {
+                game.hidden = hidden;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn mark_played(&mut self, id: &str) -> bool {
+        let now = crate::util::now_unix();
+        match self.game_mut(id) {
+            Some(game) => {
+                game.last_played = now;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn last_scan(&self) -> Option<i64> {
+        self.file.last_scan
+    }
+
+    /// Drops local games whose folder disappeared, but only below a root that
+    /// is currently configured. Imported games are never pruned.
+    pub fn prune_missing_local(&mut self, roots: &[PathBuf]) -> usize {
+        let canonical_roots: Vec<PathBuf> = roots
+            .iter()
+            .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+            .collect();
+        let before = self.file.games.len();
+        self.file.games.retain(|game| {
+            if game.source != Source::Local {
+                return true;
+            }
+            let Some(root) = game.meta_path(meta::ROOT) else {
+                return true;
+            };
+            if root.is_dir() {
+                return true;
+            }
+            !canonical_roots
+                .iter()
+                .any(|parent| root.starts_with(parent))
+        });
+        before - self.file.games.len()
+    }
+}
+
+fn merge_imported(existing: &mut Game, mut new_game: Game) {
+    let custom_name = existing
+        .meta
+        .get(meta::CUSTOM_NAME)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if !custom_name {
+        existing.name = new_game.name.clone();
+    }
+
+    // Keep a working executable chosen by the user; otherwise take the newly
+    // discovered one. This makes rescans pick up moved/updated binaries.
+    let existing_exe_ok = existing
+        .executable
+        .as_ref()
+        .is_some_and(|path| path.is_file());
+    if !existing_exe_ok {
+        existing.executable = new_game.executable.take();
+    }
+
+    if existing.app_id.is_none() {
+        existing.app_id = new_game.app_id.take();
+    }
+    if !existing.has_valid_cover() {
+        existing.cover = new_game.cover.take();
+    }
+    if existing.cover_url.is_none() {
+        existing.cover_url = new_game.cover_url.take();
+    }
+    if existing.working_dir.is_none() {
+        existing.working_dir = new_game.working_dir.take();
+    }
+
+    let launch_mode_locked = existing
+        .meta
+        .get("launch_mode_user_set")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if !launch_mode_locked {
+        existing.launch_mode = new_game.launch_mode;
+    }
+
+    let fix_locked = existing
+        .meta
+        .get("online_fix_user_set")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if !fix_locked {
+        if new_game.online_fix {
+            existing.online_fix = true;
+        }
+        if existing.app_id.is_none() {
+            existing.app_id = new_game.app_id.clone();
+        }
+    }
+
+    for (key, value) in new_game.meta {
+        existing.meta.insert(key, value);
+    }
+    if custom_name {
+        existing
+            .meta
+            .insert(meta::CUSTOM_NAME.to_string(), serde_json::Value::Bool(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::LaunchMode;
+    use serde_json::Value;
+
+    fn steam_game(id: &str, name: &str) -> Game {
+        let mut game = Game::new(id, name, Source::Steam, LaunchMode::Steam);
+        game.app_id = Some(id.trim_start_matches("steam:").to_string());
+        game
+    }
+
+    #[test]
+    fn merge_preserves_user_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = steam_game("steam:1", "Old name");
+        game.cover = Some(dir.path().join("cover.jpg"));
+        fs::write(dir.path().join("cover.jpg"), b"x").unwrap();
+        library.upsert_imported(vec![game]);
+
+        let mut updated = steam_game("steam:1", "New name");
+        updated.cover_url = Some("https://example.invalid/x.jpg".into());
+        let stats = library.upsert_imported(vec![updated]);
+        assert_eq!(stats.updated, 1);
+        assert_eq!(library.game("steam:1").unwrap().name, "New name");
+        assert!(library.game("steam:1").unwrap().cover.is_some());
+    }
+
+    #[test]
+    fn custom_name_survives_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        library.upsert_imported(vec![steam_game("steam:1", "Original")]);
+        let game = library.game_mut("steam:1").unwrap();
+        game.name = "My name".into();
+        game.meta
+            .insert(meta::CUSTOM_NAME.into(), Value::Bool(true));
+        library.upsert_imported(vec![steam_game("steam:1", "Original")]);
+        assert_eq!(library.game("steam:1").unwrap().name, "My name");
+    }
+
+    #[test]
+    fn removed_games_stay_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        library.upsert_imported(vec![steam_game("steam:1", "Game")]);
+        library.remove("steam:1");
+        let stats = library.upsert_imported(vec![steam_game("steam:1", "Game")]);
+        assert_eq!(stats.skipped, 1);
+        assert_eq!(stats.added, 0);
+        library.unignore("steam:1");
+        library.upsert_imported(vec![steam_game("steam:1", "Game")]);
+        assert!(library.game("steam:1").is_some());
+    }
+
+    #[test]
+    fn local_games_are_pruned_when_folder_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Some Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = Game::new("local:1", "Some Game", Source::Local, LaunchMode::Umu);
+        game.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        library.upsert_imported(vec![game]);
+        assert_eq!(library.prune_missing_local(std::slice::from_ref(&root)), 0);
+        fs::remove_dir_all(&game_dir).unwrap();
+        assert_eq!(library.prune_missing_local(std::slice::from_ref(&root)), 1);
+        assert!(library.games().is_empty());
+    }
+}
