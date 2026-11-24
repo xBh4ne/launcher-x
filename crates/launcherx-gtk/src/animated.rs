@@ -65,10 +65,9 @@ pub fn apply(picture: &gtk::Picture, path: &Path, animated: bool, generation: &R
 
 #[allow(deprecated)]
 fn cover_texture(path: &Path) -> Result<Texture, String> {
-    let pixbuf = Pixbuf::from_file(path).map_err(|error| error.to_string())?;
-    let scaled = pixbuf
-        .scale_simple(COVER_WIDTH, COVER_HEIGHT, InterpType::Bilinear)
-        .ok_or_else(|| "could not scale cover".to_string())?;
+    // Decode straight to the tile size: full-size covers can be tens of MB.
+    let scaled = Pixbuf::from_file_at_scale(path, COVER_WIDTH, COVER_HEIGHT, true)
+        .map_err(|error| error.to_string())?;
     Ok(Texture::for_pixbuf(&scaled))
 }
 

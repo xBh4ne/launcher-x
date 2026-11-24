@@ -82,6 +82,7 @@ pub struct Ui {
 }
 
 pub fn activate(application: &adw::Application, scan_on_start: bool, open_preferences: bool) {
+    let started = std::time::Instant::now();
     let dirs = AppDirs::system();
     let _ = std::fs::create_dir_all(&dirs.config_dir);
     let _ = std::fs::create_dir_all(&dirs.data_dir);
@@ -354,7 +355,6 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     install_css();
     ui.connect_signals();
-    ui.rebuild();
     if scan_on_start || ui.state.borrow().settings.scan_on_startup {
         ui.start_scan(false);
     }
@@ -365,6 +365,14 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     if open_preferences {
         dialogs::open_settings(ui.clone());
     }
+
+    // Render the grid after the first frame so the window appears immediately
+    // even when many covers need decoding.
+    let deferred = ui.clone();
+    glib::idle_add_local_once(move || {
+        deferred.rebuild();
+        tracing::info!("window ready in {:?}", started.elapsed());
+    });
 
     let weak = Rc::downgrade(&ui);
     glib::timeout_add_local(Duration::from_millis(80), move || {

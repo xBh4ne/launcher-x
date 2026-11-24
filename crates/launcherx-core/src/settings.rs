@@ -115,7 +115,7 @@ impl Default for Settings {
             cover_type: CoverType::Static,
             view_mode: ViewMode::Grid,
             sgdb_api_key: String::new(),
-            scan_on_startup: true,
+            scan_on_startup: false,
             scan_steam: true,
             scan_epic: true,
             scan_local: true,
