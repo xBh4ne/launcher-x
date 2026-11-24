@@ -6,9 +6,9 @@
 //! to `gdk::Texture` and advanced with a timeout. The timer holds only a weak
 //! reference to the picture, which makes it stop when a tile is destroyed.
 //!
-//! A `gtk::Picture` is used instead of `gtk::Image` because `ContentFit::Cover`
-//! makes the texture fill the whole tile instead of staying at its intrinsic
-//! (small) size.
+//! Every frame is scaled to the tile size before it becomes a texture. This
+//! keeps the picture's *natural* size small as well: otherwise a 600x900 cover
+//! would make the FlowBox lay out a single huge column and stretch the card.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -17,9 +17,11 @@ use std::time::{Duration, SystemTime};
 
 use gtk::gdk::Texture;
 use gtk::gdk_pixbuf::prelude::*;
-use gtk::gdk_pixbuf::{PixbufAnimation, PixbufAnimationIter};
+use gtk::gdk_pixbuf::{InterpType, Pixbuf, PixbufAnimation, PixbufAnimationIter};
 
 const MIN_DELAY: Duration = Duration::from_millis(20);
+const COVER_WIDTH: i32 = 150;
+const COVER_HEIGHT: i32 = 225;
 
 /// Displays a cover. `generation` invalidates a previous animation loop when
 /// the same picture is reused for another cover.
@@ -28,22 +30,22 @@ pub fn apply(picture: &gtk::Picture, path: &Path, animated: bool, generation: &R
     generation.set(my_generation);
 
     if !animated {
-        match Texture::from_filename(path) {
+        match cover_texture(path) {
             Ok(texture) => picture.set_paintable(Some(&texture)),
             Err(error) => {
                 tracing::warn!("could not load cover {}: {error}", path.display());
-                picture.set_paintable(gdk_paintable_none());
+                picture.set_paintable(None::<&Texture>);
             }
         }
         return;
     }
 
     let Ok(animation) = PixbufAnimation::from_file(path) else {
-        picture.set_paintable(gdk_paintable_none());
+        picture.set_paintable(None::<&Texture>);
         return;
     };
     if animation.is_static_image() {
-        if let Ok(texture) = Texture::from_filename(path) {
+        if let Ok(texture) = cover_texture(path) {
             picture.set_paintable(Some(&texture));
         }
         return;
@@ -61,8 +63,13 @@ pub fn apply(picture: &gtk::Picture, path: &Path, animated: bool, generation: &R
     );
 }
 
-fn gdk_paintable_none() -> Option<&'static gtk::gdk::Paintable> {
-    None
+#[allow(deprecated)]
+fn cover_texture(path: &Path) -> Result<Texture, String> {
+    let pixbuf = Pixbuf::from_file(path).map_err(|error| error.to_string())?;
+    let scaled = pixbuf
+        .scale_simple(COVER_WIDTH, COVER_HEIGHT, InterpType::Bilinear)
+        .ok_or_else(|| "could not scale cover".to_string())?;
+    Ok(Texture::for_pixbuf(&scaled))
 }
 
 fn frame_delay(iter: &PixbufAnimationIter) -> Duration {
@@ -73,7 +80,11 @@ fn frame_delay(iter: &PixbufAnimationIter) -> Duration {
 
 #[allow(deprecated)]
 fn show_frame(picture: &gtk::Picture, iter: &PixbufAnimationIter) {
-    picture.set_paintable(Some(&Texture::for_pixbuf(&iter.pixbuf())));
+    let pixbuf = iter.pixbuf();
+    let scaled = pixbuf
+        .scale_simple(COVER_WIDTH, COVER_HEIGHT, InterpType::Bilinear)
+        .unwrap_or(pixbuf);
+    picture.set_paintable(Some(&Texture::for_pixbuf(&scaled)));
 }
 
 fn schedule(

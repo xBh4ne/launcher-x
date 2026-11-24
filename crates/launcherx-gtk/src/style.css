@@ -12,13 +12,31 @@
   background: alpha(currentColor, 0.12);
 }
 
-.game-cover {
+.grid-cover {
+  /* The parent card fixes the size; the image never decides it. */
+  min-width: 150px;
+  max-width: 150px;
+  min-height: 225px;
+  max-height: 225px;
   border-radius: 10px;
   background-color: #242424;
   box-shadow: 0 2px 8px alpha(black, 0.25);
 }
 
+.game-cover {
+  min-width: 56px;
+  max-width: 56px;
+  min-height: 84px;
+  max-height: 84px;
+  border-radius: 8px;
+  background-color: #242424;
+}
+
 .cover-preview {
+  min-width: 120px;
+  max-width: 120px;
+  min-height: 180px;
+  max-height: 180px;
   border-radius: 6px;
   background-color: #242424;
 }

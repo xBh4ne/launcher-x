@@ -197,8 +197,8 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
         .homogeneous(true)
-        .min_children_per_line(2)
-        .max_children_per_line(6)
+        .min_children_per_line(4)
+        .max_children_per_line(5)
         .column_spacing(14)
         .row_spacing(14)
         .margin_top(16)
@@ -660,7 +660,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .height_request(225)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
-                .css_classes(["game-cover"])
+                .css_classes(["grid-cover"])
                 .build();
             animated::apply(&picture, &path, animated, &generation);
             box_.append(&picture);
@@ -673,7 +673,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .height_request(225)
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
-                .css_classes(["game-cover"])
+                .css_classes(["grid-cover"])
                 .build();
             box_.append(&placeholder);
         }
