@@ -177,12 +177,13 @@ impl LaunchPlan {
                 let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
                 let installation = proton::resolve(settings, game)?;
                 let prefix = game.prefix.clone().unwrap_or_else(|| {
+                    let name = slugify(&game.name);
                     if game.source == Source::Local
                         && let Some(root) = &settings.local_prefix_dir
                     {
-                        return root.join(slugify(&game.id));
+                        return root.join(name);
                     }
-                    dirs.prefixes_dir().join(slugify(&game.id))
+                    dirs.prefixes_dir().join(name)
                 });
                 let mut args = Vec::new();
                 let program = if game.online_fix {
@@ -426,7 +427,7 @@ mod tests {
         let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
         assert_eq!(
             plan.env["WINEPREFIX"],
-            prefixes.join("local-1").display().to_string()
+            prefixes.join("game").display().to_string()
         );
     }
 

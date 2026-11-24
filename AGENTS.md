@@ -67,6 +67,7 @@ accounts, no logins, no game installation/update management.
   collapsible sidebar. Left click launches, right click opens the editor.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
+  Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
 - Keep repository text and this file in English.
 
 ## Verification

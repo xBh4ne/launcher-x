@@ -134,7 +134,7 @@ variable is not used: it made the overlay fail to load (`err 126`).
 | `~/.config/launcher-x/config.json` | settings, paths, API key (mode `0600`) |
 | `~/.local/share/launcher-x/library.json` | game library and ignored ids |
 | `~/.local/share/launcher-x/covers/` | downloaded covers |
-| `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories |
+| `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game (e.g. `moon-sweepers`) |
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
 
 All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
