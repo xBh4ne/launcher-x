@@ -51,6 +51,9 @@ accounts, no logins, no game installation/update management.
 - Covers: static and animated are stored separately; the UI can switch between
   them. Animated WebP/APNG frames are advanced manually as `gdk::Texture`
   because GTK 4 cannot render `PixbufAnimation` directly.
+- Game grid is the default Cartridges-style view; a compact list view is also
+  available from the header toggle. Left click launches, right click opens the
+  game editor, in both views.
 - Keep repository text and this file in English.
 
 ## Verification

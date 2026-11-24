@@ -457,7 +457,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 // ---------------------------------------------------------------------------
 
 type ThumbMessage = (u32, Vec<u8>);
-type CoverImages = Rc<RefCell<HashMap<u32, (gtk::Image, Rc<Cell<u64>>)>>>;
+type CoverImages = Rc<RefCell<HashMap<u32, (gtk::Picture, Rc<Cell<u64>>)>>>;
 
 pub fn open_cover_picker(
     ui: Rc<Ui>,
@@ -602,12 +602,12 @@ pub fn open_cover_picker(
                 flow.remove_all();
                 images_weak.borrow_mut().clear();
                 for (index, grid) in grids.into_iter().take(24).enumerate() {
-                    let image = gtk::Image::builder()
+                    let image = gtk::Picture::builder()
+                        .content_fit(gtk::ContentFit::Cover)
                         .width_request(120)
                         .height_request(180)
                         .css_classes(["cover-preview"])
                         .build();
-                    image.set_icon_name(Some("image-x-generic-symbolic"));
                     let generation = Rc::new(Cell::new(0u64));
                     images_weak
                         .borrow_mut()

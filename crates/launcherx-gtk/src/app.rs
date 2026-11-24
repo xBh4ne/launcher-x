@@ -2,6 +2,8 @@
 
 //! Main window, game grid and background job handling.
 
+use gtk::prelude::*;
+
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,7 +18,7 @@ use launcherx_core::library::Library;
 use launcherx_core::model::{Game, Source};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
-use launcherx_core::settings::{self, CoverType, Settings};
+use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
 use launcherx_core::sgdb::{GridType, SgdbClient};
 use launcherx_core::{APP_NAME, util};
 
@@ -59,6 +61,9 @@ pub struct Ui {
     pub window: adw::ApplicationWindow,
     pub overlay: adw::ToastOverlay,
     pub flow: gtk::FlowBox,
+    pub list: gtk::ListBox,
+    pub view_stack: gtk::Stack,
+    pub view_group: adw::ToggleGroup,
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
     pub search: gtk::SearchEntry,
@@ -124,6 +129,21 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .tooltip_text("Rescan installed games")
         .build();
     header.pack_start(&scan_button);
+
+    let view_group = adw::ToggleGroup::builder().build();
+    for (name, icon, tooltip) in [
+        ("grid", "view-grid-symbolic", "Grid view"),
+        ("list", "view-list-symbolic", "List view"),
+    ] {
+        let toggle = adw::Toggle::builder()
+            .icon_name(icon)
+            .tooltip(tooltip)
+            .build();
+        toggle.set_name(Some(name));
+        view_group.add(toggle);
+    }
+    view_group.set_active_name(Some(state.settings.view_mode.name()));
+    header.pack_end(&view_group);
 
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -191,13 +211,31 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&flow)
         .build();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(16)
+        .margin_end(16)
+        .css_classes(["boxed-list"])
+        .build();
+    let list_scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&list)
+        .build();
+    let view_stack = gtk::Stack::builder().build();
+    view_stack.add_named(&scrolled, Some("grid"));
+    view_stack.add_named(&list_scrolled, Some("list"));
+    view_stack.set_visible_child_name(state.settings.view_mode.name());
+
     let status = adw::StatusPage::builder()
         .title("No games to show")
         .description("Add a folder of games or rescan your Steam and Epic libraries.")
         .icon_name("applications-games-symbolic")
         .build();
     let stack = gtk::Stack::builder().build();
-    stack.add_named(&scrolled, Some("games"));
+    stack.add_named(&view_stack, Some("games"));
     stack.add_named(&status, Some("empty"));
 
     let content = gtk::Box::builder()
@@ -224,6 +262,9 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         window,
         overlay,
         flow,
+        list,
+        view_stack,
+        view_group,
         stack,
         status,
         search,
@@ -284,6 +325,24 @@ impl Ui {
         });
 
         let ui = self.clone();
+        self.view_group.connect_active_name_notify(move |group| {
+            let mode = match group.active_name().as_deref() {
+                Some("list") => ViewMode::List,
+                _ => ViewMode::Grid,
+            };
+            let mut state = ui.state.borrow_mut();
+            state.settings.view_mode = mode;
+            let dirs = state.dirs.clone();
+            drop(state);
+            if let Err(error) =
+                settings::save_settings(&dirs.settings_file(), &ui.state.borrow().settings)
+            {
+                tracing::error!("could not save settings: {error}");
+            }
+            ui.view_stack.set_visible_child_name(mode.name());
+        });
+
+        let ui = self.clone();
         self.preferences_button
             .connect_clicked(move |_| dialogs::open_settings(ui.clone()));
         let window = self.window.clone();
@@ -313,6 +372,9 @@ impl Ui {
 
     pub fn rebuild(self: &Rc<Self>) {
         self.flow.remove_all();
+        while let Some(row) = self.list.first_child() {
+            self.list.remove(&row);
+        }
         let state = self.state.borrow();
         let needle = state.search.to_lowercase();
         let mut games: Vec<Game> = state
@@ -344,7 +406,10 @@ impl Ui {
         for game in &games {
             let child = make_tile(self, game, animated, &dirs);
             self.flow.append(&child);
+            self.list.append(&make_row(self, game, &dirs));
         }
+        let mode = self.state.borrow().settings.view_mode;
+        self.view_stack.set_visible_child_name(mode.name());
         self.status.set_title(if show_count == 0 {
             "No games to show"
         } else {
@@ -573,26 +638,49 @@ impl Ui {
 fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
     let button = gtk::Button::builder()
         .css_classes(["game-tile", "card"])
+        .tooltip_text("Left click: play · Right click: edit")
+        .hexpand(true)
         .build();
     button.set_widget_name(&game.id);
 
     let box_ = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
-        .halign(gtk::Align::Center)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .vexpand(true)
         .build();
-    let image = gtk::Image::builder()
-        .width_request(170)
-        .height_request(255)
-        .css_classes(["game-cover"])
-        .build();
+
     let generation = Rc::new(Cell::new(0u64));
-    let cover = cover_path_for(dirs, game, animated);
-    match cover {
-        Some(path) => animated::apply(&image, &path, animated, &generation),
+    match cover_path_for(dirs, game, animated) {
+        Some(path) => {
+            let picture = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Cover)
+                .width_request(150)
+                .height_request(225)
+                .hexpand(true)
+                .vexpand(true)
+                .halign(gtk::Align::Fill)
+                .valign(gtk::Align::Fill)
+                .css_classes(["game-cover"])
+                .build();
+            animated::apply(&picture, &path, animated, &generation);
+            box_.append(&picture);
+        }
         None => {
-            image.set_icon_name(Some("applications-games-symbolic"));
-            image.set_icon_size(gtk::IconSize::Large);
+            let placeholder = gtk::Image::builder()
+                .icon_name("applications-games-symbolic")
+                .icon_size(gtk::IconSize::Large)
+                .width_request(150)
+                .height_request(225)
+                .hexpand(true)
+                .vexpand(true)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .css_classes(["game-cover"])
+                .build();
+            box_.append(&placeholder);
         }
     }
 
@@ -600,6 +688,8 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
         .label(&game.name)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(22)
+        .halign(gtk::Align::Center)
+        .hexpand(true)
         .css_classes(["dim-label"])
         .build();
     let mut badges = vec![game.source.label().to_string()];
@@ -608,20 +698,87 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     }
     let badge = gtk::Label::builder()
         .label(badges.join(" · "))
+        .halign(gtk::Align::Center)
+        .hexpand(true)
         .css_classes(["dim-label", "caption"])
         .build();
-    box_.append(&image);
     box_.append(&name);
     box_.append(&badge);
     button.set_child(Some(&box_));
 
-    let ui = ui.clone();
-    let id = game.id.clone();
-    button.connect_clicked(move |_| dialogs::open_editor(ui.clone(), &id));
+    let ui_click = ui.clone();
+    let launch_id = game.id.clone();
+    let edit_id = game.id.clone();
+    let edit_ui = ui.clone();
+    let click = gtk::GestureClick::builder().button(0).build();
+    click.connect_pressed(move |gesture, _, _, _| match gesture.button() {
+        1 => ui_click.launch_game(&launch_id),
+        3 => dialogs::open_editor(edit_ui.clone(), &edit_id),
+        _ => {}
+    });
+    button.add_controller(click);
 
     let child = gtk::FlowBoxChild::new();
     child.set_child(Some(&button));
     child
+}
+
+fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
+    let mut badges = vec![game.source.label().to_string()];
+    if game.online_fix {
+        badges.push("online-fix".to_string());
+    }
+    let row = adw::ActionRow::builder()
+        .title(&game.name)
+        .subtitle(badges.join(" · "))
+        .activatable(true)
+        .build();
+    row.set_widget_name(&game.id);
+
+    match cover_path_for(dirs, game, false) {
+        Some(path) => {
+            let cover = gtk::Picture::builder()
+                .file(&gio::File::for_path(&path))
+                .content_fit(gtk::ContentFit::Cover)
+                .width_request(36)
+                .height_request(54)
+                .css_classes(["game-cover"])
+                .build();
+            row.add_prefix(&cover);
+        }
+        None => {
+            let icon = gtk::Image::builder()
+                .icon_name("applications-games-symbolic")
+                .pixel_size(36)
+                .build();
+            row.add_prefix(&icon);
+        }
+    }
+
+    let edit = gtk::Button::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text("Edit game")
+        .valign(gtk::Align::Center)
+        .build();
+    let edit_ui = ui.clone();
+    let edit_id = game.id.clone();
+    edit.connect_clicked(move |_| dialogs::open_editor(edit_ui.clone(), &edit_id));
+    row.add_suffix(&edit);
+
+    let play_ui = ui.clone();
+    let play_id = game.id.clone();
+    row.connect_activated(move |_| play_ui.launch_game(&play_id));
+
+    let click_ui = ui.clone();
+    let click_id = game.id.clone();
+    let click = gtk::GestureClick::builder().button(0).build();
+    click.connect_pressed(move |gesture, _, _, _| {
+        if gesture.button() == 3 {
+            dialogs::open_editor(click_ui.clone(), &click_id);
+        }
+    });
+    row.add_controller(click);
+    row
 }
 
 /// Finds a stored cover matching the requested display type, falling back to

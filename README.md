@@ -84,8 +84,10 @@ cargo build --release -p launcher-x
    **folder containing games**. Each direct subfolder is imported as one game;
    the launcher picks the most likely executable. Add more folders in
    **Preferences → Game folders** and press refresh to rescan.
-4. Click a game tile to edit it or to launch it. The **Play** button starts the
-   game; **Remove** only hides it from the library and never deletes files.
+4. **Left-click** a tile (or list row) to launch a game; **right-click** to edit
+   it. The header bar toggle switches between the Cartridges-style grid (the
+   default) and a compact list view. The editor also has a **Play** button;
+   **Remove** only hides a game from the library and never deletes files.
 5. Open **Preferences → Covers** to paste your SteamGridDB API key and to
    switch between static and animated covers. The key is stored only in
    `~/.config/launcher-x/config.json` and is never included in this repository.

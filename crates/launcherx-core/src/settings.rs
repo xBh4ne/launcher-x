@@ -25,6 +25,26 @@ impl CoverType {
     }
 }
 
+/// How games are displayed in the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    /// Cartridges-style grid of cover tiles (default).
+    #[default]
+    Grid,
+    /// Compact rows with a small cover and the game name.
+    List,
+}
+
+impl ViewMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewMode::Grid => "grid",
+            ViewMode::List => "list",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EpicLaunchMode {
@@ -65,6 +85,7 @@ pub struct Settings {
     pub use_steam_overlay: bool,
     pub download_covers: bool,
     pub cover_type: CoverType,
+    pub view_mode: ViewMode,
     /// SteamGridDB API key. Kept only in the local config file.
     pub sgdb_api_key: String,
     pub scan_on_startup: bool,
@@ -89,6 +110,7 @@ impl Default for Settings {
             use_steam_overlay: false,
             download_covers: true,
             cover_type: CoverType::Static,
+            view_mode: ViewMode::Grid,
             sgdb_api_key: String::new(),
             scan_on_startup: true,
             scan_steam: true,
