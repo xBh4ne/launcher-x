@@ -33,7 +33,9 @@ system-wide Proton installation.
   download and a manual picker. Choose **static** or **animated** (WebP/APNG)
   covers; animated grids are played in the game grid. Epic games can also use
   their official catalog art without an API key.
-- Unified search and source filters (All / Steam / Epic / Local / Online-fix).
+- Responsive Cartridges-style grid: the number of columns follows the window
+  width. Categories (All / Steam / Epic / Local / Online-fix) live in a
+  collapsible sidebar. A compact list view is also available.
 - Per-game editor: name, executable, arguments, working directory, launch mode,
   Proton version, WINEPREFIX, environment variables, DLL overrides and cover.
 - Global Proton selection, global environment variables and optional automatic
@@ -85,11 +87,16 @@ cargo build --release -p launcher-x
    the launcher picks the most likely executable. Add more folders in
    **Preferences → Game folders** and press refresh to rescan.
 4. **Left-click** a tile (or list row) to launch a game; **right-click** to edit
-   it. The header bar toggle switches between the Cartridges-style grid (the
-   default) and a compact list view. The editor also has a **Play** button;
-   **Remove** only hides a game from the library and never deletes files.
-5. Open **Preferences → Covers** to paste your SteamGridDB API key and to
-   switch between static and animated covers. The key is stored only in
+   it. The sidebar toggle in the header bar opens/closes the category list;
+   the search icon opens the search field and the view toggle switches between
+   the responsive grid (default) and a compact list. The editor also has a
+   **Play** button; **Remove** only hides a game from the library and never
+   deletes files.
+5. Open **Preferences → Covers** to paste your SteamGridDB API key and use the
+   **Animated covers** switch to choose between static and animated covers.
+   Under **Preferences → Local games** you can set a custom parent folder for
+   the WINEPREFIXes of local games (other games keep using the app data dir).
+   The key is stored only in
    `~/.config/launcher-x/config.json` and is never included in this repository.
    You can also provide it through the `LAUNCHERX_SGDB_KEY` environment
    variable.

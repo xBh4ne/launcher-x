@@ -81,6 +81,9 @@ pub struct Settings {
     pub epic_extra_manifest_dirs: Vec<PathBuf>,
     /// Folders the user added; every child folder is treated as a game.
     pub local_library_dirs: Vec<PathBuf>,
+    /// Parent directory for WINEPREFIXes of local games only.
+    /// `None` uses the application data directory.
+    pub local_prefix_dir: Option<PathBuf>,
     pub ensure_steam_for_onlinefix: bool,
     pub use_steam_overlay: bool,
     pub download_covers: bool,
@@ -106,6 +109,7 @@ impl Default for Settings {
             epic_data_dir: None,
             epic_extra_manifest_dirs: Vec::new(),
             local_library_dirs: Vec::new(),
+            local_prefix_dir: None,
             ensure_steam_for_onlinefix: true,
             use_steam_overlay: false,
             download_covers: true,

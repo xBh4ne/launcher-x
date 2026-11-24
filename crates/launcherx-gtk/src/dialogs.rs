@@ -838,6 +838,58 @@ pub fn open_settings(ui: Rc<Ui>) {
     rebuild_folder_rows(&library_group, &folders, ui.clone());
     page.add(&library_group);
 
+    let local_group = adw::PreferencesGroup::builder()
+        .title("Local games")
+        .description("WINEPREFIX parent folder used only by games imported from folders")
+        .build();
+    let prefix_row = action_row(
+        "Prefix folder",
+        settings
+            .local_prefix_dir
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .as_deref()
+            .unwrap_or("Default: ~/.local/share/launcher-x/prefixes"),
+    );
+    let prefix_pick = path_button("Choose…");
+    let prefix_reset = path_button("Reset");
+    let prefix_row_weak = prefix_row.downgrade();
+    let ui_pick = ui.clone();
+    prefix_pick.connect_clicked(move |_| {
+        let row = prefix_row_weak.upgrade().unwrap();
+        let ui = ui_pick.clone();
+        let dialog = gtk::FileDialog::builder()
+            .title("Select the parent folder for local game prefixes")
+            .modal(true)
+            .build();
+        dialog.select_folder(
+            None::<&gtk::Window>,
+            gio::Cancellable::NONE,
+            move |result| {
+                if let Ok(file) = result
+                    && let Some(path) = file.path()
+                {
+                    ui.state.borrow_mut().settings.local_prefix_dir = Some(path.clone());
+                    row.set_subtitle(&path.display().to_string());
+                    persist(&ui);
+                }
+            },
+        );
+    });
+    let prefix_row_weak = prefix_row.downgrade();
+    let ui_reset = ui.clone();
+    prefix_reset.connect_clicked(move |_| {
+        ui_reset.state.borrow_mut().settings.local_prefix_dir = None;
+        if let Some(row) = prefix_row_weak.upgrade() {
+            row.set_subtitle("Default: ~/.local/share/launcher-x/prefixes");
+        }
+        persist(&ui_reset);
+    });
+    prefix_row.add_suffix(&prefix_pick);
+    prefix_row.add_suffix(&prefix_reset);
+    local_group.add(&prefix_row);
+    page.add(&local_group);
+
     let sources = adw::PreferencesGroup::builder().title("Sources").build();
     for (title, key) in [
         ("Scan Steam", 0),
@@ -938,19 +990,19 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&download_switch);
 
-    let cover_types = [CoverType::Static, CoverType::Animated];
-    let cover_combo = combo_row(
-        "Cover style",
-        &["Static", "Animated"],
-        cover_types
-            .iter()
-            .position(|kind| *kind == settings.cover_type)
-            .unwrap_or(0) as u32,
-    );
+    let animated_switch = adw::SwitchRow::builder()
+        .title("Animated covers")
+        .subtitle("Use animated grids when available (WebP/APNG)")
+        .active(settings.cover_type == CoverType::Animated)
+        .build();
     {
         let ui = ui.clone();
-        cover_combo.connect_selected_notify(move |row| {
-            let kind = cover_types[row.selected() as usize];
+        animated_switch.connect_active_notify(move |row| {
+            let kind = if row.is_active() {
+                CoverType::Animated
+            } else {
+                CoverType::Static
+            };
             {
                 let mut state = ui.state.borrow_mut();
                 let dirs = state.dirs.clone();
@@ -962,7 +1014,7 @@ pub fn open_settings(ui: Rc<Ui>) {
             ui.rebuild();
         });
     }
-    cover_group.add(&cover_combo);
+    cover_group.add(&animated_switch);
 
     let key_row = entry_row("SteamGridDB API key (local only)", &settings.sgdb_api_key);
     key_row.set_input_purpose(gtk::InputPurpose::Password);

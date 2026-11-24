@@ -36,13 +36,13 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn from_name(name: Option<&str>) -> Self {
-        match name.unwrap_or("all") {
-            "steam" => Filter::Steam,
-            "epic" => Filter::Epic,
-            "local" => Filter::Local,
-            "fixed" => Filter::Fixed,
-            _ => Filter::All,
+    fn title(self) -> &'static str {
+        match self {
+            Filter::All => "All games",
+            Filter::Steam => "Steam",
+            Filter::Epic => "Epic Games",
+            Filter::Local => "Local games",
+            Filter::Fixed => "Online-fix",
         }
     }
 }
@@ -67,7 +67,10 @@ pub struct Ui {
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
     pub search: gtk::SearchEntry,
-    pub filter_group: adw::ToggleGroup,
+    pub sidebar_toggle: gtk::ToggleButton,
+    pub sidebar_revealer: gtk::Revealer,
+    pub filter_label: gtk::Label,
+    pub category_list: gtk::ListBox,
     pub add_button: gtk::Button,
     pub scan_button: gtk::Button,
     pub preferences_button: gtk::Button,
@@ -113,11 +116,40 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .build();
 
     let header = adw::HeaderBar::new();
+    let filter_label = gtk::Label::builder()
+        .label(Filter::All.title())
+        .css_classes(["title"])
+        .build();
+    header.set_title_widget(Some(&filter_label));
+
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search games")
-        .width_request(260)
+        .width_request(240)
         .build();
-    header.set_title_widget(Some(&search));
+    let search_button = gtk::MenuButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("Search games")
+        .build();
+    let search_popover = gtk::Popover::new();
+    let search_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    search_box.append(&search);
+    search_popover.set_child(Some(&search_box));
+    search_button.set_popover(Some(&search_popover));
+    header.pack_end(&search_button);
+
+    let sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Toggle categories")
+        .active(true)
+        .build();
+    header.pack_start(&sidebar_toggle);
 
     let add_button = gtk::Button::builder()
         .icon_name("list-add-symbolic")
@@ -178,27 +210,52 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
     popover.set_child(Some(&menu_box));
     menu_button.set_popover(Some(&popover));
 
-    let filters = adw::ToggleGroup::builder().build();
-    for (name, label) in [
-        ("all", "All"),
-        ("steam", "Steam"),
-        ("epic", "Epic"),
-        ("local", "Local"),
-        ("fixed", "Online-fix"),
+    let category_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    for (label, icon) in [
+        ("All games", "applications-games-symbolic"),
+        ("Steam", "steam-symbolic"),
+        ("Epic Games", "application-games-symbolic"),
+        ("Local games", "folder-symbolic"),
+        ("Online-fix", "network-workgroup-symbolic"),
     ] {
-        let toggle = adw::Toggle::builder().label(label).build();
-        toggle.set_name(Some(name));
-        filters.add(toggle);
-        if name == "all" {
-            filters.set_active_name(Some("all"));
-        }
+        let row = adw::ActionRow::builder().title(label).build();
+        row.add_prefix(&gtk::Image::builder().icon_name(icon).pixel_size(20).build());
+        category_list.append(&row);
     }
+    if let Some(row) = category_list.row_at_index(0) {
+        category_list.select_row(Some(&row));
+    }
+    let sidebar_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .width_request(190)
+        .vexpand(true)
+        .build();
+    let sidebar_title = gtk::Label::builder()
+        .label("Categories")
+        .halign(gtk::Align::Start)
+        .margin_start(12)
+        .margin_top(12)
+        .margin_bottom(6)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    sidebar_box.append(&sidebar_title);
+    sidebar_box.append(&category_list);
+    let sidebar_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideRight)
+        .transition_duration(180)
+        .reveal_child(true)
+        .child(&sidebar_box)
+        .build();
 
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
+        .hexpand(true)
         .homogeneous(true)
-        .min_children_per_line(4)
-        .max_children_per_line(5)
+        .min_children_per_line(1)
+        .max_children_per_line(24)
         .column_spacing(14)
         .row_spacing(14)
         .margin_top(16)
@@ -207,6 +264,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .margin_end(16)
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
+        .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&flow)
@@ -220,11 +278,12 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .css_classes(["boxed-list"])
         .build();
     let list_scrolled = gtk::ScrolledWindow::builder()
+        .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&list)
         .build();
-    let view_stack = gtk::Stack::builder().build();
+    let view_stack = gtk::Stack::builder().hexpand(true).build();
     view_stack.add_named(&scrolled, Some("grid"));
     view_stack.add_named(&list_scrolled, Some("list"));
     view_stack.set_visible_child_name(state.settings.view_mode.name());
@@ -234,20 +293,25 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         .description("Add a folder of games or rescan your Steam and Epic libraries.")
         .icon_name("applications-games-symbolic")
         .build();
-    let stack = gtk::Stack::builder().build();
+    let stack = gtk::Stack::builder().hexpand(true).build();
     stack.add_named(&view_stack, Some("games"));
     stack.add_named(&status, Some("empty"));
 
-    let content = gtk::Box::builder()
+    let main_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
+        .hexpand(true)
+        .vexpand(true)
         .build();
-    let filter_wrapper = gtk::Box::builder().halign(gtk::Align::Center).build();
-    filter_wrapper.set_margin_top(12);
-    filter_wrapper.append(&filters);
-    content.append(&filter_wrapper);
-    content.append(&stack);
+    main_box.append(&stack);
     stack.set_vexpand(true);
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    content.append(&sidebar_revealer);
+    content.append(&main_box);
 
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
@@ -268,7 +332,10 @@ pub fn activate(application: &adw::Application, scan_on_start: bool) {
         stack,
         status,
         search,
-        filter_group: filters,
+        sidebar_toggle,
+        sidebar_revealer,
+        filter_label,
+        category_list,
         add_button,
         scan_button,
         preferences_button,
@@ -319,8 +386,24 @@ impl Ui {
             .connect_clicked(move |_| ui.start_scan(true));
 
         let ui = self.clone();
-        self.filter_group.connect_active_name_notify(move |group| {
-            ui.state.borrow_mut().filter = Filter::from_name(group.active_name().as_deref());
+        self.sidebar_toggle.connect_toggled(move |button| {
+            ui.sidebar_revealer.set_reveal_child(button.is_active());
+        });
+
+        let ui = self.clone();
+        self.category_list.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            let filters = [
+                Filter::All,
+                Filter::Steam,
+                Filter::Epic,
+                Filter::Local,
+                Filter::Fixed,
+            ];
+            let index = row.index().clamp(0, filters.len() as i32 - 1) as usize;
+            let filter = filters[index];
+            ui.state.borrow_mut().filter = filter;
+            ui.filter_label.set_label(filter.title());
             ui.rebuild();
         });
 
@@ -682,9 +765,9 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     let name = gtk::Label::builder()
         .label(&game.name)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(22)
+        .max_width_chars(18)
+        .width_request(150)
         .halign(gtk::Align::Center)
-        .hexpand(true)
         .css_classes(["dim-label"])
         .build();
     let mut badges = vec![game.source.label().to_string()];
@@ -693,8 +776,10 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     }
     let badge = gtk::Label::builder()
         .label(badges.join(" · "))
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(20)
+        .width_request(150)
         .halign(gtk::Align::Center)
-        .hexpand(true)
         .css_classes(["dim-label", "caption"])
         .build();
     box_.append(&name);

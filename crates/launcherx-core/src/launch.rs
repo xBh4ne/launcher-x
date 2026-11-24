@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::fixes;
 use crate::import::epic;
-use crate::model::{Game, LaunchMode, meta};
+use crate::model::{Game, LaunchMode, Source, meta};
 use crate::paths::AppDirs;
 use crate::proton;
 use crate::settings::Settings;
@@ -133,10 +133,14 @@ impl LaunchPlan {
                     .ok_or(LaunchError::MissingExecutable)?;
                 let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
                 let installation = proton::resolve(settings, game)?;
-                let prefix = game
-                    .prefix
-                    .clone()
-                    .unwrap_or_else(|| dirs.prefixes_dir().join(slugify(&game.id)));
+                let prefix = game.prefix.clone().unwrap_or_else(|| {
+                    if game.source == Source::Local
+                        && let Some(root) = &settings.local_prefix_dir
+                    {
+                        return root.join(slugify(&game.id));
+                    }
+                    dirs.prefixes_dir().join(slugify(&game.id))
+                });
                 let game_id = format!(
                     "umu-{}",
                     slugify(game.app_id.as_deref().unwrap_or(&game.id))
@@ -312,6 +316,37 @@ mod tests {
         let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
         assert_eq!(plan.args, ["-applaunch", "10"]);
         assert!(plan.command_line().contains("-applaunch 10"));
+    }
+
+    #[test]
+    fn local_games_can_use_custom_prefix_root() {
+        let root = tempfile::tempdir().unwrap();
+        let proton = root.path().join("Proton");
+        fs::create_dir_all(&proton).unwrap();
+        fs::write(proton.join("proton"), b"").unwrap();
+        let exe = root.path().join("Game.exe");
+        fs::write(&exe, b"x").unwrap();
+        let umu = root.path().join("umu-run");
+        fs::write(&umu, b"").unwrap();
+        let mut game = Game::new(
+            "local:1",
+            "Game",
+            crate::model::Source::Local,
+            LaunchMode::Umu,
+        );
+        game.executable = Some(exe);
+        let prefixes = root.path().join("custom-prefixes");
+        let settings = Settings {
+            proton_path: Some(proton),
+            umu_run: Some(umu),
+            local_prefix_dir: Some(prefixes.clone()),
+            ..Default::default()
+        };
+        let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
+        assert_eq!(
+            plan.env["WINEPREFIX"],
+            prefixes.join("local-1").display().to_string()
+        );
     }
 
     #[test]

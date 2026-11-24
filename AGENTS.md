@@ -57,9 +57,11 @@ accounts, no logins, no game installation/update management.
   because GTK 4 cannot render `PixbufAnimation` directly. Grid tiles use a
   fixed 2:3 cover aspect ratio in 4-5 columns; the parent constrains the image,
   never the other way around. List rows use the same ratio at a smaller size.
-- Game grid is the default Cartridges-style view; a compact list view is also
-  available from the header toggle. Left click launches, right click opens the
-  game editor, in both views.
+- Game grid is the default Cartridges-style view and its column count follows
+  window width; a compact list view is also available. Categories live in a
+  collapsible sidebar. Left click launches, right click opens the editor.
+- Animated vs static covers are chosen with a switch in global Preferences.
+  Local games may use a custom WINEPREFIX parent folder; imported games do not.
 - Keep repository text and this file in English.
 
 ## Verification
