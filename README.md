@@ -41,7 +41,7 @@ system-wide Proton installation.
 
 ## Requirements
 
-- Linux with GTK 4.20+ and Libadwaita 1.10+ (GTK 4.24 / Libadwaita 1.10 tested)
+- Linux with GTK 4.22+ and Libadwaita 1.9+ (GTK 4.24 / Libadwaita 1.10 also tested)
 - Rust 1.92+ (edition 2024)
 - `umu-launcher` for Windows games
 - Steam and/or the official Epic Games Launcher if you want to import them
