@@ -1,0 +1,73 @@
+# AGENTS.md
+
+Short context for future agents and chat sessions working on this repository.
+Keep this file concise: update only the macro areas below when they change.
+
+## What this project is
+
+Launcher X is a minimal Linux game launcher. It gathers Steam, Epic Games and
+DRM-free/online-fix games in one GTK 4 grid, launches Windows games through
+`umu-launcher` + a system Proton, and downloads covers from SteamGridDB.
+
+Priorities: **working behaviour over visual polish** (MVP stage). No store
+accounts, no logins, no game installation/update management.
+
+## Constraints that must not be broken
+
+- Repository text, README, commits and metadata are in **English**.
+- The SteamGridDB API key is a **secret**: it lives only in the local config
+  (`~/.config/launcher-x/config.json`) or `LAUNCHERX_SGDB_KEY`. Never commit it,
+  never hardcode it.
+- Repo is private for now; do not publish or change visibility.
+- Imports are **local-data only** (manifests/install logs/folders). Do not add
+  account-based or network-required import paths.
+- Games without online-fix must keep launching normally; fix handling must be
+  automatic but never required.
+
+## Architecture (macro level)
+
+- Rust workspace, edition 2024.
+  - `crates/launcherx-core`: no GTK dependency. Handles VDF parsing, Steam/Epic/
+    local discovery, executable detection, online-fix detection and overrides,
+    Proton discovery, launch planning, settings/library persistence, SGDB client.
+  - `crates/launcherx-gtk`: binary `launcher-x`. GTK4/Libadwaita UI, background
+    threads sending `Job`s to the main loop via `mpsc` + `timeout_add_local`.
+- State lives in XDG dirs; see `AppDirs` in core. JSON files are written
+  atomically; settings file is private.
+- Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).
+- Importers return `Game` values merged into the library, which preserves user
+  edits and remembers removed ids.
+- Launch planning: Steam → `steam -applaunch`, Epic → launcher URI, Windows →
+  `umu-run`, Linux → direct exec. Online-fix scans again at launch time and
+  merges `WINEDLLOVERRIDES`.
+
+## Behaviours to preserve when touching code
+
+- Local games: one game per **folder**, best executable auto-detected, rescan
+  adds new games and prunes vanished ones under configured roots.
+- Online-fix: detect markers/DLLs near the executable, parse
+  `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
+  win. Reference behaviour comes from `onlinefix-linux`.
+- Covers: static and animated are stored separately; the UI can switch between
+  them. Animated WebP/APNG frames are advanced manually as `gdk::Texture`
+  because GTK 4 cannot render `PixbufAnimation` directly.
+- Keep repository text and this file in English.
+
+## Verification
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --workspace
+```
+
+A GUI smoke test is useful after UI changes: the window must open, scan local
+Steam/Epic data and keep running until closed.
+
+## Maintenance
+
+**Update this file.** Any agent or human changing project goals, architecture,
+constraints or verification steps must refresh `AGENTS.md` in the same change,
+keeping it short and limited to these macro areas. Do not turn it into a full
+manual: details belong in `README.md` and in code comments.
