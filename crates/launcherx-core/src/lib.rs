@@ -6,9 +6,11 @@
 //! launch planning and online-fix handling can be tested headlessly.
 
 pub mod covers;
+pub mod desktop;
 pub mod executables;
 pub mod fixes;
 pub mod fsutil;
+pub mod i18n;
 pub mod import;
 pub mod launch;
 pub mod library;

@@ -8,11 +8,14 @@ use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use adw::prelude::*;
 
 use launcherx_core::covers;
+use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import;
 use launcherx_core::launch::{self, LaunchPlan};
 use launcherx_core::library::Library;
@@ -37,23 +40,23 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn title(self) -> &'static str {
+    fn title(self, lang: Lang) -> &'static str {
         match self {
-            Filter::All => "All games",
-            Filter::Steam => "Steam",
-            Filter::Epic => "Epic Games",
-            Filter::Local => "Local games",
-            Filter::Fixed => "Online-fix",
+            Filter::All => i18n::tr(lang, "all_games"),
+            Filter::Steam => i18n::tr(lang, "steam"),
+            Filter::Epic => i18n::tr(lang, "epic"),
+            Filter::Local => i18n::tr(lang, "local"),
+            Filter::Fixed => i18n::tr(lang, "online_fix"),
         }
     }
 }
 
 struct TileHandle {
     child: gtk::FlowBoxChild,
-    picture: Option<gtk::Picture>,
+    picture: gtk::Picture,
     name: gtk::Label,
-    badge: gtk::Label,
-    generation: Rc<Cell<u64>>,
+    spinner: gtk::Spinner,
+    generation: Arc<AtomicU64>,
     cover_path: RefCell<Option<PathBuf>>,
     animated: Cell<bool>,
 }
@@ -107,6 +110,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let loaded_settings = settings::load_settings(&dirs.settings_file());
     let loaded_library = Library::open(dirs.library_file());
+    let lang = i18n::resolve(loaded_settings.settings.language.as_deref());
     let mut warnings = Vec::new();
     if let Some(warning) = loaded_settings.warning {
         warnings.push(warning);
@@ -135,18 +139,18 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let header = adw::HeaderBar::new();
     let filter_label = gtk::Label::builder()
-        .label(Filter::All.title())
+        .label(Filter::All.title(lang))
         .css_classes(["title"])
         .build();
     header.set_title_widget(Some(&filter_label));
 
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search games")
+        .placeholder_text(i18n::tr(lang, "search_games"))
         .width_request(240)
         .build();
     let search_button = gtk::MenuButton::builder()
         .icon_name("system-search-symbolic")
-        .tooltip_text("Search games")
+        .tooltip_text(i18n::tr(lang, "search_games"))
         .build();
     let search_popover = gtk::Popover::new();
     let search_box = gtk::Box::builder()
@@ -164,31 +168,31 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let sidebar_toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
-        .tooltip_text("Toggle categories")
+        .tooltip_text(i18n::tr(lang, "toggle_categories"))
         .active(true)
         .build();
     header.pack_start(&sidebar_toggle);
 
     let add_button = gtk::Button::builder()
         .icon_name("list-add-symbolic")
-        .tooltip_text("Add a folder of games")
+        .tooltip_text(i18n::tr(lang, "add_folder"))
         .build();
     header.pack_start(&add_button);
     let scan_button = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Rescan installed games")
+        .tooltip_text(i18n::tr(lang, "rescan"))
         .build();
     header.pack_start(&scan_button);
     let covers_button = gtk::Button::builder()
         .icon_name("folder-pictures-symbolic")
-        .tooltip_text("Refresh all covers")
+        .tooltip_text(i18n::tr(lang, "refresh_covers"))
         .build();
     header.pack_start(&covers_button);
 
     let view_group = adw::ToggleGroup::builder().build();
     for (name, icon, tooltip) in [
-        ("grid", "view-grid-symbolic", "Grid view"),
-        ("list", "view-list-symbolic", "List view"),
+        ("grid", "view-grid-symbolic", i18n::tr(lang, "grid_view")),
+        ("list", "view-list-symbolic", i18n::tr(lang, "list_view")),
     ] {
         let toggle = adw::Toggle::builder()
             .icon_name(icon)
@@ -202,7 +206,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("Main menu")
+        .tooltip_text(i18n::tr(lang, "main_menu"))
         .build();
     header.pack_end(&menu_button);
     let popover = gtk::Popover::new();
@@ -215,15 +219,15 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .margin_end(6)
         .build();
     let preferences_button = gtk::Button::builder()
-        .label("Preferences")
+        .label(i18n::tr(lang, "preferences"))
         .css_classes(["flat"])
         .build();
     let about_button = gtk::Button::builder()
-        .label("About Launcher X")
+        .label(i18n::tr(lang, "about"))
         .css_classes(["flat"])
         .build();
     let quit_button = gtk::Button::builder()
-        .label("Quit")
+        .label(i18n::tr(lang, "quit"))
         .css_classes(["flat"])
         .build();
     menu_box.append(&preferences_button);
@@ -237,15 +241,30 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
-    for (label, icon) in [
-        ("All games", "applications-games-symbolic"),
-        ("Steam", "steam-symbolic"),
-        ("Epic Games", "application-games-symbolic"),
-        ("Local games", "folder-symbolic"),
-        ("Online-fix", "network-workgroup-symbolic"),
-    ] {
+    let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
+    let online_icon = icon_name("globe-symbolic", "web-browser-symbolic");
+    for (index, (label, icon)) in [
+        (
+            i18n::tr(lang, "all_games"),
+            "input-gaming-symbolic".to_string(),
+        ),
+        (i18n::tr(lang, "steam"), "steam-symbolic".to_string()),
+        (i18n::tr(lang, "epic"), epic_icon),
+        (i18n::tr(lang, "local"), "folder-symbolic".to_string()),
+        (i18n::tr(lang, "online_fix"), online_icon),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let row = adw::ActionRow::builder().title(label).build();
-        row.add_prefix(&gtk::Image::builder().icon_name(icon).pixel_size(20).build());
+        let image = gtk::Image::builder()
+            .icon_name(&icon)
+            .pixel_size(20)
+            .build();
+        if index == 1 {
+            image.add_css_class("steam-icon");
+        }
+        row.add_prefix(&image);
         category_list.append(&row);
     }
     if let Some(row) = category_list.row_at_index(0) {
@@ -257,7 +276,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .vexpand(true)
         .build();
     let sidebar_title = gtk::Label::builder()
-        .label("Categories")
+        .label(i18n::tr(lang, "categories"))
         .halign(gtk::Align::Start)
         .margin_start(12)
         .margin_top(12)
@@ -314,8 +333,8 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     view_stack.set_visible_child_name(state.settings.view_mode.name());
 
     let status = adw::StatusPage::builder()
-        .title("No games to show")
-        .description("Add a folder of games or rescan your Steam and Epic libraries.")
+        .title(i18n::tr(lang, "no_games"))
+        .description(i18n::tr(lang, "no_games_desc"))
         .icon_name("applications-games-symbolic")
         .build();
     let stack = gtk::Stack::builder().hexpand(true).build();
@@ -381,7 +400,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     }
     ui.rebuild();
     ui.window.present();
-    ui.queue_cover_loads();
+    ui.sync_desktop_entries();
     if open_preferences {
         dialogs::open_settings(ui.clone());
     }
@@ -397,7 +416,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     });
 
     let weak = Rc::downgrade(&ui);
-    glib::timeout_add_local(Duration::from_millis(80), move || {
+    glib::timeout_add_local(Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
@@ -409,6 +428,40 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 impl Ui {
     pub fn toast(&self, message: &str) {
         self.overlay.add_toast(adw::Toast::new(message));
+    }
+
+    pub fn lang(&self) -> Lang {
+        i18n::resolve(self.state.borrow().settings.language.as_deref())
+    }
+
+    /// Recreates every tile so size and layout changes take effect.
+    pub fn rebuild_tiles(self: &Rc<Self>) {
+        for (_, tile) in self.tiles.borrow_mut().drain() {
+            tile.generation.fetch_add(1, Ordering::SeqCst);
+            self.flow.remove(&tile.child);
+        }
+        self.rebuild();
+    }
+
+    /// One-way sync of `launcher-x-*.desktop` entries for local games.
+    pub fn sync_desktop_entries(self: &Rc<Self>) {
+        let games = self.state.borrow().library.games().to_vec();
+        std::thread::spawn(move || {
+            let Some(apps) = launcherx_core::desktop::applications_dir() else {
+                return;
+            };
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("launcher-x"));
+            let report = launcherx_core::desktop::sync_into(&apps, &games, &exe);
+            if report.created + report.updated + report.removed > 0 {
+                tracing::info!(
+                    "desktop entries: {} created, {} updated, {} removed",
+                    report.created,
+                    report.updated,
+                    report.removed
+                );
+            }
+        });
     }
 
     fn connect_signals(self: &Rc<Self>) {
@@ -446,7 +499,7 @@ impl Ui {
             let index = row.index().clamp(0, filters.len() as i32 - 1) as usize;
             let filter = filters[index];
             ui.state.borrow_mut().filter = filter;
-            ui.filter_label.set_label(filter.title());
+            ui.filter_label.set_label(filter.title(ui.lang()));
             ui.rebuild();
         });
 
@@ -466,6 +519,9 @@ impl Ui {
                 tracing::error!("could not save settings: {error}");
             }
             ui.view_stack.set_visible_child_name(mode.name());
+            if mode == ViewMode::List {
+                ui.rebuild();
+            }
         });
 
         let ui = self.clone();
@@ -578,20 +634,24 @@ impl Ui {
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
         }
-        let dirs = self.state.borrow().dirs.clone();
-        for game in &visible_games {
-            self.list.append(&make_row(self, game, &dirs));
+        if mode == ViewMode::List {
+            let dirs = self.state.borrow().dirs.clone();
+            for game in &visible_games {
+                self.list.append(&make_row(self, game, &dirs));
+            }
         }
 
         let count = visible_games.len();
+        let lang = self.lang();
         self.status.set_title(if count == 0 {
-            "No games to show"
+            i18n::tr(lang, "no_games")
         } else {
-            "No matches"
+            i18n::tr(lang, "no_matches")
         });
         self.stack
             .set_visible_child_name(if count == 0 { "empty" } else { "games" });
         self.view_stack.set_visible_child_name(mode.name());
+        self.queue_cover_loads();
     }
 
     /// Adds/removes tiles only when the library actually changes.
@@ -618,80 +678,57 @@ impl Ui {
             .collect();
         for id in stale {
             if let Some(tile) = self.tiles.borrow_mut().remove(&id) {
+                // Stop any animation worker still streaming a tile that is gone.
+                tile.generation.fetch_add(1, Ordering::SeqCst);
                 self.flow.remove(&tile.child);
             }
         }
 
-        let animated = self.state.borrow().settings.cover_type == CoverType::Animated;
-        let dirs = self.state.borrow().dirs.clone();
         for game in games {
             if self.tiles.borrow().contains_key(&game.id) {
                 self.update_tile(&game.id);
                 continue;
             }
-            let child = make_tile(self, &game, animated, &dirs);
+            let child = make_tile(self, &game);
             self.flow.append(&child);
         }
     }
-
-    /// Loads covers one by one through the existing job queue, a few per main
-    /// loop tick, so startup never blocks on decoding dozens of images.
-    /// Decodes cover frames in a worker thread. The main thread only creates
-    /// textures from the resulting PNG bytes, so the UI never stalls.
+    /// Loads covers one by one through a job scheduler, a few per main-loop
+    /// tick after the window appeared, so startup never blocks on decoding
+    /// dozens of images.
     pub fn queue_cover_loads(self: &Rc<Self>) {
-        let games: Vec<(String, PathBuf, bool)> = self
-            .state
-            .borrow()
-            .library
-            .games()
-            .iter()
-            .filter_map(|game| {
-                game.cover.as_ref().map(|path| {
-                    (
-                        game.id.clone(),
-                        path.clone(),
-                        path.extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| {
-                                ext.eq_ignore_ascii_case("webp")
-                                    || ext.eq_ignore_ascii_case("gif")
-                                    || ext.eq_ignore_ascii_case("apng")
-                            }),
-                    )
-                })
-            })
-            .collect();
-        if games.is_empty() {
-            return;
-        }
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            use gtk::gdk_pixbuf::prelude::*;
-            use gtk::gdk_pixbuf::{Pixbuf, PixbufAnimation};
-            for (game_id, path, animated) in games {
-                let pixbuf = if animated {
-                    PixbufAnimation::from_file(&path)
-                        .ok()
-                        .and_then(|animation| {
-                            animation.iter(None).pixbuf().scale_simple(
-                                180,
-                                270,
-                                gtk::gdk_pixbuf::InterpType::Bilinear,
-                            )
-                        })
-                } else {
-                    Pixbuf::from_file_at_scale(&path, 180, 270, true).ok()
+        let batch: Vec<(String, PathBuf, bool)> = {
+            let state = self.state.borrow();
+            let animated_setting = state.settings.cover_type == CoverType::Animated;
+            let tiles = self.tiles.borrow();
+            let mut pending: Vec<(String, PathBuf, bool)> = Vec::new();
+            for (id, tile) in tiles.iter() {
+                if tile.cover_path.borrow().is_some() {
+                    continue;
+                }
+                let Some(game) = state.library.game(id) else {
+                    continue;
                 };
-                let Some(pixbuf) = pixbuf else { continue };
-                if let Ok(png) = pixbuf.save_to_bufferv("png", &[]) {
-                    let _ = tx.send(Job::CoverFrame {
-                        game_id,
-                        path,
-                        png,
-                        animated,
-                    });
+                let Some(path) = cover_path_for(&state.dirs, game, animated_setting) else {
+                    continue;
+                };
+                let animated = animated_setting && animated::is_animated_path(&path);
+                pending.push((id.clone(), path, animated));
+                if pending.len() >= 4 {
+                    break;
                 }
             }
+            pending
+        };
+        if batch.is_empty() {
+            return;
+        }
+        for (id, path, animated) in batch {
+            self.load_cover(&id, path, animated);
+        }
+        let ui = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1), move || {
+            ui.queue_cover_loads()
         });
     }
 
@@ -716,21 +753,77 @@ impl Ui {
             return;
         };
         tile.name.set_label(&game.name);
-        let mut badges = vec![game.source.label().to_string()];
-        if game.online_fix {
-            badges.push("online-fix".to_string());
+        drop(tiles);
+
+        let desired = cover_path_for(&dirs, &game, animated);
+        let animated = animated
+            && desired
+                .as_ref()
+                .is_some_and(|path| animated::is_animated_path(path));
+        match desired {
+            Some(path) => self.load_cover(game_id, path, animated),
+            None => self.clear_cover(game_id),
         }
-        tile.badge.set_label(&badges.join(" · "));
-        if let Some(picture) = &tile.picture
-            && let Some(path) = cover_path_for(&dirs, &game, animated)
-        {
-            let mut current = tile.cover_path.borrow_mut();
-            if current.as_ref() != Some(&path) || tile.animated.get() != animated {
-                animated::apply(picture, &path, animated, &tile.generation);
-                *current = Some(path);
-                tile.animated.set(animated);
-            }
+    }
+
+    /// Loads (or reloads) the cover of one tile. Static covers are handed to
+    /// `GtkPicture` which loads them asynchronously; animated covers are
+    /// streamed from a worker thread.
+    pub fn load_cover(self: &Rc<Self>, game_id: &str, path: PathBuf, animated: bool) {
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(game_id) else {
+            return;
+        };
+        let same = {
+            let current = tile.cover_path.borrow();
+            current.as_ref() == Some(&path) && tile.animated.get() == animated
+        };
+        if same {
+            return;
         }
+        *tile.cover_path.borrow_mut() = Some(path.clone());
+        tile.animated.set(animated);
+        let generation = animated::invalidate(&tile.generation);
+        if animated {
+            let file: Option<&gio::File> = None;
+            tile.picture.set_file(file);
+            let texture: Option<&gtk::gdk::Texture> = None;
+            tile.picture.set_paintable(texture);
+            let (width, height) = cover_dims(self);
+            animated::spawn(
+                game_id.to_string(),
+                path,
+                tile.generation.clone(),
+                generation,
+                self.tx.clone(),
+                width,
+                height,
+            );
+        } else {
+            // Clear any frame left by an animation before loading the file;
+            // setting a paintable afterwards would cancel the file loading.
+            let texture: Option<&gtk::gdk::Texture> = None;
+            tile.picture.set_paintable(texture);
+            tile.picture.set_file(Some(&gio::File::for_path(&path)));
+        }
+    }
+
+    /// Clears the picture of a tile and restores the placeholder icon.
+    fn clear_cover(self: &Rc<Self>, game_id: &str) {
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(game_id) else {
+            return;
+        };
+        if tile.cover_path.borrow().is_none() {
+            return;
+        }
+        *tile.cover_path.borrow_mut() = None;
+        tile.animated.set(false);
+        tile.generation.fetch_add(1, Ordering::SeqCst);
+        let file: Option<&gio::File> = None;
+        tile.picture.set_file(file);
+        let texture: Option<&gtk::gdk::Texture> = None;
+        tile.picture.set_paintable(texture);
     }
 
     pub fn setup_monitors(self: &Rc<Self>) {
@@ -847,6 +940,10 @@ impl Ui {
         drop(state);
 
         tracing::info!("launch requested: {} ({})", game.name, game.id);
+        if let Some(tile) = self.tiles.borrow().get(game_id) {
+            tile.spinner.set_visible(true);
+            tile.spinner.start();
+        }
         let tx = self.tx.clone();
         let id = game.id.clone();
         let name = game.name.clone();
@@ -880,7 +977,10 @@ impl Ui {
         let Some(receiver) = rx.as_mut() else {
             return;
         };
-        for _ in 0..1 {
+        // Animation frames and cover jobs must not be starved: draining a
+        // few per tick at 16ms keeps animations smooth without blocking the
+        // GTK main loop.
+        for _ in 0..32 {
             match receiver.try_recv() {
                 Ok(job) => self.handle_job(job),
                 Err(_) => break,
@@ -902,42 +1002,36 @@ impl Ui {
                 if let Err(error) = state.library.save() {
                     tracing::error!("could not save library: {error}");
                 }
-                let message = format!(
-                    "Scan complete: {} added, {} updated, {} removed",
-                    stats.added,
-                    stats.updated,
-                    stats.removed + removed
-                );
+                let lang = i18n::resolve(state.settings.language.as_deref());
+                let message = match lang {
+                    Lang::It => format!(
+                        "Scansione completata: {} aggiunti, {} aggiornati, {} rimossi",
+                        stats.added,
+                        stats.updated,
+                        stats.removed + removed
+                    ),
+                    Lang::En => format!(
+                        "Scan complete: {} added, {} updated, {} removed",
+                        stats.added,
+                        stats.updated,
+                        stats.removed + removed
+                    ),
+                };
                 drop(state);
                 self.toast(&message);
                 for warning in report.warnings.iter().take(2) {
                     self.toast(warning);
                 }
                 self.rebuild();
+                self.sync_desktop_entries();
             }
-            Job::CoverFrame {
-                game_id,
-                path,
-                png,
-                animated,
-            } => {
+            Job::CoverFrame(frame) => {
                 let tiles = self.tiles.borrow();
-                if let Some(tile) = tiles.get(&game_id) {
-                    if let Some(picture) = &tile.picture {
-                        animated::apply_decoded(picture, &png, &tile.generation);
-                        if animated {
-                            // Play the real animation in a later main-loop turn:
-                            // the first frame is already visible, so no wait.
-                            let picture = picture.clone();
-                            let generation = tile.generation.clone();
-                            let source = path.clone();
-                            glib::timeout_add_local_once(Duration::from_millis(1), move || {
-                                animated::apply(&picture, &source, true, &generation);
-                            });
-                        }
-                    }
-                    *tile.cover_path.borrow_mut() = Some(path);
-                    tile.animated.set(animated);
+                if let Some(tile) = tiles.get(&frame.game_id)
+                    && tile.generation.load(Ordering::SeqCst) == frame.generation
+                    && let Some(texture) = animated::texture_for(frame)
+                {
+                    tile.picture.set_paintable(Some(&texture));
                 }
             }
             Job::Cover {
@@ -963,8 +1057,16 @@ impl Ui {
                 self.update_tile(&game_id);
             }
             Job::Launched { game_id, error } => {
+                if let Some(tile) = self.tiles.borrow().get(&game_id) {
+                    tile.spinner.stop();
+                    tile.spinner.set_visible(false);
+                }
                 if let Some(error) = error {
-                    self.toast(&format!("Could not launch game: {error}"));
+                    let message = match self.lang() {
+                        Lang::It => format!("Impossibile avviare il gioco: {error}"),
+                        Lang::En => format!("Could not launch game: {error}"),
+                    };
+                    self.toast(&message);
                     return;
                 }
                 let mut state = self.state.borrow_mut();
@@ -976,7 +1078,11 @@ impl Ui {
                 state.library.mark_played(&game_id);
                 let _ = state.library.save();
                 drop(state);
-                self.toast(&format!("Launching {name}"));
+                let message = match self.lang() {
+                    Lang::It => format!("Avvio di {name}"),
+                    Lang::En => format!("Launching {name}"),
+                };
+                self.toast(&message);
                 self.rebuild();
             }
         }
@@ -993,7 +1099,11 @@ impl Ui {
             let _ = state.library.save();
             state.library.games().to_vec()
         };
-        self.toast(&format!("Refreshing {} covers…", games.len()));
+        let message = match self.lang() {
+            Lang::It => format!("Aggiornamento di {} copertine…", games.len()),
+            Lang::En => format!("Refreshing {} covers…", games.len()),
+        };
+        self.toast(&message);
         self.rebuild();
         self.start_cover_download(games);
     }
@@ -1039,10 +1149,12 @@ fn child_game_id(child: &gtk::FlowBoxChild) -> String {
     child.widget_name().to_string()
 }
 
-fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
+fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
+    let (width, height) = cover_dims(ui);
+    let lang = ui.lang();
     let button = gtk::Button::builder()
         .css_classes(["card"])
-        .tooltip_text("Left click: play · Right click: edit")
+        .tooltip_text(i18n::tr(lang, "tile_tooltip"))
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Start)
         .build();
@@ -1050,64 +1162,121 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
 
     let box_ = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
+        .spacing(6)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Start)
         .build();
 
-    let generation = Rc::new(Cell::new(0u64));
-    let mut picture_for_handle = None;
-    match cover_path_for(dirs, game, animated) {
-        Some(path) => {
-            let picture = gtk::Picture::builder()
-                .content_fit(gtk::ContentFit::Cover)
-                .width_request(180)
-                .height_request(270)
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .css_classes(["grid-cover"])
-                .build();
-            let _ = path; // covers are loaded asynchronously after the window appears
-            box_.append(&picture);
-            picture_for_handle = Some(picture);
-        }
-        None => {
-            let placeholder = gtk::Image::builder()
-                .icon_name("applications-games-symbolic")
-                .icon_size(gtk::IconSize::Large)
-                .width_request(180)
-                .height_request(270)
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .css_classes(["grid-cover"])
-                .build();
-            box_.append(&placeholder);
-        }
-    }
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .width_request(width)
+        .height_request(height)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["grid-cover"])
+        .build();
+    let placeholder = gtk::Image::builder()
+        .icon_name("input-gaming-symbolic")
+        .icon_size(gtk::IconSize::Large)
+        .width_request(width)
+        .height_request(height)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["grid-cover"])
+        .build();
+    let play_icon = gtk::Image::builder()
+        .icon_name("media-playback-start-symbolic")
+        .pixel_size(56)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["hover-play"])
+        .build();
+    let spinner = gtk::Spinner::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["tile-spinner"])
+        .build();
+    spinner.set_visible(false);
 
+    let cover_stack = gtk::Overlay::builder().child(&picture).build();
+    cover_stack.add_overlay(&placeholder);
+    cover_stack.add_overlay(&play_icon);
+    cover_stack.add_overlay(&spinner);
+    // Show the placeholder only while no cover has been decoded; GtkPicture
+    // loads static files asynchronously and reports the result via `paintable`.
+    let placeholder_ref = placeholder.clone();
+    picture.connect_paintable_notify(move |pic| {
+        placeholder_ref.set_visible(pic.paintable().is_none());
+    });
+    box_.append(&cover_stack);
+
+    // Name: single line, scrolls (marquee) on hover when too long.
     let name = gtk::Label::builder()
         .label(&game.name)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(18)
-        .width_request(150)
-        .halign(gtk::Align::Center)
+        .xalign(0.0)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Center)
+        .margin_start(6)
+        .margin_end(6)
         .css_classes(["dim-label"])
         .build();
-    let mut badges = vec![game.source.label().to_string()];
-    if game.online_fix {
-        badges.push("online-fix".to_string());
-    }
-    let badge = gtk::Label::builder()
-        .label(badges.join(" · "))
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(20)
-        .width_request(150)
-        .halign(gtk::Align::Center)
-        .css_classes(["dim-label", "caption"])
+    let name_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(false)
+        .width_request(width)
+        .min_content_width(width)
+        .max_content_width(width)
+        .propagate_natural_width(false)
+        .child(&name)
         .build();
-    box_.append(&name);
-    box_.append(&badge);
+    box_.append(&name_scroll);
+
     button.set_child(Some(&box_));
+
+    // Marquee: scroll the title when it does not fit the tile.
+    let marquee = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let name_weak = name.downgrade();
+    let scroll_weak = name_scroll.downgrade();
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let marquee = marquee.clone();
+        let scroll_weak = scroll_weak.clone();
+        motion.connect_enter(move |_, _, _| {
+            if let (Some(name), Some(scroll)) = (name_weak.upgrade(), scroll_weak.upgrade()) {
+                let range = (name.width() - scroll.width()).max(0) as f64;
+                if range > 4.0 {
+                    let scroll_weak = scroll_weak.clone();
+                    let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+                        let Some(scroll) = scroll_weak.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        let hadj = scroll.hadjustment();
+                        let next = hadj.value() + 1.0;
+                        if next > range {
+                            hadj.set_value(0.0);
+                        } else {
+                            hadj.set_value(next);
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                    *marquee.borrow_mut() = Some(id);
+                }
+            }
+        });
+    }
+    {
+        let marquee = marquee.clone();
+        motion.connect_leave(move |_| {
+            if let Some(id) = marquee.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(scroll) = scroll_weak.upgrade() {
+                scroll.hadjustment().set_value(0.0);
+            }
+        });
+    }
+    button.add_controller(motion);
 
     // A legacy controller in the capture phase sees the raw button press
     // before GtkButton/GtkListBoxRow consume it, so mouse actions are reliable.
@@ -1140,7 +1309,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     // Single clamp like Cartridges: no visible nested container on hover.
     let clamp = adw::Clamp::builder()
         .child(&button)
-        .maximum_size(180)
+        .maximum_size(width)
         .build();
     clamp.set_unit(adw::LengthUnit::Px);
 
@@ -1150,63 +1319,101 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
 
     // Keep a handle so a single game can be refreshed without rebuilding the
     // whole grid (which would re-decode every cover).
-    let picture_ref = picture_for_handle.clone();
     ui.tiles.borrow_mut().insert(
         game.id.clone(),
         TileHandle {
             child: child.clone(),
-            picture: picture_ref,
+            picture,
             name: name.clone(),
-            badge: badge.clone(),
-            generation: generation.clone(),
+            spinner,
+            generation: Arc::new(AtomicU64::new(0)),
             cover_path: RefCell::new(None),
-            animated: Cell::new(animated),
+            animated: Cell::new(false),
         },
     );
     child
 }
 
-fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
-    let mut badges = vec![game.source.label().to_string()];
-    if game.online_fix {
-        badges.push("online-fix".to_string());
-    }
-    let row = adw::ActionRow::builder()
-        .title(&game.name)
-        .subtitle(badges.join(" · "))
-        .activatable(true)
-        .build();
+fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
+    let lang = ui.lang();
+    let (tw, th) = list_thumb_dims(ui);
+    let row = gtk::ListBoxRow::builder().activatable(true).build();
     row.set_widget_name(&game.id);
+
+    let box_ = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(14)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(14)
+        .margin_end(14)
+        .build();
 
     match cover_path_for(dirs, game, false) {
         Some(path) => {
             let cover = gtk::Picture::builder()
                 .file(&gio::File::for_path(&path))
                 .content_fit(gtk::ContentFit::Cover)
-                .width_request(56)
-                .height_request(84)
+                .width_request(tw)
+                .height_request(th)
                 .css_classes(["game-cover"])
                 .build();
-            row.add_prefix(&cover);
+            box_.append(&cover);
         }
         None => {
             let icon = gtk::Image::builder()
-                .icon_name("applications-games-symbolic")
-                .pixel_size(56)
+                .icon_name("input-gaming-symbolic")
+                .pixel_size(48)
+                .valign(gtk::Align::Center)
                 .build();
-            row.add_prefix(&icon);
+            box_.append(&icon);
         }
     }
 
+    let labels = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let title = gtk::Label::builder()
+        .label(&game.name)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["row-title"])
+        .build();
+    let subtitle = gtk::Label::builder()
+        .label(game.launch_mode.label())
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    labels.append(&title);
+    labels.append(&subtitle);
+    box_.append(&labels);
+
+    let play = gtk::Button::builder()
+        .icon_name("media-playback-start-symbolic")
+        .tooltip_text(i18n::tr(lang, "play"))
+        .css_classes(["flat", "circular"])
+        .valign(gtk::Align::Center)
+        .build();
+    let play_ui = ui.clone();
+    let play_id = game.id.clone();
+    play.connect_clicked(move |_| play_ui.launch_game(&play_id));
+    box_.append(&play);
+
     let edit = gtk::Button::builder()
         .icon_name("document-edit-symbolic")
-        .tooltip_text("Edit game")
+        .tooltip_text(i18n::tr(lang, "edit_game"))
+        .css_classes(["flat", "circular"])
         .valign(gtk::Align::Center)
         .build();
     let edit_ui = ui.clone();
     let edit_id = game.id.clone();
     edit.connect_clicked(move |_| dialogs::open_editor(edit_ui.clone(), &edit_id));
-    row.add_suffix(&edit);
+    box_.append(&edit);
+
+    row.set_child(Some(&box_));
 
     let controller = gtk::EventControllerLegacy::new();
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1234,6 +1441,31 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> adw::ActionRow {
     });
     row.add_controller(controller);
     row
+}
+
+/// Cover dimensions in the grid, scaled by the user preference.
+fn cover_dims(ui: &Ui) -> (i32, i32) {
+    let scale = ui.state.borrow().settings.cover_scale.clamp(0.6, 1.6);
+    (
+        (180.0 * scale).round() as i32,
+        (270.0 * scale).round() as i32,
+    )
+}
+
+/// Thumbnail dimensions in the list view, scaled by the user preference.
+fn list_thumb_dims(ui: &Ui) -> (i32, i32) {
+    let scale = ui.state.borrow().settings.cover_scale.clamp(0.6, 1.6);
+    ((56.0 * scale).round() as i32, (84.0 * scale).round() as i32)
+}
+
+/// Picks an icon name, falling back when it is missing from the icon theme.
+fn icon_name(preferred: &str, fallback: &str) -> String {
+    let theme = gtk::IconTheme::default();
+    if theme.has_icon(preferred) {
+        preferred.to_string()
+    } else {
+        fallback.to_string()
+    }
 }
 
 /// Finds a stored cover matching the requested display type, falling back to

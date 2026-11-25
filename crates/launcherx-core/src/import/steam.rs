@@ -119,6 +119,14 @@ pub fn import() -> Result<ImportReport, String> {
             let Some(install_dir) = state.str_ci("installdir") else {
                 continue;
             };
+            let name = state
+                .str_ci("name")
+                .filter(|value| !value.is_empty())
+                .unwrap_or(install_dir)
+                .to_string();
+            if is_tool_or_runtime(&appid, &name, install_dir) {
+                continue;
+            }
             let game_dir = steamapps
                 .join("common")
                 .join(install_dir)
@@ -127,11 +135,6 @@ pub fn import() -> Result<ImportReport, String> {
             if !game_dir.is_dir() {
                 continue;
             }
-            let name = state
-                .str_ci("name")
-                .filter(|value| !value.is_empty())
-                .unwrap_or(install_dir)
-                .to_string();
             let mut game = Game::new(
                 format!("steam:{appid}"),
                 name,
@@ -192,6 +195,38 @@ fn manifest_state(text: &str) -> Option<KeyValues> {
     vdf::parse(text).ok()?.obj_ci("AppState").cloned()
 }
 
+/// True for Steam tools, Proton builds and redistributables that are installed
+/// as regular apps but are not games.
+fn is_tool_or_runtime(appid: &str, name: &str, install_dir: &str) -> bool {
+    const TOOL_APPIDS: &[&str] = &[
+        "228980",  // Steamworks Common Redistributables
+        "1070560", // Steam Linux Runtime 1.0 (scout)
+        "1391110", // Steam Linux Runtime 2.0 (soldier)
+        "1628350", // Steam Linux Runtime 3.0 (sniper)
+        "1887720", // Steam Linux Runtime 3.0 (sniper)
+        "4183110", // Steam Linux Runtime 4.0
+    ];
+    if TOOL_APPIDS.contains(&appid) {
+        return true;
+    }
+    let name = name.to_ascii_lowercase();
+    let dir = install_dir.to_ascii_lowercase();
+    let unnamed = name
+        .strip_prefix("appid_")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()));
+    unnamed
+        || [&name, &dir].into_iter().any(|value| {
+            value.contains("proton")
+                || value.contains("steam linux runtime")
+                || value.contains("steam runtime")
+                || value.contains("steamworks common redistributables")
+                || value.contains("steamworks shared")
+                || value.contains("steamworks sdk")
+                || value.contains("compatibilitytool")
+                || value.contains("compatibility tool")
+        })
+}
+
 fn steam_cover_cache() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for root in steam_roots() {
@@ -249,5 +284,30 @@ mod tests {
         let state = manifest_state(text).unwrap();
         assert_eq!(state.str_ci("name"), Some("Counter-Strike"));
         assert_eq!(state.str_ci("StateFlags"), Some("4"));
+    }
+
+    #[test]
+    fn filters_tools_and_runtimes() {
+        assert!(is_tool_or_runtime(
+            "228980",
+            "Steamworks Common Redistributables",
+            "Steamworks Shared"
+        ));
+        assert!(is_tool_or_runtime(
+            "1070560",
+            "Steam Linux Runtime 1.0 (scout)",
+            "SteamLinuxRuntime"
+        ));
+        assert!(is_tool_or_runtime("1493710", "Proton 8.0", "Proton 8.0"));
+        assert!(is_tool_or_runtime(
+            "1118200",
+            "appid_1118200",
+            "appid_1118200"
+        ));
+        assert!(!is_tool_or_runtime(
+            "413150",
+            "Stardew Valley",
+            "Stardew Valley"
+        ));
     }
 }

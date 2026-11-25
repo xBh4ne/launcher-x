@@ -2,7 +2,7 @@
 
 //! Game editor, cover picker and preferences dialogs.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 use adw::prelude::*;
 
 use launcherx_core::covers;
+use launcherx_core::i18n::{self, Lang};
 use launcherx_core::launch::LaunchPlan;
 use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
@@ -19,7 +20,6 @@ use launcherx_core::settings::{self, CoverType, EpicLaunchMode};
 use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
 use launcherx_core::util;
 
-use crate::animated;
 use crate::app::Ui;
 use crate::jobs::Job;
 
@@ -94,6 +94,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     };
     let proton = state.proton.clone();
     let dirs = state.dirs.clone();
+    let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
 
     let dialog = adw::PreferencesDialog::builder()
@@ -101,20 +102,22 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .build();
     let page = adw::PreferencesPage::builder().build();
 
-    let general = adw::PreferencesGroup::builder().title("Game").build();
-    let name_row = entry_row("Name", &game.name);
+    let general = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "game"))
+        .build();
+    let name_row = entry_row(i18n::tr(lang, "name"), &game.name);
     general.add(&name_row);
 
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
     let exe_row = action_row(
-        "Executable",
+        i18n::tr(lang, "executable"),
         game.executable
             .as_ref()
             .map(|path| path.display().to_string())
             .as_deref()
-            .unwrap_or("Not set"),
+            .unwrap_or(i18n::tr(lang, "not_set")),
     );
-    let exe_pick = path_button("Choose…");
+    let exe_pick = path_button(i18n::tr(lang, "choose"));
     exe_row.add_suffix(&exe_pick);
     let exe_row_weak = exe_row.downgrade();
     let exe_value_weak = exe_value.clone();
@@ -135,19 +138,19 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     general.add(&exe_row);
 
-    let args_row = entry_row("Arguments", &game.arguments);
+    let args_row = entry_row(i18n::tr(lang, "arguments"), &game.arguments);
     general.add(&args_row);
 
     let workdir_value = Rc::new(RefCell::new(game.working_dir.clone()));
     let workdir_row = action_row(
-        "Working directory",
+        i18n::tr(lang, "working_directory"),
         game.working_dir
             .as_ref()
             .map(|path| path.display().to_string())
             .as_deref()
-            .unwrap_or("Executable directory"),
+            .unwrap_or(i18n::tr(lang, "executable_directory")),
     );
-    let workdir_pick = path_button("Choose…");
+    let workdir_pick = path_button(i18n::tr(lang, "choose"));
     workdir_row.add_suffix(&workdir_pick);
     let workdir_row_weak = workdir_row.downgrade();
     let workdir_value_weak = workdir_value.clone();
@@ -174,21 +177,21 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .iter()
         .position(|mode| *mode == game.launch_mode)
         .unwrap_or(2) as u32;
-    let mode_combo = combo_row("Launch with", &labels, mode_index);
+    let mode_combo = combo_row(i18n::tr(lang, "launch_with"), &labels, mode_index);
     general.add(&mode_combo);
 
     let preview = LaunchPlan::build(&game, &ui.state.borrow().settings, &dirs)
         .map(|plan| plan.command_line())
         .unwrap_or_else(|error| format!("Not available: {error}"));
-    let command_row = action_row("Command preview", &preview);
+    let command_row = action_row(i18n::tr(lang, "command_preview"), &preview);
     general.add(&command_row);
     page.add(&general);
 
     let proton_group = adw::PreferencesGroup::builder()
-        .title("Proton and Wine")
+        .title(i18n::tr(lang, "proton_and_wine"))
         .build();
     let installed: Vec<PathBuf> = proton.iter().map(|item| item.path.clone()).collect();
-    let mut options = vec!["Auto (detect best available)"];
+    let mut options = vec![i18n::tr(lang, "auto_detect")];
     let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
     options.extend(labels.iter().map(String::as_str));
     let selected = game
@@ -197,19 +200,19 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .and_then(|path| installed.iter().position(|item| item == path))
         .map(|index| index as u32 + 1)
         .unwrap_or(0);
-    let proton_combo = combo_row("Proton version", &options, selected);
+    let proton_combo = combo_row(i18n::tr(lang, "proton_version"), &options, selected);
     proton_group.add(&proton_combo);
 
     let prefix_value = Rc::new(RefCell::new(game.prefix.clone()));
     let prefix_row = action_row(
-        "WINEPREFIX",
+        i18n::tr(lang, "wineprefix"),
         game.prefix
             .as_ref()
             .map(|path| path.display().to_string())
             .as_deref()
-            .unwrap_or("Automatic (per game)"),
+            .unwrap_or(i18n::tr(lang, "automatic_per_game")),
     );
-    let prefix_pick = path_button("Choose…");
+    let prefix_pick = path_button(i18n::tr(lang, "choose"));
     prefix_row.add_suffix(&prefix_pick);
     let prefix_row_weak = prefix_row.downgrade();
     let prefix_value_weak = prefix_value.clone();
@@ -225,19 +228,22 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     proton_group.add(&prefix_row);
 
-    let env_row = entry_row("Environment variables", &settings::env_to_text(&game.env));
+    let env_row = entry_row(
+        i18n::tr(lang, "environment_variables"),
+        &settings::env_to_text(&game.env),
+    );
     proton_group.add(&env_row);
-    let overrides_row = entry_row("Extra WINEDLLOVERRIDES", &game.overrides);
+    let overrides_row = entry_row(i18n::tr(lang, "extra_winedlloverrides"), &game.overrides);
     proton_group.add(&overrides_row);
     page.add(&proton_group);
 
     let fix_group = adw::PreferencesGroup::builder()
-        .title("Online-fix")
-        .description("DLL overrides are detected again on every launch")
+        .title(i18n::tr(lang, "online_fix"))
+        .description(i18n::tr(lang, "online_fix_desc"))
         .build();
     let fix_switch = adw::SwitchRow::builder()
-        .title("Enable online-fix support")
-        .subtitle("Launch outside the store client with native DLL overrides")
+        .title(i18n::tr(lang, "enable_online_fix"))
+        .subtitle(i18n::tr(lang, "enable_online_fix_sub"))
         .active(game.online_fix)
         .build();
     fix_group.add(&fix_switch);
@@ -260,9 +266,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let fix_info = action_row(
-        "Detected files",
+        i18n::tr(lang, "detected_files"),
         if dlls.is_empty() {
-            "No online-fix files detected"
+            i18n::tr(lang, "no_fix_files")
         } else {
             &dlls
         },
@@ -283,16 +289,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     fix_group.add(&fix_info);
     page.add(&fix_group);
 
-    let cover_group = adw::PreferencesGroup::builder().title("Cover").build();
+    let cover_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "cover"))
+        .build();
     let cover_row = action_row(
-        "Cover art",
+        i18n::tr(lang, "cover_art"),
         game.cover
             .as_ref()
             .map(|path| path.display().to_string())
             .as_deref()
-            .unwrap_or("None"),
+            .unwrap_or(i18n::tr(lang, "none")),
     );
-    let cover_button = path_button("Browse covers…");
+    let cover_button = path_button(i18n::tr(lang, "browse_covers"));
     cover_row.add_suffix(&cover_button);
     let ui_weak = ui.clone();
     let game_id_owned = game.id.clone();
@@ -314,34 +322,16 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     cover_group.add(&cover_row);
     page.add(&cover_group);
 
-    let actions = adw::PreferencesGroup::builder().title("Actions").build();
-    let save_row = action_row("Save changes", "Apply the settings above to this game");
-    let save_button = gtk::Button::builder()
-        .label("Save")
-        .css_classes(["suggested-action"])
-        .valign(gtk::Align::Center)
+    let actions = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "actions"))
         .build();
-    save_row.add_suffix(&save_button);
-    actions.add(&save_row);
-
-    let play_preview = LaunchPlan::build(&game, &ui.state.borrow().settings, &dirs)
-        .map(|plan| plan.command_line())
-        .unwrap_or_else(|error| error.to_string());
-    let play_row = action_row("Play now", &play_preview);
-    let play_button = gtk::Button::builder()
-        .label("Play")
-        .css_classes(["suggested-action"])
-        .valign(gtk::Align::Center)
-        .build();
-    play_row.add_suffix(&play_button);
-    let ui_weak = ui.clone();
-    let game_id_owned = game.id.clone();
-    play_button.connect_clicked(move |_| ui_weak.launch_game(&game_id_owned));
-    actions.add(&play_row);
 
     if let Some(location) = game.location() {
-        let open_row = action_row("Open game folder", &location.display().to_string());
-        let open_button = path_button("Open");
+        let open_row = action_row(
+            i18n::tr(lang, "open_game_folder"),
+            &location.display().to_string(),
+        );
+        let open_button = path_button(i18n::tr(lang, "open"));
         open_row.add_suffix(&open_button);
         open_button.connect_clicked(move |_| {
             let _ = gio::AppInfo::launch_default_for_uri(
@@ -352,9 +342,12 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         actions.add(&open_row);
     }
 
-    let delete_row = action_row("Remove from library", "The game files are not deleted");
+    let delete_row = action_row(
+        i18n::tr(lang, "remove_from_library"),
+        i18n::tr(lang, "remove_from_library_sub"),
+    );
     let delete_button = gtk::Button::builder()
-        .label("Remove")
+        .label(i18n::tr(lang, "remove"))
         .css_classes(["destructive-action"])
         .valign(gtk::Align::Center)
         .build();
@@ -365,13 +358,25 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let dialog_weak = dialog.downgrade();
     let dialog_for_present = dialog_weak.clone();
     delete_button.connect_clicked(move |_| {
+        let body = match i18n::resolve(ui_weak.state.borrow().settings.language.as_deref()) {
+            Lang::It => {
+                format!("'{name_owned}' verrà nascosto dalla libreria. I file restano sul disco.")
+            }
+            Lang::En => {
+                format!("'{name_owned}' will be hidden from the library. Its files stay on disk.")
+            }
+        };
         let alert = adw::AlertDialog::builder()
-            .heading("Remove game?")
-            .body(format!(
-                "'{name_owned}' will be hidden from the library. Its files stay on disk."
+            .heading(i18n::tr(
+                i18n::resolve(ui_weak.state.borrow().settings.language.as_deref()),
+                "remove_game_q",
             ))
+            .body(body)
             .build();
-        alert.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+        alert.add_responses(&[
+            ("cancel", i18n::tr(lang, "cancel")),
+            ("remove", i18n::tr(lang, "remove")),
+        ]);
         alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         let ui = ui_weak.clone();
         let id = game_id_owned.clone();
@@ -383,6 +388,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 let _ = state.library.save();
                 drop(state);
                 ui.rebuild();
+                ui.sync_desktop_entries();
                 if let Some(dialog) = dialog_weak.upgrade() {
                     let _ = dialog.close();
                 }
@@ -396,58 +402,90 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     page.add(&actions);
     dialog.add(&page);
 
-    let ui_weak = ui.clone();
-    let game_id_owned = game.id.clone();
-    let dialog_weak = dialog.downgrade();
-    save_button.connect_clicked(move |_| {
-        let name = name_row.text().to_string();
-        let arguments = args_row.text().to_string();
-        let mode = modes[mode_combo.selected() as usize];
-        let proton_selected = proton_combo.selected() as usize;
-        let proton_path = proton_selected
-            .checked_sub(1)
-            .and_then(|index| installed.get(index))
-            .cloned();
-        let env = match settings::parse_env_text(&env_row.text()) {
-            Ok(env) => env,
-            Err(error) => {
-                ui_weak.toast(&format!("Invalid environment variables: {error}"));
-                return;
-            }
-        };
-        let overrides = overrides_row.text().to_string();
-        let mut state = ui_weak.state.borrow_mut();
-        if let Some(game) = state.library.game_mut(&game_id_owned) {
-            game.name = if name.trim().is_empty() {
-                game.name.clone()
-            } else {
-                name
+    // Autosave: persist as soon as a field is applied or a switch toggled.
+    let save: Rc<dyn Fn()> = Rc::new({
+        let ui = ui.clone();
+        let game_id = game_id.to_string();
+        let name_row = name_row.clone();
+        let args_row = args_row.clone();
+        let env_row = env_row.clone();
+        let overrides_row = overrides_row.clone();
+        let mode_combo = mode_combo.clone();
+        let proton_combo = proton_combo.clone();
+        let installed = installed.clone();
+        let exe_value = exe_value.clone();
+        let workdir_value = workdir_value.clone();
+        let prefix_value = prefix_value.clone();
+        let fix_switch = fix_switch.clone();
+        move || {
+            let env = match settings::parse_env_text(&env_row.text()) {
+                Ok(env) => env,
+                Err(error) => {
+                    let message =
+                        match i18n::resolve(ui.state.borrow().settings.language.as_deref()) {
+                            Lang::It => format!("Variabili d'ambiente non valide: {error}"),
+                            Lang::En => format!("Invalid environment variables: {error}"),
+                        };
+                    ui.toast(&message);
+                    return;
+                }
             };
-            if game.meta_path(meta::ROOT).is_some() {
+            let name = name_row.text().to_string();
+            let mode = modes[mode_combo.selected() as usize];
+            let proton_selected = proton_combo.selected() as usize;
+            let proton_path = proton_selected
+                .checked_sub(1)
+                .and_then(|index| installed.get(index))
+                .cloned();
+            let mut state = ui.state.borrow_mut();
+            if let Some(game) = state.library.game_mut(&game_id) {
+                if !name.trim().is_empty() {
+                    game.name = name;
+                }
+                if game.meta_path(meta::ROOT).is_some() {
+                    game.meta
+                        .insert(meta::CUSTOM_NAME.into(), serde_json::Value::Bool(true));
+                }
+                game.arguments = args_row.text().to_string();
+                game.launch_mode = mode;
                 game.meta
-                    .insert(meta::CUSTOM_NAME.into(), serde_json::Value::Bool(true));
+                    .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
+                game.executable = exe_value.borrow().clone();
+                game.working_dir = workdir_value.borrow().clone();
+                game.proton = proton_path;
+                game.prefix = prefix_value.borrow().clone();
+                game.env = env;
+                game.overrides = overrides_row.text().to_string();
+                game.online_fix = fix_switch.is_active();
+                game.meta
+                    .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
+                let _ = state.library.save();
             }
-            game.arguments = arguments;
-            game.launch_mode = mode;
-            game.meta
-                .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
-            game.executable = exe_value.borrow().clone();
-            game.working_dir = workdir_value.borrow().clone();
-            game.proton = proton_path;
-            game.prefix = prefix_value.borrow().clone();
-            game.env = env;
-            game.overrides = overrides;
-            game.online_fix = fix_switch.is_active();
-            game.meta
-                .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
-            let _ = state.library.save();
-        }
-        drop(state);
-        ui_weak.update_tile(&game_id_owned);
-        if let Some(dialog) = dialog_weak.upgrade() {
-            let _ = dialog.close();
+            drop(state);
+            ui.update_tile(&game_id);
         }
     });
+
+    for row in [&name_row, &args_row, &env_row, &overrides_row] {
+        let save_apply = save.clone();
+        row.connect_apply(move |_| save_apply());
+        let focus = gtk::EventControllerFocus::new();
+        let save_focus = save.clone();
+        focus.connect_leave(move |_| save_focus());
+        row.add_controller(focus);
+    }
+    {
+        let save = save.clone();
+        mode_combo.connect_selected_notify(move |_| save());
+    }
+    {
+        let save = save.clone();
+        proton_combo.connect_selected_notify(move |_| save());
+    }
+    {
+        let save = save.clone();
+        fix_switch.connect_active_notify(move |_| save());
+    }
 
     dialog.present(Some(&ui.window));
 }
@@ -457,7 +495,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 // ---------------------------------------------------------------------------
 
 type ThumbMessage = (u32, Vec<u8>);
-type CoverImages = Rc<RefCell<HashMap<u32, (gtk::Picture, Rc<Cell<u64>>)>>>;
+type CoverImages = Rc<RefCell<HashMap<u32, gtk::Picture>>>;
 
 pub fn open_cover_picker(
     ui: Rc<Ui>,
@@ -472,30 +510,35 @@ pub fn open_cover_picker(
     };
     let key = state.settings.sgdb_key();
     let dirs = state.dirs.clone();
+    let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
 
     let Some(key) = key else {
-        ui.toast("Set a SteamGridDB API key in Preferences first");
+        ui.toast(i18n::tr(lang, "set_api_key_first"));
         return;
     };
     let client = Arc::new(SgdbClient::new(key));
 
     let dialog = adw::Dialog::builder()
-        .title("Choose a cover")
+        .title(i18n::tr(lang, "choose_a_cover"))
         .content_width(760)
         .content_height(620)
         .build();
     let header = adw::HeaderBar::new();
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search SteamGridDB")
+        .placeholder_text(i18n::tr(lang, "search_steamgriddb"))
         .text(&game.name)
         .width_request(280)
         .build();
     header.set_title_widget(Some(&search));
     let kind_group = adw::ToggleGroup::builder().build();
-    let static_toggle = adw::Toggle::builder().label("Static").build();
+    let static_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "static"))
+        .build();
     static_toggle.set_name(Some("static"));
-    let animated_toggle = adw::Toggle::builder().label("Animated").build();
+    let animated_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "animated"))
+        .build();
     animated_toggle.set_name(Some("animated"));
     kind_group.add(static_toggle);
     kind_group.add(animated_toggle);
@@ -590,6 +633,7 @@ pub fn open_cover_picker(
     let thumb_rx_weak = thumb_rx.clone();
     let grid_rx_weak = grid_rx.clone();
     let cover_row_click = cover_row.clone();
+    let thumb_dir = dirs.cache_thumbs_dir();
     let thumb_source = glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
         let Some(dialog) = dialog_weak.upgrade() else {
             return glib::ControlFlow::Break;
@@ -608,10 +652,7 @@ pub fn open_cover_picker(
                         .height_request(180)
                         .css_classes(["cover-preview"])
                         .build();
-                    let generation = Rc::new(Cell::new(0u64));
-                    images_weak
-                        .borrow_mut()
-                        .insert(index as u32, (image.clone(), generation.clone()));
+                    images_weak.borrow_mut().insert(index as u32, image.clone());
 
                     let button = gtk::Button::builder()
                         .css_classes(["card"])
@@ -650,7 +691,7 @@ pub fn open_cover_picker(
                         });
                         let _ = dialog.close();
                         if let Some(row) = cover_row.and_then(|row| row.upgrade()) {
-                            row.set_subtitle("Downloading cover…");
+                            row.set_subtitle(i18n::tr(ui.lang(), "downloading_cover"));
                         }
                     });
                     flow.append(&button);
@@ -658,12 +699,11 @@ pub fn open_cover_picker(
             }
         }
         while let Ok((index, bytes)) = thumb_rx_weak.borrow_mut().try_recv() {
-            if let Some((image, generation)) = images_weak.borrow().get(&index) {
-                let dir = dirs.cache_thumbs_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join(format!("thumb-{index}.img"));
+            if let Some(image) = images_weak.borrow().get(&index) {
+                let _ = std::fs::create_dir_all(&thumb_dir);
+                let path = thumb_dir.join(format!("thumb-{index}.img"));
                 if std::fs::write(&path, &bytes).is_ok() {
-                    animated::apply(image, &path, false, generation);
+                    image.set_file(Some(&gio::File::for_path(&path)));
                 }
             }
         }
@@ -691,25 +731,26 @@ fn game_for_download(ui: &Rc<Ui>, game_id: &str) -> Game {
 // ---------------------------------------------------------------------------
 
 pub fn open_settings(ui: Rc<Ui>) {
-    let (settings, proton, dirs) = {
+    let (settings, proton, dirs, lang) = {
         let state = ui.state.borrow();
         (
             state.settings.clone(),
             state.proton.clone(),
             state.dirs.clone(),
+            i18n::resolve(state.settings.language.as_deref()),
         )
     };
 
     let dialog = adw::PreferencesDialog::builder()
-        .title("Preferences")
+        .title(i18n::tr(lang, "preferences"))
         .build();
     let page = adw::PreferencesPage::builder().build();
 
     let engine = adw::PreferencesGroup::builder()
-        .title("Engine")
-        .description("Proton is shared by all Windows games unless overridden per game")
+        .title(i18n::tr(lang, "engine"))
+        .description(i18n::tr(lang, "engine_desc"))
         .build();
-    let mut options = vec!["Auto (detect best available)"];
+    let mut options = vec![i18n::tr(lang, "auto_detect")];
     let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
     options.extend(labels.iter().map(String::as_str));
     let proton_paths: Vec<PathBuf> = proton.iter().map(|item| item.path.clone()).collect();
@@ -719,7 +760,7 @@ pub fn open_settings(ui: Rc<Ui>) {
         .and_then(|path| proton_paths.iter().position(|item| item == path))
         .map(|index| index as u32 + 1)
         .unwrap_or(0);
-    let proton_combo = combo_row("Global Proton", &options, selected);
+    let proton_combo = combo_row(i18n::tr(lang, "global_proton"), &options, selected);
     proton_combo.connect_selected_notify({
         let ui = ui.clone();
         move |row| {
@@ -734,7 +775,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     engine.add(&proton_combo);
 
     let umu_row = entry_row(
-        "umu-run executable path",
+        i18n::tr(lang, "umu_run_path"),
         settings
             .umu_run
             .as_ref()
@@ -756,7 +797,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     engine.add(&umu_row);
 
     let steam_row = entry_row(
-        "steam executable path",
+        i18n::tr(lang, "steam_path"),
         settings
             .steam_binary
             .as_ref()
@@ -778,7 +819,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     engine.add(&steam_row);
 
     let env_row = entry_row(
-        "Global environment variables",
+        i18n::tr(lang, "global_env"),
         &settings::env_to_text(&settings.global_env),
     );
     {
@@ -795,13 +836,13 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&engine);
 
     let library_group = adw::PreferencesGroup::builder()
-        .title("Game folders")
-        .description("Each subfolder of these folders is imported as a game")
+        .title(i18n::tr(lang, "game_folders"))
+        .description(i18n::tr(lang, "game_folders_desc"))
         .build();
     let add_folder = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .valign(gtk::Align::Center)
-        .tooltip_text("Add a folder")
+        .tooltip_text(i18n::tr(lang, "add_folder"))
         .build();
     library_group.set_header_suffix(Some(&add_folder));
     let ui_add = ui.clone();
@@ -837,20 +878,20 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&library_group);
 
     let local_group = adw::PreferencesGroup::builder()
-        .title("Local games")
-        .description("WINEPREFIX parent folder used only by games imported from folders")
+        .title(i18n::tr(lang, "local_games"))
+        .description(i18n::tr(lang, "local_games_desc"))
         .build();
     let prefix_row = action_row(
-        "Prefix folder",
+        i18n::tr(lang, "prefix_folder"),
         settings
             .local_prefix_dir
             .as_ref()
             .map(|path| path.display().to_string())
             .as_deref()
-            .unwrap_or("Default: ~/.local/share/launcher-x/prefixes"),
+            .unwrap_or(i18n::tr(lang, "default_prefix")),
     );
-    let prefix_pick = path_button("Choose…");
-    let prefix_reset = path_button("Reset");
+    let prefix_pick = path_button(i18n::tr(lang, "choose"));
+    let prefix_reset = path_button(i18n::tr(lang, "reset"));
     let prefix_row_weak = prefix_row.downgrade();
     let ui_pick = ui.clone();
     prefix_pick.connect_clicked(move |_| {
@@ -879,7 +920,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     prefix_reset.connect_clicked(move |_| {
         ui_reset.state.borrow_mut().settings.local_prefix_dir = None;
         if let Some(row) = prefix_row_weak.upgrade() {
-            row.set_subtitle("Default: ~/.local/share/launcher-x/prefixes");
+            row.set_subtitle(i18n::tr(lang, "default_prefix"));
         }
         persist(&ui_reset);
     });
@@ -888,11 +929,13 @@ pub fn open_settings(ui: Rc<Ui>) {
     local_group.add(&prefix_row);
     page.add(&local_group);
 
-    let sources = adw::PreferencesGroup::builder().title("Sources").build();
+    let sources = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "sources"))
+        .build();
     for (title, key) in [
-        ("Scan Steam", 0),
-        ("Scan Epic Games", 1),
-        ("Scan game folders", 2),
+        (i18n::tr(lang, "scan_steam"), 0),
+        (i18n::tr(lang, "scan_epic"), 1),
+        (i18n::tr(lang, "scan_folders"), 2),
     ] {
         let active = match key {
             0 => settings.scan_steam,
@@ -919,7 +962,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     let epic_modes = [EpicLaunchMode::Launcher, EpicLaunchMode::Direct];
     let epic_labels: Vec<&str> = epic_modes.iter().map(|mode| mode.label()).collect();
     let epic_combo = combo_row(
-        "Epic games",
+        i18n::tr(lang, "epic_games"),
         &epic_labels,
         epic_modes
             .iter()
@@ -937,12 +980,12 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&sources);
 
     let fix_group = adw::PreferencesGroup::builder()
-        .title("Online-fix")
-        .description("Behaviour is based on onlinefix-linux by ZzEdovec")
+        .title(i18n::tr(lang, "online_fix"))
+        .description(i18n::tr(lang, "online_fix_group_desc"))
         .build();
     let ensure_switch = adw::SwitchRow::builder()
-        .title("Start Steam for online-fix games")
-        .subtitle("Some fixes expect a running Steam client")
+        .title(i18n::tr(lang, "start_steam_for_fix"))
+        .subtitle(i18n::tr(lang, "start_steam_for_fix_sub"))
         .active(settings.ensure_steam_for_onlinefix)
         .build();
 
@@ -955,8 +998,8 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     fix_group.add(&ensure_switch);
     let overlay_switch = adw::SwitchRow::builder()
-        .title("Steam overlay for online-fix games")
-        .subtitle("Enabled by default, using the fake app id from the fix")
+        .title(i18n::tr(lang, "steam_overlay"))
+        .subtitle(i18n::tr(lang, "steam_overlay_sub"))
         .active(settings.use_steam_overlay)
         .build();
     {
@@ -968,8 +1011,8 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     fix_group.add(&overlay_switch);
     let runtime_switch = adw::SwitchRow::builder()
-        .title("Steam runtime for online-fix games")
-        .subtitle("Wrap Proton with the matching SteamLinuxRuntime when available")
+        .title(i18n::tr(lang, "steam_runtime"))
+        .subtitle(i18n::tr(lang, "steam_runtime_sub"))
         .active(settings.use_steam_runtime)
         .build();
     {
@@ -983,12 +1026,12 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&fix_group);
 
     let cover_group = adw::PreferencesGroup::builder()
-        .title("Covers")
-        .description("SteamGridDB API keys are saved only in the local config file")
+        .title(i18n::tr(lang, "covers_group"))
+        .description(i18n::tr(lang, "covers_group_desc"))
         .build();
     let animated_switch = adw::SwitchRow::builder()
-        .title("Animated covers")
-        .subtitle("Use animated grids when available (WebP/APNG)")
+        .title(i18n::tr(lang, "animated_covers"))
+        .subtitle(i18n::tr(lang, "animated_covers_sub"))
         .active(settings.cover_type == CoverType::Animated)
         .build();
     {
@@ -1012,7 +1055,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&animated_switch);
 
-    let key_row = entry_row("SteamGridDB API key (local only)", &settings.sgdb_api_key);
+    let key_row = entry_row(i18n::tr(lang, "sgdb_key"), &settings.sgdb_api_key);
     key_row.set_input_purpose(gtk::InputPurpose::Password);
     {
         let ui = ui.clone();
@@ -1021,7 +1064,71 @@ pub fn open_settings(ui: Rc<Ui>) {
         });
     }
     cover_group.add(&key_row);
+
+    // Cover size slider.
+    let size_scale = gtk::Scale::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .adjustment(&gtk::Adjustment::new(
+            settings.cover_scale.clamp(0.6, 1.6),
+            0.6,
+            1.6,
+            0.1,
+            0.2,
+            0.0,
+        ))
+        .draw_value(true)
+        .round_digits(1)
+        .build();
+    {
+        let ui = ui.clone();
+        size_scale.connect_value_changed(move |scale| {
+            ui.state.borrow_mut().settings.cover_scale = scale.value().clamp(0.6, 1.6);
+            persist(&ui);
+            ui.rebuild_tiles();
+        });
+    }
+    let size_row = adw::ActionRow::builder()
+        .title(i18n::tr(lang, "cover_size"))
+        .subtitle(i18n::tr(lang, "cover_size_sub"))
+        .build();
+    size_row.add_suffix(&size_scale);
+    cover_group.add(&size_row);
     page.add(&cover_group);
+
+    // Interface: language selector.
+    let interface_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "language"))
+        .description(i18n::tr(lang, "language_sub"))
+        .build();
+    let lang_list = gtk::StringList::new(&[
+        i18n::tr(lang, "system_default"),
+        i18n::tr(lang, "english"),
+        i18n::tr(lang, "italian"),
+    ]);
+    let lang_selected = match settings.language.as_deref() {
+        Some("it") => 2,
+        Some("en") => 1,
+        _ => 0,
+    };
+    let lang_combo = adw::ComboRow::builder()
+        .title(i18n::tr(lang, "language"))
+        .model(&lang_list)
+        .selected(lang_selected)
+        .build();
+    {
+        let ui = ui.clone();
+        lang_combo.connect_selected_notify(move |row| {
+            let value = match row.selected() {
+                1 => Some("en".to_string()),
+                2 => Some("it".to_string()),
+                _ => None,
+            };
+            ui.state.borrow_mut().settings.language = value;
+            persist(&ui);
+        });
+    }
+    interface_group.add(&lang_combo);
+    page.add(&interface_group);
 
     dialog.add(&page);
     let ui_close = ui.clone();
@@ -1054,14 +1161,15 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
     }
     for path in paths {
         let row = action_row("", &path.display().to_string());
+        let lang = i18n::resolve(ui.state.borrow().settings.language.as_deref());
         row.set_title(
             path.file_name()
                 .and_then(|name| name.to_str())
-                .unwrap_or("Games folder"),
+                .unwrap_or(i18n::tr(lang, "games_folder")),
         );
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove folder")
+            .tooltip_text(i18n::tr(lang, "remove_folder"))
             .valign(gtk::Align::Center)
             .build();
         row.add_suffix(&remove);

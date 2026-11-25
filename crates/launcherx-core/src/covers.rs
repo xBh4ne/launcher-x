@@ -104,6 +104,13 @@ pub fn fetch_for_game(
             game: game.name.clone(),
         })?;
     let grids = client.grids(best.id, kind)?;
+    // When animated covers are requested but the game has none, fall back to a
+    // static cover so the game still gets art.
+    let (grids, kind) = if grids.is_empty() && kind == GridType::Animated {
+        (client.grids(best.id, GridType::Static)?, GridType::Static)
+    } else {
+        (grids, kind)
+    };
     let grid = grids.first().ok_or_else(|| CoverError::NotFound {
         game: game.name.clone(),
     })?;

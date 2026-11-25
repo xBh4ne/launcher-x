@@ -91,6 +91,10 @@ pub struct Settings {
     pub use_steam_runtime: bool,
     pub cover_type: CoverType,
     pub view_mode: ViewMode,
+    /// Multiplier applied to the cover size in the grid and list views.
+    pub cover_scale: f64,
+    /// UI language ("en"/"it"). `None` follows the system locale.
+    pub language: Option<String>,
     /// SteamGridDB API key. Kept only in the local config file.
     pub sgdb_api_key: String,
     pub scan_steam: bool,
@@ -116,6 +120,8 @@ impl Default for Settings {
             use_steam_runtime: true,
             cover_type: CoverType::Static,
             view_mode: ViewMode::Grid,
+            cover_scale: 1.0,
+            language: None,
             sgdb_api_key: String::new(),
             scan_steam: true,
             scan_epic: true,

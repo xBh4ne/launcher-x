@@ -6,17 +6,25 @@ use std::path::PathBuf;
 
 use launcherx_core::import::ImportReport;
 
+/// One decoded animation frame, ready to become a `GdkMemoryTexture`.
+#[derive(Debug)]
+pub struct CoverFrame {
+    pub game_id: String,
+    /// Tile generation that produced the frame; stale frames are ignored.
+    pub generation: u64,
+    pub width: i32,
+    pub height: i32,
+    pub stride: usize,
+    pub has_alpha: bool,
+    pub pixels: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub enum Job {
     /// Library scan finished.
     Scanned(ImportReport),
-    /// A cover was decoded in a worker thread, ready to paint on the main thread.
-    CoverFrame {
-        game_id: String,
-        path: PathBuf,
-        png: Vec<u8>,
-        animated: bool,
-    },
+    /// An animated cover frame was decoded in a worker thread.
+    CoverFrame(CoverFrame),
     /// A cover was downloaded; `None` means the download failed.
     Cover {
         game_id: String,

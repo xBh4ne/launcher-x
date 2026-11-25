@@ -123,12 +123,11 @@ impl LaunchPlan {
                     );
                     env.insert("LD_PRELOAD".into(), preload);
                     env.insert("ENABLE_VK_LAYER_VALVE_steam_overlay_1".into(), "1".into());
-                    if let Some(fake) = fix_info
+                    let overlay_id = fix_info
                         .as_ref()
                         .and_then(|info| info.fake_app_id.as_deref())
-                    {
-                        env.insert("SteamOverlayGameId".into(), fake.to_string());
-                    }
+                        .unwrap_or("480");
+                    env.insert("SteamOverlayGameId".into(), overlay_id.to_string());
                 }
             }
         }
@@ -209,10 +208,13 @@ impl LaunchPlan {
                     env.remove("WINEPREFIX");
                     env.entry("STEAM_COMPAT_DATA_PATH".into())
                         .or_insert_with(|| prefix.display().to_string());
-                    env.entry("PROTON_USE_WINED3D".into())
-                        .or_insert("false".into());
-                    env.entry("PROTON_ENABLE_WAYLAND".into())
-                        .or_insert("false".into());
+                    // Leave PROTON_USE_WINED3D and PROTON_ENABLE_WAYLAND unset.
+                    // Proton treats any non-empty value, including "false", as
+                    // enabled: that selected WineD3D (whose builtin d3d11/dxgi
+                    // cannot be used with the native-only overrides below) and
+                    // the native Wayland driver, and online-fix games closed
+                    // before showing a window. onlinefix-linux passes empty
+                    // values for both.
                     args.push("run".to_string());
                     args.push(executable.display().to_string());
                     if settings.use_steam_runtime

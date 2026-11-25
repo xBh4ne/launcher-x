@@ -38,6 +38,10 @@ accounts, no logins, no game installation/update management.
   when available, with its exact env (WINEDLLOVERRIDES, WINEDEBUG,
   STEAM_COMPAT_*, Steam overlay via LD_PRELOAD/SteamOverlayGameId). Never
   delegate to external launchers and never use `umu-run` for them.
+- Do not set `PROTON_USE_WINED3D` or `PROTON_ENABLE_WAYLAND` to `"false"` (or
+  any non-empty value): Proton treats every non-empty string as enabled, which
+  forces WineD3D and the native Wayland driver and made online-fix games exit
+  without a window. Leave them unset to match onlinefix-linux.
 - Imports are **local-data only** (manifests/install logs/folders). Do not add
   account-based or network-required import paths.
 - Games without online-fix must keep launching normally; fix handling must be
@@ -68,22 +72,36 @@ accounts, no logins, no game installation/update management.
   `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
   win. Reference behaviour comes from `onlinefix-linux`.
 - Covers: static and animated are stored separately; the UI can switch between
-  them. Animated WebP/APNG frames are advanced manually as `gdk::Texture`
-  because GTK 4 cannot render `PixbufAnimation` directly. Grid tiles use a
-  fixed 2:3 cover aspect ratio in 4-5 columns; the parent constrains the image,
-  never the other way around. List rows use the same ratio at a smaller size.
-- Game grid is the default Cartridges-style view and its column count follows
-  window width; a compact list view is also available. Saving a game or
+  them. When animated grids are missing, SteamGridDB falls back to static ones.
+  Animated WebP/APNG frames are decoded and scaled on a worker thread and
+  sent to the main loop as raw RGBA (`GdkMemoryTexture`), because GTK 4 cannot
+  render `PixbufAnimation` directly and decoding frames on the main thread
+  stalled startup. Grid tiles keep a 2:3 cover ratio and show only the game
+  name: no source badge, no wrapping, and a marquee scroll on hover when the
+  title is too long (padding is around the text only). The cover width fixes
+  the tile width so columns follow the cover size slider. A play icon fades in
+  on hover and a spinner shows while launching.
+- Game grid is the default Cartridges-style view; the compact list view uses
+  the same cover ratio at a smaller size with name, launch mode and play/edit
+  buttons. A Preferences slider scales covers in both views. Saving a game or
   downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use FlowBox filter/sort on persistent tiles, so
   switching sections never destroys widgets or re-decodes covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
-  during startup. Categories live in a
-  collapsible sidebar. Left click launches, right click opens the editor.
+  during startup. Categories live in a collapsible sidebar with a plain globe
+  icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
+  click launches, right click opens the editor.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
+- Steam import skips Proton builds, runtimes and redistributables.
+- The game editor autosaves on field focus-out and switch/combo changes; there
+  are no manual Save or Play buttons inside it.
+- Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
+  created if missing and removed when the game leaves the library.
+- UI language (English/Italian) is auto-detected from the system locale and can
+  be changed in Preferences (applies after restart).
 - Keep repository text and this file in English.
 
 ## Verification
@@ -104,25 +122,3 @@ Steam/Epic data and keep running until closed.
 constraints or verification steps must refresh `AGENTS.md` in the same change,
 keeping it short and limited to these macro areas. Do not turn it into a full
 manual: details belong in `README.md` and in code comments.
-
-## Open problems (NOT solved - next agent please start here)
-
-- **Online-fix game does not show a window.** `Moon Sweepers` starts with our
-  Rust reimplementation of `onlinefix-linux` (`proton run`, SteamLinuxRuntime
-  wrapper, DLL overrides, `STEAM_COMPAT_*`, Steam overlay via `LD_PRELOAD` +
-  `SteamOverlayGameId`, `STEAM_COMPAT_APP_ID=fake id`), but no game window ever
-  appears. The same game works with `onlinefix-linux-launcher`. Do NOT delegate
-  to that launcher: the goal is a self-contained Rust/GTK launcher. Compare
-  with the user's exact OFME setup (`~/.config/OFME-Linux/Games.ini` /
-  `Launcher.ini`, minimal-mode launch) and find the missing piece.
-- **Startup still feels slow (~20s) to the user**, even though a local timing
-  showed the window presented in ~171ms after setting `NON_UNIQUE`. Reproduce
-  in the user's real Wayland session; suspect stale GApplication instance,
-  SSH/portal/GPU init, or cover work still reaching the main loop. Do not
-  assume it is fixed.
-- **Animated covers were reported stopped** after a progressive-loading change.
-  Current code paints a decoded PNG first frame from a worker thread, then
-  starts the real `PixbufAnimation` timer in a later main-loop turn. Verify
-  visually that WebP/APNG grids actually animate.
-- Do not "solve" these by delegating to another launcher or by removing the
-  Steam overlay. Those were explicitly rejected by the user.
