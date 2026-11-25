@@ -880,7 +880,7 @@ impl Ui {
         let Some(receiver) = rx.as_mut() else {
             return;
         };
-        for _ in 0..3 {
+        for _ in 0..1 {
             match receiver.try_recv() {
                 Ok(job) => self.handle_job(job),
                 Err(_) => break,
@@ -925,6 +925,16 @@ impl Ui {
                 if let Some(tile) = tiles.get(&game_id) {
                     if let Some(picture) = &tile.picture {
                         animated::apply_decoded(picture, &png, &tile.generation);
+                        if animated {
+                            // Play the real animation in a later main-loop turn:
+                            // the first frame is already visible, so no wait.
+                            let picture = picture.clone();
+                            let generation = tile.generation.clone();
+                            let source = path.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(1), move || {
+                                animated::apply(&picture, &source, true, &generation);
+                            });
+                        }
                     }
                     *tile.cover_path.borrow_mut() = Some(path);
                     tile.animated.set(animated);

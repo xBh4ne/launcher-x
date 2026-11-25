@@ -967,6 +967,19 @@ pub fn open_settings(ui: Rc<Ui>) {
         });
     }
     fix_group.add(&overlay_switch);
+    let runtime_switch = adw::SwitchRow::builder()
+        .title("Steam runtime for online-fix games")
+        .subtitle("Wrap Proton with the matching SteamLinuxRuntime when available")
+        .active(settings.use_steam_runtime)
+        .build();
+    {
+        let ui = ui.clone();
+        runtime_switch.connect_active_notify(move |row| {
+            ui.state.borrow_mut().settings.use_steam_runtime = row.is_active();
+            persist(&ui);
+        });
+    }
+    fix_group.add(&runtime_switch);
     page.add(&fix_group);
 
     let cover_group = adw::PreferencesGroup::builder()

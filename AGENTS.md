@@ -26,9 +26,11 @@ accounts, no logins, no game installation/update management.
 - Never inject `STEAM_OVERLAY=1` into Proton launches: it made the overlay fail
   to load (`err 126`). Use `LD_PRELOAD` + `SteamOverlayGameId` (fake app id)
   instead; the overlay is on by default for online-fix games.
-- Online-fix games are delegated to `onlinefix-linux-launcher` when that binary
-  is installed; otherwise Proton is called directly (`proton run <exe>`) with
-  the reference env and DLL overrides. Never use `umu-run` for them.
+- Online-fix games are launched by our own Rust code, reimplementing
+  onlinefix-linux: `proton run <exe>` wrapped in the matching SteamLinuxRuntime
+  when available, with its exact env (WINEDLLOVERRIDES, WINEDEBUG,
+  STEAM_COMPAT_*, Steam overlay via LD_PRELOAD/SteamOverlayGameId). Never
+  delegate to external launchers and never use `umu-run` for them.
 - Imports are **local-data only** (manifests/install logs/folders). Do not add
   account-based or network-required import paths.
 - Games without online-fix must keep launching normally; fix handling must be

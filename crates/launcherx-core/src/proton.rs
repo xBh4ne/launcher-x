@@ -205,3 +205,39 @@ fn validate(path: &Path) -> Option<ProtonInstallation> {
         source: path.parent().unwrap_or(path).to_path_buf(),
     })
 }
+
+/// Finds the Steam runtime matching a Proton build, mirroring
+/// `FilesWorker::findSteamRuntime()` from onlinefix-linux.
+pub fn find_steam_runtime(proton: &Path) -> Option<PathBuf> {
+    let version = fs::read_to_string(proton.join("version")).unwrap_or_default();
+    let major = version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .find_map(|part| part.parse::<u32>().ok())
+        .unwrap_or(11);
+    let (appid, dirname) = if major >= 11 {
+        (4183110, "SteamLinuxRuntime_4")
+    } else if major >= 8 {
+        (1628350, "SteamLinuxRuntime_sniper")
+    } else {
+        (1391110, "SteamLinuxRuntime_soldier")
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".steam/steam"));
+        roots.push(home.join(".local/share/Steam"));
+    }
+    for steam in roots {
+        let Ok(text) = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")) else {
+            continue;
+        };
+        for folder in crate::import::steam::library_folders(&text) {
+            let run = folder.join("steamapps/common").join(dirname).join("run");
+            if run.is_file() {
+                let _ = appid;
+                return Some(run);
+            }
+        }
+    }
+    None
+}

@@ -60,23 +60,6 @@ impl LaunchPlan {
             env.insert(key.clone(), value.clone());
         }
 
-        // If the reference launcher is installed, let it handle online-fix
-        // games with its own Proton/fix setup instead of duplicating it here.
-        if game.online_fix
-            && game.launch_mode == LaunchMode::Umu
-            && let Some(launcher) = util::which("onlinefix-linux-launcher")
-        {
-            return Ok(Self {
-                game_id: game.id.clone(),
-                program: launcher,
-                args: vec![game.name.clone()],
-                env,
-                working_dir: game.location(),
-                mode: game.launch_mode,
-                fix: None,
-            });
-        }
-
         // Online-fix data must reflect the current files; a rescan of the
         // install folder can happen between library scans and launching.
         let fix_info = match &game.executable {
@@ -224,7 +207,16 @@ impl LaunchPlan {
                         .or_insert("false".into());
                     args.push("run".to_string());
                     args.push(executable.display().to_string());
-                    proton_exe
+                    if settings.use_steam_runtime
+                        && let Some(runtime) = proton::find_steam_runtime(&installation.path)
+                    {
+                        let mut wrapped = vec!["--".to_string(), proton_exe.display().to_string()];
+                        wrapped.extend(args);
+                        args = wrapped;
+                        runtime
+                    } else {
+                        proton_exe
+                    }
                 } else {
                     let fix_id = fix_info
                         .as_ref()
