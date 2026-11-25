@@ -49,10 +49,13 @@ impl Filter {
 }
 
 struct TileHandle {
+    child: gtk::FlowBoxChild,
     picture: Option<gtk::Picture>,
     name: gtk::Label,
     badge: gtk::Label,
     generation: Rc<Cell<u64>>,
+    cover_path: RefCell<Option<PathBuf>>,
+    animated: Cell<bool>,
 }
 
 pub struct AppState {
@@ -491,57 +494,179 @@ impl Ui {
     }
 
     pub fn rebuild(self: &Rc<Self>) {
-        self.tiles.borrow_mut().clear();
-        self.flow.remove_all();
-        while let Some(row) = self.list.first_child() {
-            self.list.remove(&row);
-        }
-        let state = self.state.borrow();
-        let needle = state.search.to_lowercase();
-        let mut games: Vec<Game> = state
-            .library
-            .games()
-            .iter()
-            .filter(|game| !game.hidden)
-            .filter(|game| match state.filter {
+        self.sync_tiles();
+
+        // Filtering and sorting happen on the existing widgets: switching
+        // category or searching never destroys a tile or re-decodes a cover.
+        let weak = Rc::downgrade(self);
+        self.flow.set_filter_func(move |child| {
+            let Some(ui) = weak.upgrade() else {
+                return true;
+            };
+            let id = child_game_id(child);
+            let state = ui.state.borrow();
+            let Some(game) = state.library.game(&id) else {
+                return false;
+            };
+            if game.hidden {
+                return false;
+            }
+            let source_ok = match state.filter {
                 Filter::All => true,
                 Filter::Steam => game.source == Source::Steam,
                 Filter::Epic => game.source == Source::Epic,
                 Filter::Local => game.source == Source::Local,
                 Filter::Fixed => game.online_fix,
-            })
-            .filter(|game| needle.is_empty() || game.name.to_lowercase().contains(&needle))
-            .cloned()
-            .collect();
-        games.sort_by(|a, b| {
-            b.last_played
-                .cmp(&a.last_played)
-                .then(b.added.cmp(&a.added))
-                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            };
+            let needle = state.search.to_lowercase();
+            source_ok && (needle.is_empty() || game.name.to_lowercase().contains(&needle))
         });
-        let animated = state.settings.cover_type == CoverType::Animated;
-        let dirs = state.dirs.clone();
-        let show_count = games.len();
-        drop(state);
 
-        for game in &games {
-            let child = make_tile(self, game, animated, &dirs);
-            self.flow.append(&child);
+        let weak = Rc::downgrade(self);
+        self.flow.set_sort_func(move |a, b| {
+            let Some(ui) = weak.upgrade() else {
+                return gtk::Ordering::Equal;
+            };
+            let state = ui.state.borrow();
+            let key = |child: &gtk::FlowBoxChild| {
+                let id = child_game_id(child);
+                state
+                    .library
+                    .game(&id)
+                    .map(|game| (game.last_played, game.added, game.name.to_lowercase()))
+            };
+            match (key(a), key(b)) {
+                (Some(ka), Some(kb)) => {
+                    match kb.0.cmp(&ka.0).then(kb.1.cmp(&ka.1)).then(ka.2.cmp(&kb.2)) {
+                        std::cmp::Ordering::Less => gtk::Ordering::Smaller,
+                        std::cmp::Ordering::Greater => gtk::Ordering::Larger,
+                        std::cmp::Ordering::Equal => gtk::Ordering::Equal,
+                    }
+                }
+                (Some(_), None) => gtk::Ordering::Smaller,
+                (None, Some(_)) => gtk::Ordering::Larger,
+                (None, None) => gtk::Ordering::Equal,
+            }
+        });
+
+        let (visible_games, mode) = {
+            let state = self.state.borrow();
+            let needle = state.search.to_lowercase();
+            let games: Vec<Game> = state
+                .library
+                .games()
+                .iter()
+                .filter(|game| !game.hidden)
+                .filter(|game| match state.filter {
+                    Filter::All => true,
+                    Filter::Steam => game.source == Source::Steam,
+                    Filter::Epic => game.source == Source::Epic,
+                    Filter::Local => game.source == Source::Local,
+                    Filter::Fixed => game.online_fix,
+                })
+                .filter(|game| needle.is_empty() || game.name.to_lowercase().contains(&needle))
+                .cloned()
+                .collect();
+            (games, state.settings.view_mode)
+        };
+
+        while let Some(row) = self.list.first_child() {
+            self.list.remove(&row);
+        }
+        let dirs = self.state.borrow().dirs.clone();
+        for game in &visible_games {
             self.list.append(&make_row(self, game, &dirs));
         }
-        let mode = self.state.borrow().settings.view_mode;
-        self.view_stack.set_visible_child_name(mode.name());
-        self.status.set_title(if show_count == 0 {
+
+        let count = visible_games.len();
+        self.status.set_title(if count == 0 {
             "No games to show"
         } else {
             "No matches"
         });
         self.stack
-            .set_visible_child_name(if games.is_empty() { "empty" } else { "games" });
+            .set_visible_child_name(if count == 0 { "empty" } else { "games" });
+        self.view_stack.set_visible_child_name(mode.name());
     }
 
-    /// Watches the configured folders and the store data folders. A scan is
-    /// triggered only when something actually changes, like Cartridges does.
+    /// Adds/removes tiles only when the library actually changes.
+    fn sync_tiles(self: &Rc<Self>) {
+        use std::collections::HashSet;
+
+        let games: Vec<Game> = self
+            .state
+            .borrow()
+            .library
+            .games()
+            .iter()
+            .filter(|game| !game.hidden)
+            .cloned()
+            .collect();
+        let ids: HashSet<String> = games.iter().map(|game| game.id.clone()).collect();
+
+        let stale: Vec<String> = self
+            .tiles
+            .borrow()
+            .keys()
+            .filter(|id| !ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            if let Some(tile) = self.tiles.borrow_mut().remove(&id) {
+                self.flow.remove(&tile.child);
+            }
+        }
+
+        let animated = self.state.borrow().settings.cover_type == CoverType::Animated;
+        let dirs = self.state.borrow().dirs.clone();
+        for game in games {
+            if self.tiles.borrow().contains_key(&game.id) {
+                self.update_tile(&game.id);
+                continue;
+            }
+            let child = make_tile(self, &game, animated, &dirs);
+            self.flow.append(&child);
+        }
+    }
+
+    /// Refreshes a single tile in place. Saving a game or downloading one
+    /// cover must not rebuild and re-decode every cover in the library.
+    pub fn update_tile(self: &Rc<Self>, game_id: &str) {
+        let (game, animated, dirs) = {
+            let state = self.state.borrow();
+            let Some(game) = state.library.game(game_id).cloned() else {
+                return;
+            };
+            (
+                game,
+                state.settings.cover_type == CoverType::Animated,
+                state.dirs.clone(),
+            )
+        };
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(game_id) else {
+            drop(tiles);
+            self.rebuild();
+            return;
+        };
+        tile.name.set_label(&game.name);
+        let mut badges = vec![game.source.label().to_string()];
+        if game.online_fix {
+            badges.push("online-fix".to_string());
+        }
+        tile.badge.set_label(&badges.join(" · "));
+        if let Some(picture) = &tile.picture
+            && let Some(path) = cover_path_for(&dirs, &game, animated)
+        {
+            let mut current = tile.cover_path.borrow_mut();
+            if current.as_ref() != Some(&path) || tile.animated.get() != animated {
+                animated::apply(picture, &path, animated, &tile.generation);
+                *current = Some(path);
+                tile.animated.set(animated);
+            }
+        }
+    }
+
     pub fn setup_monitors(self: &Rc<Self>) {
         let mut paths = Vec::new();
         {
@@ -593,39 +718,6 @@ impl Ui {
             monitors.push(monitor);
         }
         self.state.borrow_mut().monitors = monitors;
-    }
-
-    /// Refreshes a single tile in place. Saving a game or downloading one
-    /// cover must not rebuild and re-decode every cover in the library.
-    pub fn update_tile(self: &Rc<Self>, game_id: &str) {
-        let (game, animated, dirs) = {
-            let state = self.state.borrow();
-            let Some(game) = state.library.game(game_id).cloned() else {
-                return;
-            };
-            (
-                game,
-                state.settings.cover_type == CoverType::Animated,
-                state.dirs.clone(),
-            )
-        };
-        let tiles = self.tiles.borrow();
-        let Some(tile) = tiles.get(game_id) else {
-            drop(tiles);
-            self.rebuild();
-            return;
-        };
-        tile.name.set_label(&game.name);
-        let mut badges = vec![game.source.label().to_string()];
-        if game.online_fix {
-            badges.push("online-fix".to_string());
-        }
-        tile.badge.set_label(&badges.join(" · "));
-        if let Some(picture) = &tile.picture
-            && let Some(path) = cover_path_for(&dirs, &game, animated)
-        {
-            animated::apply(picture, &path, animated, &tile.generation);
-        }
     }
 
     pub fn start_scan(&self, prune: bool) {
@@ -848,6 +940,15 @@ impl Ui {
     }
 }
 
+fn child_game_id(child: &gtk::FlowBoxChild) -> String {
+    child
+        .child()
+        .and_then(|widget| widget.downcast::<gtk::Button>().ok())
+        .map(|button| button.widget_name())
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
     let button = gtk::Button::builder()
         .css_classes(["card"])
@@ -962,10 +1063,13 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     ui.tiles.borrow_mut().insert(
         game.id.clone(),
         TileHandle {
+            child: child.clone(),
             picture: picture_ref,
             name: name.clone(),
             badge: badge.clone(),
             generation: generation.clone(),
+            cover_path: RefCell::new(None),
+            animated: Cell::new(animated),
         },
     );
     child
