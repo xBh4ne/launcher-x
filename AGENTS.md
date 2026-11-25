@@ -67,7 +67,9 @@ accounts, no logins, no game installation/update management.
   downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use FlowBox filter/sort on persistent tiles, so
-  switching sections never destroys widgets or re-decodes covers. Categories live in a
+  switching sections never destroys widgets or re-decodes covers. Covers are
+  loaded a few per main-loop tick after the window appears, never all at once
+  during startup. Categories live in a
   collapsible sidebar. Left click launches, right click opens the editor.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.

@@ -379,6 +379,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     }
     ui.rebuild();
     ui.window.present();
+    ui.queue_cover_loads();
     if open_preferences {
         dialogs::open_settings(ui.clone());
     }
@@ -629,6 +630,40 @@ impl Ui {
         }
     }
 
+    /// Loads covers one by one through the existing job queue, a few per main
+    /// loop tick, so startup never blocks on decoding dozens of images.
+    pub fn queue_cover_loads(self: &Rc<Self>) {
+        let games: Vec<(String, PathBuf)> = self
+            .state
+            .borrow()
+            .library
+            .games()
+            .iter()
+            .filter_map(|game| {
+                game.cover
+                    .as_ref()
+                    .map(|path| (game.id.clone(), path.clone()))
+            })
+            .collect();
+        if games.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for (game_id, path) in games {
+                if !path.is_file() {
+                    continue;
+                }
+                let _ = tx.send(Job::Cover {
+                    game_id,
+                    path: Some(path),
+                    error: None,
+                });
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+    }
+
     /// Refreshes a single tile in place. Saving a game or downloading one
     /// cover must not rebuild and re-decode every cover in the library.
     pub fn update_tile(self: &Rc<Self>, game_id: &str) {
@@ -814,8 +849,11 @@ impl Ui {
         let Some(receiver) = rx.as_mut() else {
             return;
         };
-        while let Ok(job) = receiver.try_recv() {
-            self.handle_job(job);
+        for _ in 0..3 {
+            match receiver.try_recv() {
+                Ok(job) => self.handle_job(job),
+                Err(_) => break,
+            }
         }
     }
 
@@ -941,12 +979,7 @@ impl Ui {
 }
 
 fn child_game_id(child: &gtk::FlowBoxChild) -> String {
-    child
-        .child()
-        .and_then(|widget| widget.downcast::<gtk::Button>().ok())
-        .map(|button| button.widget_name())
-        .unwrap_or_default()
-        .to_string()
+    child.widget_name().to_string()
 }
 
 fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::FlowBoxChild {
@@ -977,7 +1010,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .valign(gtk::Align::Center)
                 .css_classes(["grid-cover"])
                 .build();
-            animated::apply(&picture, &path, animated, &generation);
+            let _ = path; // covers are loaded asynchronously after the window appears
             box_.append(&picture);
             picture_for_handle = Some(picture);
         }
@@ -1055,6 +1088,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
     clamp.set_unit(adw::LengthUnit::Px);
 
     let child = gtk::FlowBoxChild::new();
+    child.set_widget_name(&game.id);
     child.set_child(Some(&clamp));
 
     // Keep a handle so a single game can be refreshed without rebuilding the
