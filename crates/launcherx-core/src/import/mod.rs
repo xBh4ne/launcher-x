@@ -29,6 +29,7 @@ impl ImportReport {
 
 /// Runs the importers enabled in the settings.
 pub fn scan_all(settings: &Settings) -> ImportReport {
+    let started = std::time::Instant::now();
     let mut report = ImportReport::default();
     if settings.scan_steam {
         match steam::import() {
@@ -56,6 +57,12 @@ pub fn scan_all(settings: &Settings) -> ImportReport {
     if settings.scan_local {
         report.extend(local::import(&settings.local_library_dirs));
     }
+    report.games = dedupe(report.games);
+    tracing::info!(
+        "scan finished in {:?} with {} games",
+        started.elapsed(),
+        report.games.len()
+    );
     report
 }
 

@@ -382,6 +382,43 @@ pub fn patch_for_launch(info: &OnlineFixInfo) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Cheap shallow check used before walking a whole game directory.
+/// Most games have no fix, so this avoids an expensive recursive scan.
+pub fn has_fix_markers(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    let mut steam_api = false;
+    let mut proxy = false;
+    for entry in entries.flatten() {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == "dlllist.txt"
+            || name == "winmm.txt"
+            || name.starts_with("launch_data.of")
+            || name.starts_with("onlinefix")
+            || name.starts_with("steamfix")
+            || name.starts_with("eosfix")
+            || name.starts_with("epicfix")
+        {
+            return true;
+        }
+        if name.starts_with("steam_api") {
+            steam_api = true;
+        }
+        if name == "winmm.dll" || name == "winhttp.dll" {
+            proxy = true;
+        }
+    }
+    steam_api && proxy
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

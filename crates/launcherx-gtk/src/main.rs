@@ -28,6 +28,7 @@ struct Args {
 
 fn main() {
     let args = Args::parse();
+    filter_glib_logs();
     init_logging();
 
     if let Some(id) = &args.check {
@@ -123,4 +124,26 @@ fn launch_now(id: &str) {
         Ok(pid) => println!("started pid {pid}"),
         Err(error) => println!("launch error: {error}"),
     }
+}
+
+/// Some desktops ship an xdg-desktop-portal without the Inhibit interface.
+/// GDK warns about it on every startup even though nothing in the app needs
+/// session inhibition, so drop only that specific message.
+fn filter_glib_logs() {
+    glib::log_set_writer_func(|level, fields| {
+        let domain = fields
+            .iter()
+            .find(|field| field.key() == "GLIB_DOMAIN")
+            .and_then(glib::LogField::value_str)
+            .unwrap_or_default();
+        let message = fields
+            .iter()
+            .find(|field| field.key() == "MESSAGE")
+            .and_then(glib::LogField::value_str)
+            .unwrap_or_default();
+        if domain == "Gdk" && message.contains("org.freedesktop.portal.Inhibit") {
+            return glib::LogWriterOutput::Handled;
+        }
+        glib::log_writer_default(level, fields)
+    });
 }

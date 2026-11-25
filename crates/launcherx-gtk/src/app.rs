@@ -2,6 +2,7 @@
 
 //! Main window, game grid and background job handling.
 
+use gio::prelude::*;
 use gtk::prelude::*;
 
 use std::cell::{Cell, RefCell};
@@ -54,6 +55,8 @@ pub struct AppState {
     pub proton: Vec<ProtonInstallation>,
     pub filter: Filter,
     pub search: String,
+    /// File monitors are kept alive here.
+    pub monitors: Vec<gio::FileMonitor>,
 }
 
 pub struct Ui {
@@ -107,6 +110,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         proton: proton::discover(),
         filter: Filter::All,
         search: String::new(),
+        monitors: Vec::new(),
     };
 
     let (tx, rx) = jobs::channel();
@@ -357,12 +361,11 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     install_css();
     ui.connect_signals();
-    if scan_on_start || ui.state.borrow().settings.scan_on_startup {
-        ui.start_scan(false);
-    }
+    ui.setup_monitors();
     for warning in warnings {
         ui.toast(&warning);
     }
+    ui.rebuild();
     ui.window.present();
     if open_preferences {
         dialogs::open_settings(ui.clone());
@@ -371,9 +374,11 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     // Render the grid after the first frame so the window appears immediately
     // even when many covers need decoding.
     let deferred = ui.clone();
-    glib::idle_add_local_once(move || {
-        deferred.rebuild();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1), move || {
         tracing::info!("window ready in {:?}", started.elapsed());
+        if scan_on_start {
+            deferred.start_scan(true);
+        }
     });
 
     let weak = Rc::downgrade(&ui);
@@ -523,6 +528,61 @@ impl Ui {
         });
         self.stack
             .set_visible_child_name(if games.is_empty() { "empty" } else { "games" });
+    }
+
+    /// Watches the configured folders and the store data folders. A scan is
+    /// triggered only when something actually changes, like Cartridges does.
+    pub fn setup_monitors(self: &Rc<Self>) {
+        let mut paths = Vec::new();
+        {
+            let state = self.state.borrow();
+            paths.extend(state.settings.local_library_dirs.clone());
+            for root in launcherx_core::import::steam::steam_roots() {
+                let steamapps = root.join("steamapps");
+                if steamapps.is_dir() {
+                    paths.push(steamapps);
+                }
+            }
+            if let Some(epic) = state.settings.epic_data_dir.clone() {
+                paths.push(epic);
+            } else if let Some(home) = dirs::home_dir() {
+                paths.push(home.join(".local/share/com.epicgames.eglv2"));
+            }
+        }
+
+        let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let mut monitors = Vec::new();
+        for path in paths {
+            if !path.is_dir() {
+                continue;
+            }
+            let Ok(monitor) = gio::File::for_path(&path)
+                .monitor(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+            else {
+                continue;
+            };
+            let weak = Rc::downgrade(self);
+            let debounce = debounce.clone();
+            let watched = path.clone();
+            monitor.connect_changed(move |_, _, _, _| {
+                if let Some(id) = debounce.borrow_mut().take() {
+                    id.remove();
+                }
+                let weak = weak.clone();
+                let watched = watched.clone();
+                let id = glib::timeout_add_local(Duration::from_millis(600), move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    tracing::info!("change detected in {}, rescanning", watched.display());
+                    ui.start_scan(true);
+                    glib::ControlFlow::Break
+                });
+                *debounce.borrow_mut() = Some(id);
+            });
+            monitors.push(monitor);
+        }
+        self.state.borrow_mut().monitors = monitors;
     }
 
     pub fn start_scan(&self, prune: bool) {
@@ -731,6 +791,7 @@ impl Ui {
                             tracing::error!("could not save settings: {error}");
                         }
                         drop(state);
+                        ui.setup_monitors();
                         ui.start_scan(true);
                     }
                 }

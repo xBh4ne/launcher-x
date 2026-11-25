@@ -130,7 +130,9 @@ pub fn import(settings: &Settings) -> Result<ImportReport, String> {
             ));
         }
 
-        if let Some(exe) = &game.executable {
+        if fixes::has_fix_markers(dir)
+            && let Some(exe) = &game.executable
+        {
             let info = fixes::detect(exe.parent().unwrap_or(dir), Some(dir));
             if info.detected {
                 game.online_fix = true;
@@ -350,7 +352,9 @@ fn import_legacy(dir: &Path, report: &mut ImportReport) {
         {
             game.executable = Some(exe.path);
         }
-        if let Some(exe) = &game.executable {
+        if fixes::has_fix_markers(&location)
+            && let Some(exe) = &game.executable
+        {
             let info = fixes::detect(exe.parent().unwrap_or(&location), Some(&location));
             if info.detected {
                 game.online_fix = true;

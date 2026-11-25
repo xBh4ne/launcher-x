@@ -156,7 +156,9 @@ pub fn import() -> Result<ImportReport, String> {
             // Online-fix files live next to the game binary. When present we
             // remember the executable so the launch planner can bypass Steam
             // and use umu with the required DLL overrides.
-            if let Some(exe) = crate::executables::best_executable(&game_dir) {
+            if fixes::has_fix_markers(&game_dir)
+                && let Some(exe) = crate::executables::best_executable(&game_dir)
+            {
                 let info = fixes::detect(exe.path.parent().unwrap_or(&game_dir), Some(&game_dir));
                 if info.detected {
                     game.online_fix = true;

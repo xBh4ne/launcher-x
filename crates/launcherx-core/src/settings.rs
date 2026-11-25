@@ -91,7 +91,6 @@ pub struct Settings {
     pub view_mode: ViewMode,
     /// SteamGridDB API key. Kept only in the local config file.
     pub sgdb_api_key: String,
-    pub scan_on_startup: bool,
     pub scan_steam: bool,
     pub scan_epic: bool,
     pub scan_local: bool,
@@ -115,7 +114,6 @@ impl Default for Settings {
             cover_type: CoverType::Static,
             view_mode: ViewMode::Grid,
             sgdb_api_key: String::new(),
-            scan_on_startup: false,
             scan_steam: true,
             scan_epic: true,
             scan_local: true,

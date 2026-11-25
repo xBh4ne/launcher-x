@@ -895,13 +895,11 @@ pub fn open_settings(ui: Rc<Ui>) {
         ("Scan Steam", 0),
         ("Scan Epic Games", 1),
         ("Scan game folders", 2),
-        ("Rescan on startup", 3),
     ] {
         let active = match key {
             0 => settings.scan_steam,
             1 => settings.scan_epic,
-            2 => settings.scan_local,
-            _ => settings.scan_on_startup,
+            _ => settings.scan_local,
         };
         let switch = adw::SwitchRow::builder()
             .title(title)
@@ -913,8 +911,7 @@ pub fn open_settings(ui: Rc<Ui>) {
             match key {
                 0 => state.settings.scan_steam = row.is_active(),
                 1 => state.settings.scan_epic = row.is_active(),
-                2 => state.settings.scan_local = row.is_active(),
-                _ => state.settings.scan_on_startup = row.is_active(),
+                _ => state.settings.scan_local = row.is_active(),
             }
             drop(state);
             persist(&ui);
