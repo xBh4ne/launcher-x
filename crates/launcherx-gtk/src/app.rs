@@ -268,7 +268,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .build();
     let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
     let online_icon = icon_name("globe-symbolic", "web-browser-symbolic");
-    let steam_icon = icon_name("steam-symbolic", "steam");
+    let steam_icon = icon_name("steam-symbolic", "input-gaming-symbolic");
     for (label, icon) in [
         (
             i18n::tr(lang, "all_games"),
