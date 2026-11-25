@@ -1310,7 +1310,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .css_classes(["dim-label"])
         .build();
     let name_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .halign(gtk::Align::Fill)
         .hexpand(false)
