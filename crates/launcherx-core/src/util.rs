@@ -106,6 +106,19 @@ pub fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Minimal percent encoding for URL query values (RFC 3986 unreserved set).
+pub fn url_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// Checks whether a process with this exact name is currently running.
 /// Reads `/proc` directly to avoid depending on `pgrep`.
 pub fn process_running(name: &str) -> bool {

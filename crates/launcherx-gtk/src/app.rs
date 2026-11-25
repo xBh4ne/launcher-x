@@ -24,7 +24,6 @@ use launcherx_core::model::{Game, LaunchMode, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
 use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
-use launcherx_core::sgdb::{GridType, SgdbClient};
 use launcherx_core::{APP_NAME, util};
 
 use crate::animated;
@@ -1046,35 +1045,48 @@ impl Ui {
 
     pub fn start_cover_download(&self, games: Vec<Game>) {
         let state = self.state.borrow();
-        let key = state.settings.sgdb_key();
         let dirs = state.dirs.clone();
-        let kind = match state.settings.cover_type {
-            CoverType::Static => GridType::Static,
-            CoverType::Animated => GridType::Animated,
-        };
+        let configs = state.settings.providers.clone();
+        let fallback = state.settings.cover_fallback;
         let tx = self.tx.clone();
         drop(state);
 
         std::thread::spawn(move || {
-            let client = key.and_then(|key| SgdbClient::from_key(Some(key)).ok());
+            let sources_path = launcherx_core::cover_sources::sources_file(&dirs);
+            let sources = launcherx_core::cover_sources::CoverSources::open(&sources_path);
             let mut first = true;
             for game in games {
-                if game.has_valid_cover() {
+                if game.has_valid_cover() || sources.is_manual(&game.id) {
                     continue;
                 }
-                if !first && client.is_some() {
-                    // SteamGridDB allows roughly one request per second.
+                if !first {
+                    // Be gentle with the APIs (most providers allow ~1 req/s).
                     std::thread::sleep(Duration::from_millis(1200));
                 }
                 first = false;
-                let result = if let Some(url) = &game.cover_url {
-                    covers::download_url(url, &game, &dirs).map_err(|error| error.to_string())
-                } else if let Some(client) = &client {
-                    covers::fetch_for_game(client, &game, kind, &dirs)
-                        .map_err(|error| error.to_string())
-                } else {
-                    Err("no SteamGridDB key configured".to_string())
-                };
+                let result =
+                    match launcherx_core::providers::fetch_with_fallback(&game, &configs, fallback)
+                    {
+                        Some(candidate) => {
+                            launcherx_core::providers::download_candidate(&candidate, &game, &dirs)
+                                .inspect(|path| {
+                                    launcherx_core::cover_sources::record_download(
+                                        &dirs,
+                                        &game.id,
+                                        candidate.provider,
+                                        &candidate.url,
+                                        path,
+                                        &candidate.resource_id,
+                                    );
+                                })
+                                .map_err(|error| error.to_string())
+                        }
+                        None => match &game.cover_url {
+                            Some(url) => covers::download_url(url, &game, &dirs)
+                                .map_err(|error| error.to_string()),
+                            None => Err("no cover found by the enabled providers".to_string()),
+                        },
+                    };
                 let _ = tx.send(Job::Cover {
                     game_id: game.id.clone(),
                     path: result.as_ref().ok().cloned(),
@@ -1216,6 +1228,7 @@ impl Ui {
                 self.rebuild();
                 self.sync_desktop_entries();
             }
+            Job::Message(message) => self.toast(&message),
             Job::CoverFrame(frame) => {
                 let tiles = self.tiles.borrow();
                 if let Some(tile) = tiles.get(&frame.game_id)

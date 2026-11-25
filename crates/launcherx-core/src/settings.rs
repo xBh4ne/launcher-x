@@ -102,6 +102,10 @@ pub struct Settings {
     pub scan_local: bool,
     /// Environment variables applied to every game.
     pub global_env: BTreeMap<String, String>,
+    /// Cover providers, in fallback priority order.
+    pub providers: Vec<crate::providers::ProviderConfig>,
+    /// Try the next provider when one returns no cover.
+    pub cover_fallback: bool,
 }
 
 impl Default for Settings {
@@ -127,6 +131,8 @@ impl Default for Settings {
             scan_epic: true,
             scan_local: true,
             global_env: BTreeMap::new(),
+            providers: crate::providers::default_configs(),
+            cover_fallback: true,
         }
     }
 }
@@ -175,10 +181,30 @@ pub struct LoadedSettings {
 pub fn load_settings(path: &Path) -> LoadedSettings {
     match fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Settings>(&text) {
-            Ok(settings) => LoadedSettings {
-                settings,
-                warning: None,
-            },
+            Ok(mut settings) => {
+                // Migrate the legacy sgdb_api_key into the provider config.
+                let legacy = settings.sgdb_api_key.clone();
+                if !legacy.trim().is_empty() {
+                    if let Some(sgdb) = settings
+                        .providers
+                        .iter_mut()
+                        .find(|cfg| cfg.kind == crate::providers::ProviderKind::SteamGridDb)
+                        && sgdb.api_key.trim().is_empty()
+                    {
+                        sgdb.api_key = legacy;
+                    }
+                } else if let Some(sgdb) = settings
+                    .providers
+                    .iter()
+                    .find(|cfg| cfg.kind == crate::providers::ProviderKind::SteamGridDb)
+                {
+                    settings.sgdb_api_key = sgdb.api_key.clone();
+                }
+                LoadedSettings {
+                    settings,
+                    warning: None,
+                }
+            }
             Err(error) => {
                 let backup = backup_broken(path);
                 LoadedSettings {

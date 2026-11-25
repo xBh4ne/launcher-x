@@ -37,6 +37,8 @@ pub enum Job {
         error: Option<String>,
         pid: Option<u32>,
     },
+    /// A generic message to show as a toast (from background workers).
+    Message(String),
 }
 
 pub type Sender = std::sync::mpsc::Sender<Job>;

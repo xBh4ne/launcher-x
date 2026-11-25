@@ -16,6 +16,7 @@ use launcherx_core::launch::LaunchPlan;
 use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::ProtonInstallation;
+use launcherx_core::providers::{ProviderConfig, ProviderKind};
 use launcherx_core::settings::{self, CoverType, EpicLaunchMode};
 use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
 use launcherx_core::util;
@@ -312,14 +313,22 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let cover_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "cover"))
         .build();
-    let cover_row = action_row(
-        i18n::tr(lang, "cover_art"),
-        game.cover
+    let cover_detail = {
+        let base = game
+            .cover
             .as_ref()
             .map(|path| path.display().to_string())
-            .as_deref()
-            .unwrap_or(i18n::tr(lang, "none")),
-    );
+            .unwrap_or_else(|| i18n::tr(lang, "none").to_string());
+        let sources = launcherx_core::cover_sources::CoverSources::open(
+            launcherx_core::cover_sources::sources_file(&dirs),
+        );
+        match sources.get(&game.id) {
+            Some(source) if source.manual => format!("{base} · manual"),
+            Some(source) => format!("{base} · {}", source.provider.label()),
+            None => base,
+        }
+    };
+    let cover_row = action_row(i18n::tr(lang, "cover_art"), &cover_detail);
     let cover_button = path_button(i18n::tr(lang, "browse_covers"));
     cover_row.add_suffix(&cover_button);
     let ui_weak = ui.clone();
@@ -708,6 +717,9 @@ pub fn open_cover_picker(
                         std::thread::spawn(move || {
                             let result = covers::download_grid(&client, &game, &grid, kind, &dirs)
                                 .map_err(|error| error.to_string());
+                            if let Ok(path) = &result {
+                                launcherx_core::cover_sources::record_manual(&dirs, &id, path);
+                            }
                             let _ = tx.send(Job::Cover {
                                 game_id: id,
                                 path: result.as_ref().ok().cloned(),
@@ -1120,6 +1132,50 @@ pub fn open_settings(ui: Rc<Ui>) {
     cover_group.add(&size_row);
     page.add(&cover_group);
 
+    // Image sources / fallback chain.
+    let sources_group = adw::PreferencesGroup::builder()
+        .title("Image sources")
+        .description("Providers are tried in order when a cover is missing")
+        .build();
+    let fallback_row = adw::SwitchRow::builder()
+        .title("Automatic fallback")
+        .subtitle("Try the next provider when one has no cover")
+        .active(settings.cover_fallback)
+        .build();
+    {
+        let ui = ui.clone();
+        fallback_row.connect_active_notify(move |row| {
+            ui.state.borrow_mut().settings.cover_fallback = row.is_active();
+            persist(&ui);
+        });
+    }
+    sources_group.add(&fallback_row);
+
+    let retry = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("Retry covers without art")
+        .valign(gtk::Align::Center)
+        .build();
+    {
+        let ui = ui.clone();
+        retry.connect_clicked(move |_| {
+            let games: Vec<Game> = ui
+                .state
+                .borrow()
+                .library
+                .games()
+                .iter()
+                .filter(|game| !game.has_valid_cover())
+                .cloned()
+                .collect();
+            ui.start_cover_download(games);
+            ui.toast("Retrying covers…");
+        });
+    }
+    sources_group.set_header_suffix(Some(&retry));
+    rebuild_provider_rows(&sources_group, &ui);
+    page.add(&sources_group);
+
     // Interface: language selector.
     let interface_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "language"))
@@ -1216,6 +1272,208 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
             ui.rebuild();
         });
         group.add(&row);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ProviderField {
+    ApiKey,
+    ClientId,
+    ClientSecret,
+    Username,
+    Password,
+}
+
+fn move_provider(ui: &Rc<Ui>, from: usize, direction: isize) {
+    let mut state = ui.state.borrow_mut();
+    let providers = &mut state.settings.providers;
+    let to = from as isize + direction;
+    if to >= 0 && (to as usize) < providers.len() {
+        providers.swap(from, to as usize);
+    }
+}
+
+fn provider_entry(
+    expander: &adw::ExpanderRow,
+    title: &str,
+    value: &str,
+    kind: ProviderKind,
+    field: ProviderField,
+    ui: &Rc<Ui>,
+) {
+    let row = adw::EntryRow::builder().title(title).text(value).build();
+    if matches!(
+        field,
+        ProviderField::ApiKey | ProviderField::ClientSecret | ProviderField::Password
+    ) {
+        row.set_input_purpose(gtk::InputPurpose::Password);
+    }
+    let ui = ui.clone();
+    row.connect_changed(move |entry| {
+        let mut state = ui.state.borrow_mut();
+        if let Some(cfg) = state
+            .settings
+            .providers
+            .iter_mut()
+            .find(|cfg| cfg.kind == kind)
+        {
+            match field {
+                ProviderField::ApiKey => cfg.api_key = entry.text().to_string(),
+                ProviderField::ClientId => cfg.client_id = entry.text().to_string(),
+                ProviderField::ClientSecret => cfg.client_secret = entry.text().to_string(),
+                ProviderField::Username => cfg.username = entry.text().to_string(),
+                ProviderField::Password => cfg.password = entry.text().to_string(),
+            }
+        }
+        if kind == ProviderKind::SteamGridDb && matches!(field, ProviderField::ApiKey) {
+            state.settings.sgdb_api_key = entry.text().to_string();
+        }
+    });
+    expander.add_row(&row);
+}
+
+fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
+    let mut old = Vec::new();
+    let mut child = group.first_child();
+    while let Some(widget) = child {
+        old.push(widget.clone());
+        child = widget.next_sibling();
+    }
+    for widget in old {
+        if let Ok(row) = widget.downcast::<adw::ExpanderRow>() {
+            group.remove(&row);
+        }
+    }
+
+    let configs: Vec<ProviderConfig> = ui.state.borrow().settings.providers.clone();
+    for (index, cfg) in configs.iter().enumerate() {
+        let expander = adw::ExpanderRow::builder()
+            .title(cfg.kind.label())
+            .subtitle(if cfg.enabled { "Enabled" } else { "Disabled" })
+            .build();
+
+        let switch = gtk::Switch::builder()
+            .active(cfg.enabled)
+            .valign(gtk::Align::Center)
+            .build();
+        {
+            let ui = ui.clone();
+            let kind = cfg.kind;
+            let row = expander.downgrade();
+            switch.connect_active_notify(move |toggle| {
+                if let Some(config) = ui
+                    .state
+                    .borrow_mut()
+                    .settings
+                    .providers
+                    .iter_mut()
+                    .find(|config| config.kind == kind)
+                {
+                    config.enabled = toggle.is_active();
+                }
+                if let Some(row) = row.upgrade() {
+                    row.set_subtitle(if toggle.is_active() {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    });
+                }
+                persist(&ui);
+            });
+        }
+        expander.add_suffix(&switch);
+
+        for (icon, tooltip, direction) in [
+            ("go-up-symbolic", "Move up", -1),
+            ("go-down-symbolic", "Move down", 1),
+        ] {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .valign(gtk::Align::Center)
+                .build();
+            let ui = ui.clone();
+            let group = group.downgrade();
+            button.connect_clicked(move |_| {
+                move_provider(&ui, index, direction);
+                if let Some(group) = group.upgrade() {
+                    rebuild_provider_rows(&group, &ui);
+                }
+            });
+            expander.add_suffix(&button);
+        }
+
+        let test = gtk::Button::builder()
+            .label("Test")
+            .valign(gtk::Align::Center)
+            .build();
+        {
+            let ui = ui.clone();
+            let config = cfg.clone();
+            test.connect_clicked(move |_| {
+                let tx = ui.tx.clone();
+                let config = config.clone();
+                std::thread::spawn(move || {
+                    let result = launcherx_core::providers::test_connection(&config);
+                    let message = match result {
+                        Ok(()) => format!("{}: OK", config.kind.label()),
+                        Err(error) => format!("{}: {error}", config.kind.label()),
+                    };
+                    let _ = tx.send(Job::Message(message));
+                });
+            });
+        }
+        expander.add_suffix(&test);
+
+        match cfg.kind {
+            ProviderKind::LaunchBox => {}
+            ProviderKind::Igdb => {
+                provider_entry(
+                    &expander,
+                    "Client ID",
+                    &cfg.client_id,
+                    cfg.kind,
+                    ProviderField::ClientId,
+                    ui,
+                );
+                provider_entry(
+                    &expander,
+                    "Client secret",
+                    &cfg.client_secret,
+                    cfg.kind,
+                    ProviderField::ClientSecret,
+                    ui,
+                );
+            }
+            ProviderKind::ScreenScraper => {
+                provider_entry(
+                    &expander,
+                    "Username",
+                    &cfg.username,
+                    cfg.kind,
+                    ProviderField::Username,
+                    ui,
+                );
+                provider_entry(
+                    &expander,
+                    "Password",
+                    &cfg.password,
+                    cfg.kind,
+                    ProviderField::Password,
+                    ui,
+                );
+            }
+            _ => provider_entry(
+                &expander,
+                "API key",
+                &cfg.api_key,
+                cfg.kind,
+                ProviderField::ApiKey,
+                ui,
+            ),
+        }
+
+        group.add(&expander);
     }
 }
 

@@ -52,7 +52,9 @@ accounts, no logins, no game installation/update management.
 - Rust workspace, edition 2024.
   - `crates/launcherx-core`: no GTK dependency. Handles VDF parsing, Steam/Epic/
     local discovery, executable detection, online-fix detection and overrides,
-    Proton discovery, launch planning, settings/library persistence, SGDB client.
+    Proton discovery, launch planning, settings/library persistence, cover
+    providers (SteamGridDB, IGDB, RAWG, LaunchBox, TheGamesDB, ScreenScraper,
+    MobyGames) and the cover source cache.
   - `crates/launcherx-gtk`: binary `launcher-x`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + `timeout_add_local`.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
@@ -92,6 +94,11 @@ accounts, no logins, no game installation/update management.
   during startup. Categories live in a collapsible sidebar with a plain globe
   icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
   click launches, right click opens the editor.
+- Covers come from configurable providers tried in priority order with automatic
+  fallback (SteamGridDB → IGDB → RAWG → LaunchBox → TheGamesDB → ScreenScraper →
+  MobyGames). Credentials stay in the private config; the source of each cover
+  is recorded in `cover_sources.json` and manually chosen covers are never
+  replaced.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).

@@ -5,6 +5,7 @@
 //! This crate intentionally has no GUI dependency so that game discovery,
 //! launch planning and online-fix handling can be tested headlessly.
 
+pub mod cover_sources;
 pub mod covers;
 pub mod desktop;
 pub mod executables;
@@ -17,6 +18,7 @@ pub mod library;
 pub mod model;
 pub mod paths;
 pub mod proton;
+pub mod providers;
 pub mod settings;
 pub mod sgdb;
 pub mod util;
