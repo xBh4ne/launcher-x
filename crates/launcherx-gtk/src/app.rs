@@ -1041,6 +1041,7 @@ impl Ui {
             };
             let weak = Rc::downgrade(self);
             let debounce = debounce.clone();
+            let debounce_fired = debounce.clone();
             let watched = path.clone();
             monitor.connect_changed(move |_, _, _, _| {
                 if let Some(id) = debounce.borrow_mut().take() {
@@ -1048,7 +1049,13 @@ impl Ui {
                 }
                 let weak = weak.clone();
                 let watched = watched.clone();
+                let fired = debounce_fired.clone();
                 let id = glib::timeout_add_local(Duration::from_millis(600), move || {
+                    // The callback returns Break, so GLib destroys the source.
+                    // Drop our handle too: keeping it would make the next
+                    // change event call remove() on an already-dead source and
+                    // panic the main loop.
+                    fired.borrow_mut().take();
                     let Some(ui) = weak.upgrade() else {
                         return glib::ControlFlow::Break;
                     };
