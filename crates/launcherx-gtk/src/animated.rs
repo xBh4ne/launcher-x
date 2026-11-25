@@ -30,13 +30,8 @@ pub fn apply(picture: &gtk::Picture, path: &Path, animated: bool, generation: &R
     generation.set(my_generation);
 
     if !animated {
-        match cover_texture(path) {
-            Ok(texture) => picture.set_paintable(Some(&texture)),
-            Err(error) => {
-                tracing::warn!("could not load cover {}: {error}", path.display());
-                picture.set_paintable(None::<&Texture>);
-            }
-        }
+        // GTK loads files asynchronously in its own thread: no main-loop stall.
+        picture.set_file(Some(&gtk::gio::File::for_path(path)));
         return;
     }
 

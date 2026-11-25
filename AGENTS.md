@@ -63,7 +63,9 @@ accounts, no logins, no game installation/update management.
   fixed 2:3 cover aspect ratio in 4-5 columns; the parent constrains the image,
   never the other way around. List rows use the same ratio at a smaller size.
 - Game grid is the default Cartridges-style view and its column count follows
-  window width; a compact list view is also available. Categories live in a
+  window width; a compact list view is also available. Saving a game or
+  downloading one cover refreshes only that tile, never the whole grid.
+  Static covers load through `Picture::set_file` (asynchronous GTK loading). Categories live in a
   collapsible sidebar. Left click launches, right click opens the editor.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.

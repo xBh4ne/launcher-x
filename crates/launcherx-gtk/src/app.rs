@@ -48,6 +48,13 @@ impl Filter {
     }
 }
 
+struct TileHandle {
+    picture: Option<gtk::Picture>,
+    name: gtk::Label,
+    badge: gtk::Label,
+    generation: Rc<Cell<u64>>,
+}
+
 pub struct AppState {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -81,6 +88,7 @@ pub struct Ui {
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
     pub tx: jobs::Sender,
+    tiles: RefCell<std::collections::HashMap<String, TileHandle>>,
     rx: RefCell<Option<jobs::Receiver>>,
 }
 
@@ -356,6 +364,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         about_button,
         quit_button,
         tx,
+        tiles: RefCell::new(std::collections::HashMap::new()),
         rx: RefCell::new(Some(rx)),
     });
 
@@ -482,6 +491,7 @@ impl Ui {
     }
 
     pub fn rebuild(self: &Rc<Self>) {
+        self.tiles.borrow_mut().clear();
         self.flow.remove_all();
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
@@ -583,6 +593,39 @@ impl Ui {
             monitors.push(monitor);
         }
         self.state.borrow_mut().monitors = monitors;
+    }
+
+    /// Refreshes a single tile in place. Saving a game or downloading one
+    /// cover must not rebuild and re-decode every cover in the library.
+    pub fn update_tile(self: &Rc<Self>, game_id: &str) {
+        let (game, animated, dirs) = {
+            let state = self.state.borrow();
+            let Some(game) = state.library.game(game_id).cloned() else {
+                return;
+            };
+            (
+                game,
+                state.settings.cover_type == CoverType::Animated,
+                state.dirs.clone(),
+            )
+        };
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(game_id) else {
+            drop(tiles);
+            self.rebuild();
+            return;
+        };
+        tile.name.set_label(&game.name);
+        let mut badges = vec![game.source.label().to_string()];
+        if game.online_fix {
+            badges.push("online-fix".to_string());
+        }
+        tile.badge.set_label(&badges.join(" · "));
+        if let Some(picture) = &tile.picture
+            && let Some(path) = cover_path_for(&dirs, &game, animated)
+        {
+            animated::apply(picture, &path, animated, &tile.generation);
+        }
     }
 
     pub fn start_scan(&self, prune: bool) {
@@ -731,7 +774,7 @@ impl Ui {
                 if let Some(error) = error {
                     tracing::warn!("cover download for {game_id} failed: {error}");
                 }
-                self.rebuild();
+                self.update_tile(&game_id);
             }
             Job::Launched { game_id, error } => {
                 if let Some(error) = error {
@@ -822,6 +865,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
         .build();
 
     let generation = Rc::new(Cell::new(0u64));
+    let mut picture_for_handle = None;
     match cover_path_for(dirs, game, animated) {
         Some(path) => {
             let picture = gtk::Picture::builder()
@@ -834,6 +878,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
                 .build();
             animated::apply(&picture, &path, animated, &generation);
             box_.append(&picture);
+            picture_for_handle = Some(picture);
         }
         None => {
             let placeholder = gtk::Image::builder()
@@ -910,6 +955,19 @@ fn make_tile(ui: &Rc<Ui>, game: &Game, animated: bool, dirs: &AppDirs) -> gtk::F
 
     let child = gtk::FlowBoxChild::new();
     child.set_child(Some(&clamp));
+
+    // Keep a handle so a single game can be refreshed without rebuilding the
+    // whole grid (which would re-decode every cover).
+    let picture_ref = picture_for_handle.clone();
+    ui.tiles.borrow_mut().insert(
+        game.id.clone(),
+        TileHandle {
+            picture: picture_ref,
+            name: name.clone(),
+            badge: badge.clone(),
+            generation: generation.clone(),
+        },
+    );
     child
 }
 

@@ -443,7 +443,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             let _ = state.library.save();
         }
         drop(state);
-        ui_weak.rebuild();
+        ui_weak.update_tile(&game_id_owned);
         if let Some(dialog) = dialog_weak.upgrade() {
             let _ = dialog.close();
         }
@@ -751,7 +751,6 @@ pub fn open_settings(ui: Rc<Ui>) {
             } else {
                 Some(PathBuf::from(text))
             };
-            persist(&ui);
         });
     }
     engine.add(&umu_row);
@@ -774,7 +773,6 @@ pub fn open_settings(ui: Rc<Ui>) {
             } else {
                 Some(PathBuf::from(text))
             };
-            persist(&ui);
         });
     }
     engine.add(&steam_row);
@@ -1007,13 +1005,14 @@ pub fn open_settings(ui: Rc<Ui>) {
         let ui = ui.clone();
         key_row.connect_changed(move |row| {
             ui.state.borrow_mut().settings.sgdb_api_key = row.text().to_string();
-            persist(&ui);
         });
     }
     cover_group.add(&key_row);
     page.add(&cover_group);
 
     dialog.add(&page);
+    let ui_close = ui.clone();
+    dialog.connect_closed(move |_| persist(&ui_close));
     let (proton_count, library_count) = {
         let state = ui.state.borrow();
         (state.proton.len(), state.library.games().len())
