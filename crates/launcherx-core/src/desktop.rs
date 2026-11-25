@@ -44,7 +44,9 @@ fn entry_filename(game_id: &str) -> String {
 /// Resolves the icon to use for a game's desktop entry, extracting the
 /// executable icon on demand.
 fn resolve_icon(game: &Game, icons_dir: &Path) -> String {
-    if let Some(exe) = game.executable.as_ref().filter(|path| path.is_file()) {
+    if game.is_windows()
+        && let Some(exe) = game.executable.as_ref().filter(|path| path.is_file())
+    {
         let out = icons_dir.join(format!("{}.png", slugify(&game.id)));
         if out.is_file() {
             return out.display().to_string();
@@ -64,6 +66,8 @@ fn resolve_icon(game: &Game, icons_dir: &Path) -> String {
 
 /// Extracts the largest icon from a Windows executable into `out_png`.
 fn extract_exe_icon(exe: &Path, out_png: &Path) -> Option<PathBuf> {
+    use std::process::Stdio;
+
     let dir = out_png.parent()?;
     fs::create_dir_all(dir).ok()?;
     let ico = dir.join(format!("icon-{}.ico", std::process::id()));
@@ -71,6 +75,8 @@ fn extract_exe_icon(exe: &Path, out_png: &Path) -> Option<PathBuf> {
     let extracted = Command::new("icoextract")
         .arg(exe)
         .arg(&ico)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
@@ -83,6 +89,8 @@ fn extract_exe_icon(exe: &Path, out_png: &Path) -> Option<PathBuf> {
         .args(["-y", "-loglevel", "error", "-i"])
         .arg(&ico)
         .arg(out_png)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .map(|status| status.success())
         .unwrap_or(false);
