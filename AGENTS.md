@@ -104,3 +104,25 @@ Steam/Epic data and keep running until closed.
 constraints or verification steps must refresh `AGENTS.md` in the same change,
 keeping it short and limited to these macro areas. Do not turn it into a full
 manual: details belong in `README.md` and in code comments.
+
+## Open problems (NOT solved - next agent please start here)
+
+- **Online-fix game does not show a window.** `Moon Sweepers` starts with our
+  Rust reimplementation of `onlinefix-linux` (`proton run`, SteamLinuxRuntime
+  wrapper, DLL overrides, `STEAM_COMPAT_*`, Steam overlay via `LD_PRELOAD` +
+  `SteamOverlayGameId`, `STEAM_COMPAT_APP_ID=fake id`), but no game window ever
+  appears. The same game works with `onlinefix-linux-launcher`. Do NOT delegate
+  to that launcher: the goal is a self-contained Rust/GTK launcher. Compare
+  with the user's exact OFME setup (`~/.config/OFME-Linux/Games.ini` /
+  `Launcher.ini`, minimal-mode launch) and find the missing piece.
+- **Startup still feels slow (~20s) to the user**, even though a local timing
+  showed the window presented in ~171ms after setting `NON_UNIQUE`. Reproduce
+  in the user's real Wayland session; suspect stale GApplication instance,
+  SSH/portal/GPU init, or cover work still reaching the main loop. Do not
+  assume it is fixed.
+- **Animated covers were reported stopped** after a progressive-loading change.
+  Current code paints a decoded PNG first frame from a worker thread, then
+  starts the real `PixbufAnimation` timer in a later main-loop turn. Verify
+  visually that WebP/APNG grids actually animate.
+- Do not "solve" these by delegating to another launcher or by removing the
+  Steam overlay. Those were explicitly rejected by the user.
