@@ -10,6 +10,13 @@ use launcherx_core::import::ImportReport;
 pub enum Job {
     /// Library scan finished.
     Scanned(ImportReport),
+    /// A cover was decoded in a worker thread, ready to paint on the main thread.
+    CoverFrame {
+        game_id: String,
+        path: PathBuf,
+        png: Vec<u8>,
+        animated: bool,
+    },
     /// A cover was downloaded; `None` means the download failed.
     Cover {
         game_id: String,

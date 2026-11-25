@@ -108,8 +108,9 @@ directly (both useful when debugging a launch).
 
 ### How online-fix games are launched
 
-When fix files are detected next to a game executable, Launcher X switches that
-game to a direct umu launch:
+If `onlinefix-linux-launcher` is installed, Launcher X delegates online-fix
+games to it by name, using the launcher's own Proton/fix setup. Otherwise it
+falls back to a direct Proton launch:
 
 ```text
 umu-run <exe> <arguments>

@@ -90,6 +90,7 @@ pub struct Ui {
     pub preferences_button: gtk::Button,
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
+    pub menu_popover: gtk::Popover,
     pub tx: jobs::Sender,
     tiles: RefCell<std::collections::HashMap<String, TileHandle>>,
     rx: RefCell<Option<jobs::Receiver>>,
@@ -366,6 +367,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         preferences_button,
         about_button,
         quit_button,
+        menu_popover: popover,
         tx,
         tiles: RefCell::new(std::collections::HashMap::new()),
         rx: RefCell::new(Some(rx)),
@@ -467,8 +469,10 @@ impl Ui {
         });
 
         let ui = self.clone();
-        self.preferences_button
-            .connect_clicked(move |_| dialogs::open_settings(ui.clone()));
+        self.preferences_button.connect_clicked(move |_| {
+            ui.menu_popover.set_visible(false);
+            dialogs::open_settings(ui.clone());
+        });
         let window = self.window.clone();
         self.about_button
             .connect_clicked(move |_| show_about(&window));
@@ -632,17 +636,29 @@ impl Ui {
 
     /// Loads covers one by one through the existing job queue, a few per main
     /// loop tick, so startup never blocks on decoding dozens of images.
+    /// Decodes cover frames in a worker thread. The main thread only creates
+    /// textures from the resulting PNG bytes, so the UI never stalls.
     pub fn queue_cover_loads(self: &Rc<Self>) {
-        let games: Vec<(String, PathBuf)> = self
+        let games: Vec<(String, PathBuf, bool)> = self
             .state
             .borrow()
             .library
             .games()
             .iter()
             .filter_map(|game| {
-                game.cover
-                    .as_ref()
-                    .map(|path| (game.id.clone(), path.clone()))
+                game.cover.as_ref().map(|path| {
+                    (
+                        game.id.clone(),
+                        path.clone(),
+                        path.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| {
+                                ext.eq_ignore_ascii_case("webp")
+                                    || ext.eq_ignore_ascii_case("gif")
+                                    || ext.eq_ignore_ascii_case("apng")
+                            }),
+                    )
+                })
             })
             .collect();
         if games.is_empty() {
@@ -650,16 +666,31 @@ impl Ui {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            for (game_id, path) in games {
-                if !path.is_file() {
-                    continue;
+            use gtk::gdk_pixbuf::prelude::*;
+            use gtk::gdk_pixbuf::{Pixbuf, PixbufAnimation};
+            for (game_id, path, animated) in games {
+                let pixbuf = if animated {
+                    PixbufAnimation::from_file(&path)
+                        .ok()
+                        .and_then(|animation| {
+                            animation.iter(None).pixbuf().scale_simple(
+                                180,
+                                270,
+                                gtk::gdk_pixbuf::InterpType::Bilinear,
+                            )
+                        })
+                } else {
+                    Pixbuf::from_file_at_scale(&path, 180, 270, true).ok()
+                };
+                let Some(pixbuf) = pixbuf else { continue };
+                if let Ok(png) = pixbuf.save_to_bufferv("png", &[]) {
+                    let _ = tx.send(Job::CoverFrame {
+                        game_id,
+                        path,
+                        png,
+                        animated,
+                    });
                 }
-                let _ = tx.send(Job::Cover {
-                    game_id,
-                    path: Some(path),
-                    error: None,
-                });
-                std::thread::sleep(Duration::from_millis(25));
             }
         });
     }
@@ -884,6 +915,21 @@ impl Ui {
                 }
                 self.rebuild();
             }
+            Job::CoverFrame {
+                game_id,
+                path,
+                png,
+                animated,
+            } => {
+                let tiles = self.tiles.borrow();
+                if let Some(tile) = tiles.get(&game_id) {
+                    if let Some(picture) = &tile.picture {
+                        animated::apply_decoded(picture, &png, &tile.generation);
+                    }
+                    *tile.cover_path.borrow_mut() = Some(path);
+                    tile.animated.set(animated);
+                }
+            }
             Job::Cover {
                 game_id,
                 path,
@@ -964,6 +1010,7 @@ impl Ui {
                             tracing::error!("could not save settings: {error}");
                         }
                         drop(state);
+                        ui.setup_monitors();
                         ui.setup_monitors();
                         ui.start_scan(true);
                     }

@@ -107,3 +107,15 @@ fn schedule(
         );
     });
 }
+
+/// Paints a cover whose first frame was decoded and encoded to PNG in a
+/// worker thread. Creating the texture on the main thread is then trivial.
+pub fn apply_decoded(picture: &gtk::Picture, png: &[u8], generation: &Rc<Cell<u64>>) {
+    let my_generation = generation.get() + 1;
+    generation.set(my_generation);
+    let bytes = glib::Bytes::from_owned(png.to_vec());
+    match Texture::from_bytes(&bytes) {
+        Ok(texture) => picture.set_paintable(Some(&texture)),
+        Err(error) => tracing::warn!("could not create cover texture: {error}"),
+    }
+}
