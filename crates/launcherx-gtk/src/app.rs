@@ -268,7 +268,9 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .build();
     let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
     let online_icon = icon_name("globe-symbolic", "web-browser-symbolic");
-    let steam_icon = icon_name("steam-symbolic", "input-gaming-symbolic");
+    // Never fall back to a gamepad: a missing Steam icon must be visible as a
+    // broken icon (and logged), not silently replaced by another symbol.
+    let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
     for (label, icon) in [
         (
             i18n::tr(lang, "all_games"),
@@ -1663,19 +1665,25 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .margin_bottom(6)
         .margin_start(12)
         .margin_end(12)
+        .halign(gtk::Align::Fill)
         .hexpand(true)
         .valign(gtk::Align::Center)
         .build();
 
-    // Fixed 2:3 cover slot with loading / image / placeholder states.
-    let cover_slot = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
+    // Fixed 2:3 cover slot. AdwClamp caps *both* the minimum and the natural
+    // width at tw: a plain GtkBox inherits the image's natural size, which made
+    // square/odd covers allocate a wider slot and shifted every title.
+    let cover_slot = adw::Clamp::builder()
+        .maximum_size(tw)
         .width_request(tw)
         .height_request(th)
-        .halign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
         .css_classes(["game-row-cover"])
         .build();
+    cover_slot.set_unit(adw::LengthUnit::Px);
     cover_slot.set_overflow(gtk::Overflow::Hidden);
 
     let spinner = gtk::Spinner::builder()
@@ -1687,6 +1695,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Cover)
         .can_shrink(true)
+        .hexpand(false)
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Fill)
         .build();
@@ -1702,32 +1711,47 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .valign(gtk::Align::Center)
         .build();
     placeholder.append(&ph_icon);
-    let cover_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    let cover_stack = gtk::Stack::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     cover_stack.add_named(&spinner, Some("loading"));
     cover_stack.add_named(&picture, Some("image"));
     cover_stack.add_named(&placeholder, Some("placeholder"));
-    cover_slot.append(&cover_stack);
+    cover_slot.set_child(Some(&cover_stack));
     box_.append(&cover_slot);
 
     match cover_path_for(dirs, game, false) {
         Some(path) => {
             cover_stack.set_visible_child_name("loading");
-            picture.set_file(Some(&gio::File::for_path(&path)));
+            // Connect BEFORE set_file: for cached files the paintable can be set
+            // synchronously inside set_file, otherwise the notify is missed.
             let stack_weak = cover_stack.downgrade();
             picture.connect_paintable_notify(move |pic| {
-                if pic.paintable().is_some()
-                    && let Some(stack) = stack_weak.upgrade()
-                {
-                    stack.set_visible_child_name("image");
-                }
+                let Some(stack) = stack_weak.upgrade() else {
+                    return;
+                };
+                let page = if pic.paintable().is_some() {
+                    "image"
+                } else {
+                    "placeholder"
+                };
+                stack.set_visible_child_name(page);
             });
+            picture.set_file(Some(&gio::File::for_path(&path)));
+            // Safety net: never leave a row stuck on the spinner.
             let stack_weak = cover_stack.downgrade();
             let pic_weak = picture.downgrade();
             glib::timeout_add_local_once(Duration::from_secs(2), move || {
-                if let (Some(stack), Some(pic)) = (stack_weak.upgrade(), pic_weak.upgrade())
-                    && pic.paintable().is_none()
-                {
-                    stack.set_visible_child_name("placeholder");
+                if let (Some(stack), Some(pic)) = (stack_weak.upgrade(), pic_weak.upgrade()) {
+                    let page = if pic.paintable().is_some() {
+                        "image"
+                    } else {
+                        "placeholder"
+                    };
+                    stack.set_visible_child_name(page);
                 }
             });
         }
@@ -1738,6 +1762,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
         .hexpand(true)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
         .build();
     let title = gtk::Label::builder()
@@ -1773,6 +1798,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
         .halign(gtk::Align::End)
+        .hexpand(false)
         .valign(gtk::Align::Center)
         .css_classes(["game-row-actions"])
         .build();
@@ -1802,7 +1828,12 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     actions.append(&edit);
     box_.append(&actions);
 
-    let clamp = adw::Clamp::builder().child(&box_).maximum_size(900).build();
+    let clamp = adw::Clamp::builder()
+        .child(&box_)
+        .maximum_size(900)
+        .halign(gtk::Align::Fill)
+        .hexpand(true)
+        .build();
     clamp.set_unit(adw::LengthUnit::Px);
     row.set_child(Some(&clamp));
 
@@ -1860,10 +1891,20 @@ fn source_icon(source: Source) -> &'static str {
 
 /// Picks an icon name, falling back when it is missing from the icon theme.
 fn icon_name(preferred: &str, fallback: &str) -> String {
-    let theme = gtk::IconTheme::default();
-    if theme.has_icon(preferred) {
+    // Must be the same instance that register_icon_paths() configured.
+    let found = gtk::gdk::Display::default()
+        .map(|display| gtk::IconTheme::for_display(&display).has_icon(preferred))
+        .unwrap_or(false);
+    if found {
         preferred.to_string()
     } else {
+        if preferred.ends_with("-symbolic") {
+            if fallback == preferred {
+                tracing::warn!("icon '{preferred}' not found in the icon theme");
+            } else {
+                tracing::warn!("icon '{preferred}' not found, using '{fallback}' instead");
+            }
+        }
         fallback.to_string()
     }
 }
@@ -1924,6 +1965,11 @@ fn register_icon_paths() {
         let assets = bin.join("../../assets/icons");
         if assets.is_dir() {
             theme.add_search_path(&assets);
+        }
+        // AppImage mount without APPDIR: <mount>/usr/bin -> <mount>/usr/share/icons
+        let bundled = bin.join("../share/icons");
+        if bundled.is_dir() {
+            theme.add_search_path(&bundled);
         }
     }
 }
