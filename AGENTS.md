@@ -9,7 +9,12 @@ Launcher X is a minimal Linux game launcher. It gathers Steam, Epic Games and
 DRM-free/online-fix games in one GTK 4 grid, launches Windows games through
 `umu-launcher` + a system Proton, and downloads covers from SteamGridDB.
 
-Priorities: **working behaviour over visual polish** (MVP stage). No store
+Priorities right now, in this order:
+1. Online-fix games must launch with the Steam overlay, replicating
+   onlinefix-linux behaviour in our own Rust/GTK code (no delegation).
+2. The app must open and react as fast as possible: no startup scan, covers
+   loaded progressively, persistent tiles, background threads for heavy work.
+Everything else already works well enough; avoid churn there. No store
 accounts, no logins, no game installation/update management.
 
 ## Constraints that must not be broken

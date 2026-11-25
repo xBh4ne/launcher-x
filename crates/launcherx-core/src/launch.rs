@@ -104,6 +104,14 @@ impl LaunchPlan {
                 let steam = home.join(".steam/steam");
                 env.entry("STEAM_COMPAT_CLIENT_INSTALL_PATH".into())
                     .or_insert_with(|| steam.display().to_string());
+                let fix_app_id = fix_info
+                    .as_ref()
+                    .and_then(|info| info.fake_app_id.as_deref())
+                    .unwrap_or("480");
+                env.entry("STEAM_COMPAT_APP_ID".into())
+                    .or_insert_with(|| fix_app_id.to_string());
+                env.entry("SteamAppId".into())
+                    .or_insert_with(|| fix_app_id.to_string());
                 if settings.use_steam_overlay {
                     let preload = format!(
                         ":{}:{}{}",
