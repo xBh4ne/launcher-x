@@ -1471,17 +1471,15 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
             if range > 2.0 {
                 #[derive(Clone, Copy)]
                 enum Phase {
-                    StartPause,
                     Scrolling,
                     EndPause,
                     LoopPause,
                 }
                 const FRAME_MS: u64 = 33;
-                const START_PAUSE_TICKS: u32 = 45; // ~1.5 s before scrolling
                 const END_PAUSE_TICKS: u32 = 60; // ~2 s reading the end
                 const LOOP_PAUSE_TICKS: u32 = 15; // ~0.5 s after the reset
 
-                let phase = Rc::new(Cell::new(Phase::StartPause));
+                let phase = Rc::new(Cell::new(Phase::Scrolling));
                 let ticks = Rc::new(Cell::new(0u32));
                 let scroll_weak = scroll_weak.clone();
                 let id = glib::timeout_add_local(Duration::from_millis(FRAME_MS), move || {
@@ -1492,12 +1490,6 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
                     let tick = ticks.get() + 1;
                     ticks.set(tick);
                     match phase.get() {
-                        Phase::StartPause => {
-                            if tick >= START_PAUSE_TICKS {
-                                phase.set(Phase::Scrolling);
-                                ticks.set(0);
-                            }
-                        }
                         Phase::Scrolling => {
                             let next = hadj.value() + 1.0;
                             if next >= range {
@@ -1517,7 +1509,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
                         }
                         Phase::LoopPause => {
                             if tick >= LOOP_PAUSE_TICKS {
-                                phase.set(Phase::StartPause);
+                                phase.set(Phase::Scrolling);
                                 ticks.set(0);
                             }
                         }
