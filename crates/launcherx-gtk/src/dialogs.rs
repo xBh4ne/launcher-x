@@ -87,6 +87,8 @@ fn file_chooser(ui: Rc<Ui>, title: &str, folder: bool, callback: impl Fn(PathBuf
 // Game editor
 // ---------------------------------------------------------------------------
 
+type EditorSave = Rc<dyn Fn()>;
+
 pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let state = ui.state.borrow();
     let Some(game) = state.library.game(game_id).cloned() else {
@@ -101,6 +103,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .title(game.name.as_str())
         .build();
     let page = adw::PreferencesPage::builder().build();
+
+    // Filled in once all fields exist; path pickers call it after choosing.
+    let save_holder: Rc<RefCell<Option<EditorSave>>> = Rc::new(RefCell::new(None));
 
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
@@ -122,10 +127,12 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let exe_row_weak = exe_row.downgrade();
     let exe_value_weak = exe_value.clone();
     let ui_weak = ui.clone();
+    let holder = save_holder.clone();
     exe_pick.connect_clicked(move |_| {
         let row = exe_row_weak.upgrade().unwrap();
         let value = exe_value_weak.clone();
         let ui = ui_weak.clone();
+        let holder = holder.clone();
         file_chooser(
             ui,
             "Select the game executable (usually .exe)",
@@ -133,6 +140,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             move |path| {
                 row.set_subtitle(&path.display().to_string());
                 *value.borrow_mut() = Some(path);
+                if let Some(save) = holder.borrow().as_ref() {
+                    save();
+                }
             },
         );
     });
@@ -155,13 +165,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let workdir_row_weak = workdir_row.downgrade();
     let workdir_value_weak = workdir_value.clone();
     let ui_for_workdir = ui.clone();
+    let holder = save_holder.clone();
     workdir_pick.connect_clicked(move |_| {
         let row = workdir_row_weak.upgrade().unwrap();
         let value = workdir_value_weak.clone();
         let ui = ui_for_workdir.clone();
+        let holder = holder.clone();
         file_chooser(ui, "Select the working directory", true, move |path| {
             row.set_subtitle(&path.display().to_string());
             *value.borrow_mut() = Some(path);
+            if let Some(save) = holder.borrow().as_ref() {
+                save();
+            }
         });
     });
     general.add(&workdir_row);
@@ -217,13 +232,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let prefix_row_weak = prefix_row.downgrade();
     let prefix_value_weak = prefix_value.clone();
     let ui_for_prefix = ui.clone();
+    let holder = save_holder.clone();
     prefix_pick.connect_clicked(move |_| {
         let row = prefix_row_weak.upgrade().unwrap();
         let value = prefix_value_weak.clone();
         let ui = ui_for_prefix.clone();
+        let holder = holder.clone();
         file_chooser(ui, "Select the WINEPREFIX directory", true, move |path| {
             row.set_subtitle(&path.display().to_string());
             *value.borrow_mut() = Some(path);
+            if let Some(save) = holder.borrow().as_ref() {
+                save();
+            }
         });
     });
     proton_group.add(&prefix_row);
@@ -403,7 +423,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     dialog.add(&page);
 
     // Autosave: persist as soon as a field is applied or a switch toggled.
-    let save: Rc<dyn Fn()> = Rc::new({
+    let save: EditorSave = Rc::new({
         let ui = ui.clone();
         let game_id = game_id.to_string();
         let name_row = name_row.clone();
@@ -465,6 +485,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             ui.update_tile(&game_id);
         }
     });
+    *save_holder.borrow_mut() = Some(save.clone());
 
     for row in [&name_row, &args_row, &env_row, &overrides_row] {
         let save_apply = save.clone();
@@ -494,7 +515,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 // Cover picker
 // ---------------------------------------------------------------------------
 
-type ThumbMessage = (u32, Vec<u8>);
+type ThumbMessage = (u32, Vec<u8>, String);
 type CoverImages = Rc<RefCell<HashMap<u32, gtk::Picture>>>;
 
 pub fn open_cover_picker(
@@ -602,8 +623,12 @@ pub fn open_cover_picker(
                 }) {
                     Ok(grids) => {
                         for (index, grid) in grids.iter().take(24).enumerate() {
+                            if grid.thumb.is_empty() {
+                                continue;
+                            }
                             if let Ok(bytes) = client.download(&grid.thumb) {
-                                let _ = thumbs.send((index as u32, bytes));
+                                let ext = covers::extension_from(&grid.thumb, &grid.mime);
+                                let _ = thumbs.send((index as u32, bytes, ext));
                             }
                         }
                         let _ = tx.send(grids);
@@ -698,10 +723,10 @@ pub fn open_cover_picker(
                 }
             }
         }
-        while let Ok((index, bytes)) = thumb_rx_weak.borrow_mut().try_recv() {
+        while let Ok((index, bytes, ext)) = thumb_rx_weak.borrow_mut().try_recv() {
             if let Some(image) = images_weak.borrow().get(&index) {
                 let _ = std::fs::create_dir_all(&thumb_dir);
-                let path = thumb_dir.join(format!("thumb-{index}.img"));
+                let path = thumb_dir.join(format!("thumb-{index}.{ext}"));
                 if std::fs::write(&path, &bytes).is_ok() {
                     image.set_file(Some(&gio::File::for_path(&path)));
                 }

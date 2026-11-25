@@ -35,6 +35,7 @@ pub enum Job {
     Launched {
         game_id: String,
         error: Option<String>,
+        pid: Option<u32>,
     },
 }
 

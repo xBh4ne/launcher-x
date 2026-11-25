@@ -131,6 +131,11 @@ pub fn process_running(name: &str) -> bool {
     false
 }
 
+/// True while a process id exists (used to track launched games).
+pub fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new("/proc").join(pid.to_string()).exists()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

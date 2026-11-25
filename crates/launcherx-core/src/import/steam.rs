@@ -197,7 +197,7 @@ fn manifest_state(text: &str) -> Option<KeyValues> {
 
 /// True for Steam tools, Proton builds and redistributables that are installed
 /// as regular apps but are not games.
-fn is_tool_or_runtime(appid: &str, name: &str, install_dir: &str) -> bool {
+pub fn is_tool_or_runtime(appid: &str, name: &str, install_dir: &str) -> bool {
     const TOOL_APPIDS: &[&str] = &[
         "228980",  // Steamworks Common Redistributables
         "1070560", // Steam Linux Runtime 1.0 (scout)

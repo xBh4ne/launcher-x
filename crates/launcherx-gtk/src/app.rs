@@ -6,6 +6,7 @@ use gio::prelude::*;
 use gtk::prelude::*;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import;
 use launcherx_core::launch::{self, LaunchPlan};
 use launcherx_core::library::Library;
-use launcherx_core::model::{Game, Source};
+use launcherx_core::model::{Game, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
 use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
@@ -56,6 +57,7 @@ struct TileHandle {
     picture: gtk::Picture,
     name: gtk::Label,
     spinner: gtk::Spinner,
+    status: gtk::Label,
     generation: Arc<AtomicU64>,
     cover_path: RefCell<Option<PathBuf>>,
     animated: Cell<bool>,
@@ -70,6 +72,8 @@ pub struct AppState {
     pub search: String,
     /// File monitors are kept alive here.
     pub monitors: Vec<gio::FileMonitor>,
+    /// Game id -> top-level process id of a currently running game.
+    pub running: BTreeMap<String, u32>,
 }
 
 pub struct Ui {
@@ -101,6 +105,7 @@ pub struct Ui {
 
 pub fn activate(application: &adw::Application, scan_on_start: bool, open_preferences: bool) {
     let started = std::time::Instant::now();
+    register_icon_paths();
     let dirs = AppDirs::system();
     let _ = std::fs::create_dir_all(&dirs.config_dir);
     let _ = std::fs::create_dir_all(&dirs.data_dir);
@@ -127,6 +132,7 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         filter: Filter::All,
         search: String::new(),
         monitors: Vec::new(),
+        running: BTreeMap::new(),
     };
 
     let (tx, rx) = jobs::channel();
@@ -294,12 +300,11 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
+        .halign(gtk::Align::Start)
         .hexpand(true)
-        .homogeneous(true)
+        .homogeneous(false)
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["no-hover"])
-        .min_children_per_line(1)
-        .max_children_per_line(24)
         .column_spacing(14)
         .row_spacing(14)
         .margin_top(16)
@@ -423,6 +428,15 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         ui.poll_jobs();
         glib::ControlFlow::Continue
     });
+
+    let weak = Rc::downgrade(&ui);
+    glib::timeout_add_local(Duration::from_secs(1), move || {
+        let Some(ui) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        ui.sweep_running();
+        glib::ControlFlow::Continue
+    });
 }
 
 impl Ui {
@@ -447,12 +461,15 @@ impl Ui {
     pub fn sync_desktop_entries(self: &Rc<Self>) {
         let games = self.state.borrow().library.games().to_vec();
         std::thread::spawn(move || {
-            let Some(apps) = launcherx_core::desktop::applications_dir() else {
+            let (Some(apps), Some(icons)) = (
+                launcherx_core::desktop::applications_dir(),
+                launcherx_core::desktop::icons_dir(),
+            ) else {
                 return;
             };
             let exe =
                 std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("launcher-x"));
-            let report = launcherx_core::desktop::sync_into(&apps, &games, &exe);
+            let report = launcherx_core::desktop::sync_into(&apps, &icons, &games, &exe);
             if report.created + report.updated + report.removed > 0 {
                 tracing::info!(
                     "desktop entries: {} created, {} updated, {} removed",
@@ -826,6 +843,38 @@ impl Ui {
         tile.picture.set_paintable(texture);
     }
 
+    /// Shows or hides the "running" badge over a tile.
+    fn set_tile_status(self: &Rc<Self>, game_id: &str, text: Option<&str>) {
+        let tiles = self.tiles.borrow();
+        let Some(tile) = tiles.get(game_id) else {
+            return;
+        };
+        match text {
+            Some(text) => {
+                tile.status.set_label(text);
+                tile.status.set_visible(true);
+            }
+            None => tile.status.set_visible(false),
+        }
+    }
+
+    /// Removes running entries whose process has exited.
+    fn sweep_running(self: &Rc<Self>) {
+        let dead: Vec<String> = {
+            let state = self.state.borrow();
+            state
+                .running
+                .iter()
+                .filter(|(_, pid)| !util::pid_alive(**pid))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in dead {
+            self.state.borrow_mut().running.remove(&id);
+            self.set_tile_status(&id, None);
+        }
+    }
+
     pub fn setup_monitors(self: &Rc<Self>) {
         let mut paths = Vec::new();
         {
@@ -957,9 +1006,11 @@ impl Ui {
                 plan.spawn(&dirs)
                     .map_err(|error| launcherx_core::launch::LaunchError::Spawn(error.to_string()))
             });
+            let mut pid = None;
             let error = match result {
-                Ok(pid) => {
-                    tracing::info!("started {name} (pid {pid})");
+                Ok(p) => {
+                    tracing::info!("started {name} (pid {p})");
+                    pid = Some(p);
                     None
                 }
                 Err(error) => {
@@ -968,7 +1019,11 @@ impl Ui {
                     Some(message)
                 }
             };
-            let _ = tx.send(Job::Launched { game_id: id, error });
+            let _ = tx.send(Job::Launched {
+                game_id: id,
+                error,
+                pid,
+            });
         });
     }
 
@@ -999,6 +1054,23 @@ impl Ui {
                 } else {
                     0
                 };
+                // Drop Steam tools/runtimes that were imported before the filter
+                // existed; they must not linger in the library.
+                let tool_ids: Vec<String> = state
+                    .library
+                    .games()
+                    .iter()
+                    .filter(|game| game.source == Source::Steam)
+                    .filter(|game| {
+                        let appid = game.app_id.as_deref().unwrap_or("");
+                        let dir = game.meta_str(meta::STEAM_INSTALL_DIR).unwrap_or("");
+                        launcherx_core::import::steam::is_tool_or_runtime(appid, &game.name, dir)
+                    })
+                    .map(|game| game.id.clone())
+                    .collect();
+                for id in tool_ids {
+                    state.library.remove(&id);
+                }
                 if let Err(error) = state.library.save() {
                     tracing::error!("could not save library: {error}");
                 }
@@ -1056,7 +1128,11 @@ impl Ui {
                 }
                 self.update_tile(&game_id);
             }
-            Job::Launched { game_id, error } => {
+            Job::Launched {
+                game_id,
+                error,
+                pid,
+            } => {
                 if let Some(tile) = self.tiles.borrow().get(&game_id) {
                     tile.spinner.stop();
                     tile.spinner.set_visible(false);
@@ -1076,8 +1152,16 @@ impl Ui {
                     .map(|game| game.name.clone())
                     .unwrap_or_default();
                 state.library.mark_played(&game_id);
+                if let Some(pid) = pid {
+                    state.running.insert(game_id.clone(), pid);
+                }
                 let _ = state.library.save();
                 drop(state);
+                let label = match self.lang() {
+                    Lang::It => "In gioco",
+                    Lang::En => "Running",
+                };
+                self.set_tile_status(&game_id, Some(label));
                 let message = match self.lang() {
                     Lang::It => format!("Avvio di {name}"),
                     Lang::En => format!("Launching {name}"),
@@ -1197,11 +1281,19 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .css_classes(["tile-spinner"])
         .build();
     spinner.set_visible(false);
+    let status = gtk::Label::builder()
+        .label("")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["tile-status"])
+        .build();
+    status.set_visible(false);
 
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
     cover_stack.add_overlay(&placeholder);
     cover_stack.add_overlay(&play_icon);
     cover_stack.add_overlay(&spinner);
+    cover_stack.add_overlay(&status);
     // Show the placeholder only while no cover has been decoded; GtkPicture
     // loads static files asynchronously and reports the result via `paintable`.
     let placeholder_ref = placeholder.clone();
@@ -1210,7 +1302,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     });
     box_.append(&cover_stack);
 
-    // Name: single line, scrolls (marquee) on hover when too long.
+    // Name: single line, clipped to the cover width, scrolls (marquee) on hover.
     let name = gtk::Label::builder()
         .label(&game.name)
         .xalign(0.0)
@@ -1223,9 +1315,9 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     let name_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Never)
+        .halign(gtk::Align::Fill)
         .hexpand(false)
         .width_request(width)
-        .min_content_width(width)
         .max_content_width(width)
         .propagate_natural_width(false)
         .child(&name)
@@ -1243,25 +1335,26 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         let marquee = marquee.clone();
         let scroll_weak = scroll_weak.clone();
         motion.connect_enter(move |_, _, _| {
-            if let (Some(name), Some(scroll)) = (name_weak.upgrade(), scroll_weak.upgrade()) {
-                let range = (name.width() - scroll.width()).max(0) as f64;
-                if range > 4.0 {
-                    let scroll_weak = scroll_weak.clone();
-                    let id = glib::timeout_add_local(Duration::from_millis(33), move || {
-                        let Some(scroll) = scroll_weak.upgrade() else {
-                            return glib::ControlFlow::Break;
-                        };
-                        let hadj = scroll.hadjustment();
-                        let next = hadj.value() + 1.0;
-                        if next > range {
-                            hadj.set_value(0.0);
-                        } else {
-                            hadj.set_value(next);
-                        }
-                        glib::ControlFlow::Continue
-                    });
-                    *marquee.borrow_mut() = Some(id);
-                }
+            let (Some(name), Some(scroll)) = (name_weak.upgrade(), scroll_weak.upgrade()) else {
+                return;
+            };
+            let range = (name.width() - scroll.width()).max(0) as f64;
+            if range > 4.0 {
+                let scroll_weak = scroll_weak.clone();
+                let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+                    let Some(scroll) = scroll_weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let hadj = scroll.hadjustment();
+                    let next = hadj.value() + 1.0;
+                    if next > range {
+                        hadj.set_value(0.0);
+                    } else {
+                        hadj.set_value(next);
+                    }
+                    glib::ControlFlow::Continue
+                });
+                *marquee.borrow_mut() = Some(id);
             }
         });
     }
@@ -1326,6 +1419,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
             picture,
             name: name.clone(),
             spinner,
+            status: status.clone(),
             generation: Arc::new(AtomicU64::new(0)),
             cover_path: RefCell::new(None),
             animated: Cell::new(false),
@@ -1394,7 +1488,7 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     let play = gtk::Button::builder()
         .icon_name("media-playback-start-symbolic")
         .tooltip_text(i18n::tr(lang, "play"))
-        .css_classes(["flat", "circular"])
+        .css_classes(["circular", "suggested-action"])
         .valign(gtk::Align::Center)
         .build();
     let play_ui = ui.clone();
@@ -1504,6 +1598,17 @@ fn install_css() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+    }
+}
+
+/// Makes icons shipped inside the AppImage discoverable by the icon theme.
+fn register_icon_paths() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        gtk::IconTheme::for_display(&display)
+            .add_search_path(std::path::Path::new(&appdir).join("usr/share/icons"));
     }
 }
 
