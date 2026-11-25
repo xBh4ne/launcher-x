@@ -82,11 +82,16 @@ accounts, no logins, no game installation/update management.
   name: no source badge, no wrapping, and a marquee scroll on hover when the
   title is too long (padding is around the text only). The cover width fixes
   the tile width so columns follow the cover size slider. A play icon fades in
-  on hover and a spinner shows while launching.
+  on hover. Game lifecycle states use a full-cover tinted overlay with centered
+  text (faded in/out): blue launching with spinner, dark 50% "IN GIOCO" while
+  running, orange stopping, red error, nothing when idle.
 - Game grid is the default Cartridges-style view; the compact list view uses
-  the same cover ratio at a smaller size with name, launch mode and play/edit
-  buttons. A Preferences slider scales covers in both views. Saving a game or
-  downloading one cover refreshes only that tile, never the whole grid.
+  a fixed 2:3 cover slot (loading/image/placeholder stack) so titles always
+  start on the same column, a clear title/store hierarchy with store icon,
+  grouped 36 px play/edit actions, themed cards with hover/focus states and a
+  content clamp on wide windows. A Preferences slider scales covers in both
+  views. Saving a game or downloading one cover refreshes only that tile, never
+  the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use FlowBox filter/sort on persistent tiles, so
   switching sections never destroys widgets or re-decodes covers. Covers are

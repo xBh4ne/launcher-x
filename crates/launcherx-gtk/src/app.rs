@@ -336,15 +336,17 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .margin_top(12)
-        .margin_bottom(24)
+        .margin_bottom(12)
         .margin_start(16)
         .margin_end(16)
-        .css_classes(["boxed-list"])
+        .css_classes(["game-list"])
         .build();
     let list_scrolled = gtk::ScrolledWindow::builder()
         .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .margin_end(12)
+        .margin_bottom(12)
         .child(&list)
         .build();
     let view_stack = gtk::Stack::builder().hexpand(true).build();
@@ -1648,42 +1650,93 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
 fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     let lang = ui.lang();
     let (tw, th) = list_thumb_dims(ui);
-    let row = gtk::ListBoxRow::builder().activatable(true).build();
+    let row = gtk::ListBoxRow::builder()
+        .activatable(true)
+        .css_classes(["game-row"])
+        .build();
     row.set_widget_name(&game.id);
 
     let box_ = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(14)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(14)
-        .margin_end(14)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(12)
+        .margin_end(12)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
         .build();
+
+    // Fixed 2:3 cover slot with loading / image / placeholder states.
+    let cover_slot = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .width_request(tw)
+        .height_request(th)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["game-row-cover"])
+        .build();
+    cover_slot.set_overflow(gtk::Overflow::Hidden);
+
+    let spinner = gtk::Spinner::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["game-row-spinner"])
+        .build();
+    spinner.start();
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Cover)
+        .can_shrink(true)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .build();
+    let placeholder = gtk::Box::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .css_classes(["game-row-placeholder"])
+        .build();
+    let ph_icon = gtk::Image::builder()
+        .icon_name("input-gaming-symbolic")
+        .pixel_size((th / 3).max(16))
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    placeholder.append(&ph_icon);
+    let cover_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+    cover_stack.add_named(&spinner, Some("loading"));
+    cover_stack.add_named(&picture, Some("image"));
+    cover_stack.add_named(&placeholder, Some("placeholder"));
+    cover_slot.append(&cover_stack);
+    box_.append(&cover_slot);
 
     match cover_path_for(dirs, game, false) {
         Some(path) => {
-            let cover = gtk::Picture::builder()
-                .file(&gio::File::for_path(&path))
-                .content_fit(gtk::ContentFit::Cover)
-                .width_request(tw)
-                .height_request(th)
-                .css_classes(["game-cover"])
-                .build();
-            box_.append(&cover);
+            cover_stack.set_visible_child_name("loading");
+            picture.set_file(Some(&gio::File::for_path(&path)));
+            let stack_weak = cover_stack.downgrade();
+            picture.connect_paintable_notify(move |pic| {
+                if pic.paintable().is_some()
+                    && let Some(stack) = stack_weak.upgrade()
+                {
+                    stack.set_visible_child_name("image");
+                }
+            });
+            let stack_weak = cover_stack.downgrade();
+            let pic_weak = picture.downgrade();
+            glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                if let (Some(stack), Some(pic)) = (stack_weak.upgrade(), pic_weak.upgrade())
+                    && pic.paintable().is_none()
+                {
+                    stack.set_visible_child_name("placeholder");
+                }
+            });
         }
-        None => {
-            let icon = gtk::Image::builder()
-                .icon_name("input-gaming-symbolic")
-                .pixel_size(48)
-                .valign(gtk::Align::Center)
-                .build();
-            box_.append(&icon);
-        }
+        None => cover_stack.set_visible_child_name("placeholder"),
     }
 
     let labels = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
+        .spacing(4)
         .hexpand(true)
         .valign(gtk::Align::Center)
         .build();
@@ -1691,40 +1744,67 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .label(&game.name)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["row-title"])
+        .lines(1)
+        .css_classes(["game-row-title", "title-4"])
+        .build();
+    let meta = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    let store_icon = gtk::Image::builder()
+        .icon_name(source_icon(game.source))
+        .pixel_size(14)
+        .valign(gtk::Align::Center)
+        .css_classes(["game-row-store-icon"])
         .build();
     let subtitle = gtk::Label::builder()
-        .label(game.launch_mode.label())
+        .label(game.source.label())
         .xalign(0.0)
-        .css_classes(["dim-label", "caption"])
+        .css_classes(["game-row-subtitle", "caption", "dim-label"])
         .build();
+    meta.append(&store_icon);
+    meta.append(&subtitle);
     labels.append(&title);
-    labels.append(&subtitle);
+    labels.append(&meta);
     box_.append(&labels);
 
+    let actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Center)
+        .css_classes(["game-row-actions"])
+        .build();
     let play = gtk::Button::builder()
         .icon_name("media-playback-start-symbolic")
         .tooltip_text(i18n::tr(lang, "play"))
+        .width_request(36)
+        .height_request(36)
         .css_classes(["circular", "suggested-action"])
         .valign(gtk::Align::Center)
         .build();
     let play_ui = ui.clone();
     let play_id = game.id.clone();
     play.connect_clicked(move |_| play_ui.launch_game(&play_id));
-    box_.append(&play);
-
     let edit = gtk::Button::builder()
         .icon_name("document-edit-symbolic")
         .tooltip_text(i18n::tr(lang, "edit_game"))
+        .width_request(36)
+        .height_request(36)
         .css_classes(["flat", "circular"])
         .valign(gtk::Align::Center)
         .build();
     let edit_ui = ui.clone();
     let edit_id = game.id.clone();
     edit.connect_clicked(move |_| dialogs::open_editor(edit_ui.clone(), &edit_id));
-    box_.append(&edit);
+    actions.append(&play);
+    actions.append(&edit);
+    box_.append(&actions);
 
-    row.set_child(Some(&box_));
+    let clamp = adw::Clamp::builder().child(&box_).maximum_size(900).build();
+    clamp.set_unit(adw::LengthUnit::Px);
+    row.set_child(Some(&clamp));
 
     let controller = gtk::EventControllerLegacy::new();
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1767,6 +1847,15 @@ fn cover_dims(ui: &Ui) -> (i32, i32) {
 fn list_thumb_dims(ui: &Ui) -> (i32, i32) {
     let scale = ui.state.borrow().settings.cover_scale.clamp(0.6, 1.6);
     ((56.0 * scale).round() as i32, (84.0 * scale).round() as i32)
+}
+
+/// Symbolic/icon name for a game source (used in the list view chip).
+fn source_icon(source: Source) -> &'static str {
+    match source {
+        Source::Steam => "steam-symbolic",
+        Source::Epic => "EpicGamesLauncher",
+        Source::Local => "folder-symbolic",
+    }
 }
 
 /// Picks an icon name, falling back when it is missing from the icon theme.
