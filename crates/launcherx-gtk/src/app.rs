@@ -249,27 +249,22 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .build();
     let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
     let online_icon = icon_name("globe-symbolic", "web-browser-symbolic");
-    for (index, (label, icon)) in [
+    let steam_icon = icon_name("steam-symbolic", "steam");
+    for (label, icon) in [
         (
             i18n::tr(lang, "all_games"),
             "input-gaming-symbolic".to_string(),
         ),
-        (i18n::tr(lang, "steam"), "steam-symbolic".to_string()),
+        (i18n::tr(lang, "steam"), steam_icon),
         (i18n::tr(lang, "epic"), epic_icon),
         (i18n::tr(lang, "local"), "folder-symbolic".to_string()),
         (i18n::tr(lang, "online_fix"), online_icon),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let row = adw::ActionRow::builder().title(label).build();
         let image = gtk::Image::builder()
             .icon_name(&icon)
             .pixel_size(20)
             .build();
-        if index == 1 {
-            image.add_css_class("steam-icon");
-        }
         row.add_prefix(&image);
         category_list.append(&row);
     }
@@ -1306,8 +1301,10 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     let name = gtk::Label::builder()
         .label(&game.name)
         .xalign(0.0)
-        .halign(gtk::Align::Fill)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
+        .margin_top(4)
+        .margin_bottom(12)
         .margin_start(12)
         .margin_end(12)
         .css_classes(["dim-label"])
@@ -1317,8 +1314,6 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .vscrollbar_policy(gtk::PolicyType::Never)
         .halign(gtk::Align::Fill)
         .hexpand(false)
-        .width_request(width)
-        .max_content_width(width)
         .propagate_natural_width(false)
         .child(&name)
         .build();
@@ -1338,7 +1333,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
             let (Some(name), Some(scroll)) = (name_weak.upgrade(), scroll_weak.upgrade()) else {
                 return;
             };
-            let range = (name.width() - scroll.width()).max(0) as f64;
+            let range = (name.layout().pixel_size().0 - scroll.width()).max(0) as f64;
             if range > 4.0 {
                 let scroll_weak = scroll_weak.clone();
                 let id = glib::timeout_add_local(Duration::from_millis(33), move || {
@@ -1601,14 +1596,24 @@ fn install_css() {
     }
 }
 
-/// Makes icons shipped inside the AppImage discoverable by the icon theme.
+/// Makes icons shipped inside the AppImage (or the source checkout) discoverable
+/// by the icon theme.
 fn register_icon_paths() {
     let Some(display) = gtk::gdk::Display::default() else {
         return;
     };
+    let theme = gtk::IconTheme::for_display(&display);
     if let Ok(appdir) = std::env::var("APPDIR") {
-        gtk::IconTheme::for_display(&display)
-            .add_search_path(std::path::Path::new(&appdir).join("usr/share/icons"));
+        theme.add_search_path(std::path::Path::new(&appdir).join("usr/share/icons"));
+    }
+    // Source checkout (cargo run): the workspace `assets/icons` directory.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        let assets = bin.join("../../assets/icons");
+        if assets.is_dir() {
+            theme.add_search_path(&assets);
+        }
     }
 }
 
