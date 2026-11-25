@@ -295,9 +295,10 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
 
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
-        .halign(gtk::Align::Start)
         .hexpand(true)
-        .homogeneous(false)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(20)
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["no-hover"])
         .column_spacing(14)
