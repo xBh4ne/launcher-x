@@ -1298,27 +1298,31 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     });
     box_.append(&cover_stack);
 
-    // Name: single line, clipped to the cover width, scrolls (marquee) on hover.
+    // Name: padded container with a scrolling title that only moves when the
+    // text does not fit inside the padded area.
     let name = gtk::Label::builder()
         .label(&game.name)
         .xalign(0.0)
         .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
-        .margin_top(4)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
         .css_classes(["dim-label"])
         .build();
     let name_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
-        .halign(gtk::Align::Fill)
-        .hexpand(false)
+        .hexpand(true)
         .propagate_natural_width(false)
         .child(&name)
         .build();
-    box_.append(&name_scroll);
+    let name_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .margin_top(4)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    name_box.append(&name_scroll);
+    box_.append(&name_box);
 
     button.set_child(Some(&box_));
 
@@ -1335,7 +1339,7 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
                 return;
             };
             let range = (name.layout().pixel_size().0 - scroll.width()).max(0) as f64;
-            if range > 4.0 {
+            if range > 2.0 {
                 let scroll_weak = scroll_weak.clone();
                 let id = glib::timeout_add_local(Duration::from_millis(33), move || {
                     let Some(scroll) = scroll_weak.upgrade() else {
