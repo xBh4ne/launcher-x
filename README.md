@@ -4,17 +4,19 @@ A minimal Linux game launcher that puts **Steam**, **Epic Games** and **DRM-free
 online-fix games** in one grid. It reads local installation data only: no accounts,
 no login, no launcher synchronization and almost no configuration.
 
-Built with Rust, GTK 4 and Libadwaita. Windows games run through
+Built with Rust, GTK 4 and Libadwaita. Windows games normally run through
 [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) with a
-system-wide Proton installation.
+system-wide Proton installation; online-fix games use our own Proton launch path.
 
-> This is an MVP: it is designed to be functional first. Visual polish comes later.
+> Early alpha: the important paths work, but visual details are still being
+> polished and the distro support matrix is small.
 
 ## Features
 
 - **Steam import** from `libraryfolders.vdf` and `appmanifest_*.acf` on all
-  library drives (including Flatpak Steam). Games launch with
-  `steam -applaunch <appid>`.
+  library drives (including Flatpak Steam). Proton builds, Steam Linux Runtimes
+  and redistributables are filtered out, so only real games appear. Games launch
+  with `steam -applaunch <appid>`.
 - **Epic import** from the official native launcher's `installations.jsonl`,
   `library-cache.json` and `catalog-cache.json`. Games launch through the
   `com.epicgames.launcher://` URI handler, or directly through Proton/umu if
@@ -22,30 +24,37 @@ system-wide Proton installation.
 - **Game folders**: pick one or more folders; every subfolder becomes a game.
   The launcher finds the best executable (skipping installers and
   redistributables), detects online-fix files and rescans when asked. IDs are
-  stable across rescans, so renames and executable choices survive.
+  stable across rescans, so renames and executable choices survive. Local games
+  are also exposed as `.desktop` entries in the system application menu.
 - **Online-fix support** based on
   [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux): markers such as
   `OnlineFix*.dll`, `steamfix.ini`, `winmm.txt`, `dlllist.txt`,
   `launch_data.of*` and `winmm/winhttp.dll` + `steam_api*.dll` are detected,
   `RealAppId`/`FakeAppId` are parsed and `WINEDLLOVERRIDES` is rebuilt on every
   launch. Games without a fix keep their normal launch mode.
-- **Covers** from [SteamGridDB](https://www.steamgriddb.com/), with automatic
-  download and a manual picker. Choose **static** or **animated** (WebP/APNG)
-  covers; animated grids are played in the game grid. Epic games can also use
-  their official catalog art without an API key.
-- Responsive Cartridges-style grid: the number of columns follows the window
-  width. Categories (All / Steam / Epic / Local / Online-fix) live in a
-  collapsible sidebar. A compact list view is also available.
-- Per-game editor: name, executable, arguments, working directory, launch mode,
-  Proton version, WINEPREFIX, environment variables, DLL overrides and cover.
-- Global Proton selection, global environment variables and optional automatic
+- **Covers** from [SteamGridDB](https://www.steamgriddb.com/), with a manual
+  picker and a "refresh all" action. Choose **static** or **animated**
+  (WebP/APNG) covers; if animated grids are missing, static ones are used
+  instead. Animated frames are decoded on worker threads, so the UI stays fast.
+  Epic games can also use their official catalog art without an API key.
+- Responsive Cartridges-style grid: the number of columns follows the cover size
+  and the window width. Tiles show only the game name (long titles scroll on
+  hover), a play icon appears on hover and a spinner shows while launching.
+  Categories (All / Steam / Epic / Local / Online-fix) live in a collapsible
+  sidebar; a redesigned compact list view is also available.
+- Preferences for a **cover size slider**, **UI language** (English/Italian,
+  auto-detected from the system locale), global Proton, global environment
+  variables, WINEPREFIX parent folder for local games and optional automatic
   Steam start for online-fix games.
+- Per-game editor with **autosave** on focus loss / switch changes: name,
+  executable, arguments, working directory, launch mode, Proton version,
+  WINEPREFIX, environment variables, DLL overrides and cover.
 
 ## Requirements
 
 - Linux with GTK 4.22+ and Libadwaita 1.9+ (GTK 4.24 / Libadwaita 1.10 also tested)
-- Rust 1.92+ (edition 2024)
-- `umu-launcher` for Windows games
+- Rust 1.92+ (edition 2024) when building from source
+- `umu-launcher` for Windows games without online-fix
 - Steam and/or the official Epic Games Launcher if you want to import them
 - `xdg-open` (or `gio`) for Epic URI launches
 - A [SteamGridDB API key](https://www.steamgriddb.com/api/v2) for online covers
@@ -63,6 +72,27 @@ sudo apt install libgtk-4-dev libadwaita-1-dev cargo rustc
 ```
 
 ## Install
+
+### AppImage (early alpha)
+
+A prerelease x86_64 AppImage is attached to the
+[latest release](https://github.com/xBh4ne/launcher-x/releases). The repo is
+private, so you need access to it to download the asset.
+
+```sh
+chmod +x LauncherX-x86_64.AppImage
+./LauncherX-x86_64.AppImage
+```
+
+The AppImage does **not** bundle GTK 4 or Libadwaita: the system must provide
+`libgtk-4.so.1` and `libadwaita-1.so.0`. Running it directly requires FUSE;
+without FUSE use:
+
+```sh
+./LauncherX-x86_64.AppImage --appimage-extract-and-run
+```
+
+### From source
 
 ```sh
 git clone https://github.com/xBh4ne/launcher-x.git
@@ -92,41 +122,43 @@ directly (both useful when debugging a launch).
    the launcher picks the most likely executable. Add more folders in
    **Preferences → Game folders** and press refresh to rescan.
 4. **Left-click** a tile (or list row) to launch a game; **right-click** to edit
-   it. The sidebar toggle in the header bar opens/closes the category list;
-   the search icon opens the search field and the view toggle switches between
-   the responsive grid (default) and a compact list. The editor also has a
-   **Play** button; **Remove** only hides a game from the library and never
+   it. The sidebar toggle in the header bar opens/closes the category list; the
+   search icon opens the search field and the view toggle switches between the
+   grid (default) and the list. Changes in the game editor are saved
+   automatically; **Remove** only hides a game from the library and never
    deletes files.
-5. Open **Preferences → Covers** to paste your SteamGridDB API key and use the
-   **Animated covers** switch to choose between static and animated covers.
-   Under **Preferences → Local games** you can set a custom parent folder for
-   the WINEPREFIXes of local games (other games keep using the app data dir).
-   The key is stored only in
+5. Open **Preferences → Covers** to paste your SteamGridDB API key, pick the
+   **Animated covers** switch and adjust **Cover size**. Under
+   **Preferences → Local games** you can set a custom parent folder for the
+   WINEPREFIXes of local games. **Preferences → Language** selects English or
+   Italian (restart the app to apply it). The API key is stored only in
    `~/.config/launcher-x/config.json` and is never included in this repository.
-   You can also provide it through the `LAUNCHERX_SGDB_KEY` environment
-   variable.
+   You can also provide it through the `LAUNCHERX_SGDB_KEY` environment variable.
 
 ### How online-fix games are launched
 
-If `onlinefix-linux-launcher` is installed, Launcher X delegates online-fix
-games to it by name, using the launcher's own Proton/fix setup. Otherwise it
-falls back to a direct Proton launch:
+Online-fix games are handled entirely by Launcher X; there is no delegation to
+`onlinefix-linux-launcher` and `umu-run` is not used for them. The launch plan is:
 
 ```text
-umu-run <exe> <arguments>
-PROTONPATH=<selected Proton>
-WINEPREFIX=~/.local/share/launcher-x/prefixes/<game>
-GAMEID=umu-<game>
-WINEDLLOVERRIDES=winmm=n,b;version=n,b;...
+<SteamLinuxRuntime>/run -- <selected Proton>/proton run <exe> [arguments]
+STEAM_COMPAT_DATA_PATH=<WINEPREFIX>
+STEAM_COMPAT_CLIENT_INSTALL_PATH=~/.steam/steam
+WINEDLLOVERRIDES=d3d11=n;dxgi=n;...;<detected DLL overrides>
+WINEDEBUG=-all
+SteamOverlayGameId=<FakeAppId or 480>
+LD_PRELOAD=<Steam ubuntu12_32 and ubuntu12_64 gameoverlayrenderer.so>
 ```
 
-The override list is detected again at launch time, so updating a fix does not
-require a rescan. User overrides entered in the game editor are merged on top.
-Games without a fix keep their normal Steam/Epic/native launch mode and still
-work. Steam is started automatically when needed, and the Steam overlay is enabled
-by default for online-fix games using the same `LD_PRELOAD` /
-`SteamOverlayGameId` setup as onlinefix-linux. The bogus `STEAM_OVERLAY=1`
-variable is not used: it made the overlay fail to load (`err 126`).
+`PROTON_USE_WINED3D` and `PROTON_ENABLE_WAYLAND` are deliberately left unset:
+Proton treats any non-empty string (including `"false"`) as enabled, which
+breaks the native-only DLL overrides and the game window. The override list is
+detected again at launch time, so updating a fix does not require a rescan.
+User overrides entered in the editor are merged on top. Games without a fix keep
+their normal Steam/Epic/native launch mode and still work. Steam is started
+automatically when needed, and the Steam overlay is enabled by default for
+online-fix games. The bogus `STEAM_OVERLAY=1` variable is not used: it made the
+overlay fail to load (`err 126`).
 
 ### Files and directories
 
@@ -137,6 +169,7 @@ variable is not used: it made the overlay fail to load (`err 126`).
 | `~/.local/share/launcher-x/covers/` | downloaded covers |
 | `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game (e.g. `moon-sweepers`) |
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
+| `~/.local/share/applications/launcher-x-*.desktop` | generated entries for local games |
 
 All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
 `LAUNCHERX_DATA_DIR` and `LAUNCHERX_CACHE_DIR`.
@@ -151,8 +184,10 @@ All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
   discover games that were never installed locally.
 - Online-fix detection is file based. Fixes that need manual registry edits,
   ini patching or extra DLLs outside the game folder may need manual overrides.
+- The AppImage does not bundle GTK/Libadwaita and needs FUSE (or the
+  `--appimage-extract-and-run` flag).
+- Changing the language requires restarting the app.
 - No game installation, update, uninstall or store account management.
-- The UI is intentionally simple; styling is not final.
 
 ## Credits
 
