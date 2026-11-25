@@ -14,6 +14,8 @@ Priorities right now, in this order:
    onlinefix-linux behaviour in our own Rust/GTK code (no delegation).
 2. The app must open and react as fast as possible: no startup scan, covers
    loaded progressively, persistent tiles, background threads for heavy work.
+  The GApplication must be NON_UNIQUE: single-instance D-Bus registration used
+  to stall startup for ~20s when another instance still held the name.
 Everything else already works well enough; avoid churn there. No store
 accounts, no logins, no game installation/update management.
 

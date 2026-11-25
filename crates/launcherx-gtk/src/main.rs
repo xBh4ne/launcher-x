@@ -40,7 +40,7 @@ fn main() {
         return;
     }
 
-    let application = adw::Application::new(Some(APP_ID), gio::ApplicationFlags::default());
+    let application = adw::Application::new(Some(APP_ID), gio::ApplicationFlags::NON_UNIQUE);
     application.connect_activate(move |app| app::activate(app, args.scan, args.preferences));
     // clap already consumed our arguments; GTK must not parse them again.
     let no_args: [&str; 0] = [];
