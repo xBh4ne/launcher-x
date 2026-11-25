@@ -20,7 +20,7 @@ use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import;
 use launcherx_core::launch::{self, LaunchPlan};
 use launcherx_core::library::Library;
-use launcherx_core::model::{Game, Source, meta};
+use launcherx_core::model::{Game, LaunchMode, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
 use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
@@ -40,6 +40,16 @@ pub enum Filter {
     Fixed,
 }
 
+/// Lifecycle state of a launched game, driven by real process checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameStatus {
+    Idle,
+    Launching,
+    Running,
+    Stopping,
+    Error,
+}
+
 impl Filter {
     fn title(self, lang: Lang) -> &'static str {
         match self {
@@ -50,6 +60,14 @@ impl Filter {
             Filter::Fixed => i18n::tr(lang, "online_fix"),
         }
     }
+}
+
+struct TrackedGame {
+    status: GameStatus,
+    pid: Option<u32>,
+    root: Option<PathBuf>,
+    launched_at: Option<std::time::Instant>,
+    store_launch: bool,
 }
 
 struct TileHandle {
@@ -72,8 +90,8 @@ pub struct AppState {
     pub search: String,
     /// File monitors are kept alive here.
     pub monitors: Vec<gio::FileMonitor>,
-    /// Game id -> top-level process id of a currently running game.
-    pub running: BTreeMap<String, u32>,
+    /// Running games, keyed by game id, with their process state.
+    running: BTreeMap<String, TrackedGame>,
 }
 
 pub struct Ui {
@@ -839,12 +857,56 @@ impl Ui {
         tile.picture.set_paintable(texture);
     }
 
-    /// Shows or hides the "running" badge over a tile.
-    fn set_tile_status(self: &Rc<Self>, game_id: &str, text: Option<&str>) {
+    /// Shows the lifecycle state over a tile (spinner while launching, colored
+    /// badge otherwise).
+    fn set_tile_status(&self, game_id: &str, status: GameStatus) {
+        let lang = self.lang();
         let tiles = self.tiles.borrow();
         let Some(tile) = tiles.get(game_id) else {
             return;
         };
+        let (text, css) = match status {
+            GameStatus::Idle => (None, ""),
+            GameStatus::Launching => (
+                Some(match lang {
+                    Lang::It => "Avvio…",
+                    Lang::En => "Launching…",
+                }),
+                "status-launching",
+            ),
+            GameStatus::Running => (
+                Some(match lang {
+                    Lang::It => "In gioco",
+                    Lang::En => "Running",
+                }),
+                "status-running",
+            ),
+            GameStatus::Stopping => (
+                Some(match lang {
+                    Lang::It => "Chiusura…",
+                    Lang::En => "Stopping…",
+                }),
+                "status-stopping",
+            ),
+            GameStatus::Error => (
+                Some(match lang {
+                    Lang::It => "Errore",
+                    Lang::En => "Error",
+                }),
+                "status-error",
+            ),
+        };
+        for class in [
+            "status-launching",
+            "status-running",
+            "status-stopping",
+            "status-error",
+        ] {
+            tile.status.remove_css_class(class);
+        }
+        if !css.is_empty() {
+            tile.status.add_css_class(css);
+        }
         match text {
             Some(text) => {
                 tile.status.set_label(text);
@@ -852,22 +914,69 @@ impl Ui {
             }
             None => tile.status.set_visible(false),
         }
+        if status == GameStatus::Launching {
+            tile.spinner.set_visible(true);
+            tile.spinner.start();
+        } else {
+            tile.spinner.stop();
+            tile.spinner.set_visible(false);
+        }
     }
 
-    /// Removes running entries whose process has exited.
+    /// Advances the lifecycle state based on real process checks.
     fn sweep_running(self: &Rc<Self>) {
-        let dead: Vec<String> = {
-            let state = self.state.borrow();
-            state
-                .running
-                .iter()
-                .filter(|(_, pid)| !util::pid_alive(**pid))
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for id in dead {
-            self.state.borrow_mut().running.remove(&id);
-            self.set_tile_status(&id, None);
+        let mut transitions: Vec<(String, GameStatus)> = Vec::new();
+        {
+            let mut state = self.state.borrow_mut();
+            let mut done: Vec<String> = Vec::new();
+            for (id, tracked) in state.running.iter_mut() {
+                let root_running = tracked
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| util::process_running_under(root));
+                let top_alive = tracked.pid.is_some_and(util::pid_alive);
+                match tracked.status {
+                    GameStatus::Launching => {
+                        if root_running {
+                            tracked.status = GameStatus::Running;
+                            transitions.push((id.clone(), GameStatus::Running));
+                        } else if tracked.store_launch {
+                            if tracked
+                                .launched_at
+                                .is_some_and(|at| at.elapsed() > Duration::from_secs(60))
+                            {
+                                tracked.status = GameStatus::Error;
+                                transitions.push((id.clone(), GameStatus::Error));
+                            }
+                        } else if !top_alive {
+                            tracked.status = GameStatus::Error;
+                            transitions.push((id.clone(), GameStatus::Error));
+                        }
+                    }
+                    GameStatus::Running => {
+                        if !root_running && !top_alive {
+                            tracked.status = GameStatus::Stopping;
+                            transitions.push((id.clone(), GameStatus::Stopping));
+                        }
+                    }
+                    GameStatus::Stopping => {
+                        if !root_running {
+                            tracked.status = GameStatus::Idle;
+                            transitions.push((id.clone(), GameStatus::Idle));
+                        }
+                    }
+                    GameStatus::Idle | GameStatus::Error => {}
+                }
+                if tracked.status == GameStatus::Idle {
+                    done.push(id.clone());
+                }
+            }
+            for id in done {
+                state.running.remove(&id);
+            }
+        }
+        for (id, status) in transitions {
+            self.set_tile_status(&id, status);
         }
     }
 
@@ -985,10 +1094,24 @@ impl Ui {
         drop(state);
 
         tracing::info!("launch requested: {} ({})", game.name, game.id);
-        if let Some(tile) = self.tiles.borrow().get(game_id) {
-            tile.spinner.set_visible(true);
-            tile.spinner.start();
+        {
+            let mut state = self.state.borrow_mut();
+            let root = game
+                .meta_path(meta::STEAM_INSTALL_DIR)
+                .or_else(|| game.location());
+            let store_launch = matches!(game.launch_mode, LaunchMode::Steam | LaunchMode::Epic);
+            state.running.insert(
+                game_id.to_string(),
+                TrackedGame {
+                    status: GameStatus::Launching,
+                    pid: None,
+                    root,
+                    launched_at: Some(std::time::Instant::now()),
+                    store_launch,
+                },
+            );
         }
+        self.set_tile_status(game_id, GameStatus::Launching);
         let tx = self.tx.clone();
         let id = game.id.clone();
         let name = game.name.clone();
@@ -1129,16 +1252,16 @@ impl Ui {
                 error,
                 pid,
             } => {
-                if let Some(tile) = self.tiles.borrow().get(&game_id) {
-                    tile.spinner.stop();
-                    tile.spinner.set_visible(false);
-                }
                 if let Some(error) = error {
                     let message = match self.lang() {
                         Lang::It => format!("Impossibile avviare il gioco: {error}"),
                         Lang::En => format!("Could not launch game: {error}"),
                     };
                     self.toast(&message);
+                    if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
+                        tracked.status = GameStatus::Error;
+                    }
+                    self.set_tile_status(&game_id, GameStatus::Error);
                     return;
                 }
                 let mut state = self.state.borrow_mut();
@@ -1148,16 +1271,11 @@ impl Ui {
                     .map(|game| game.name.clone())
                     .unwrap_or_default();
                 state.library.mark_played(&game_id);
-                if let Some(pid) = pid {
-                    state.running.insert(game_id.clone(), pid);
+                if let Some(tracked) = state.running.get_mut(&game_id) {
+                    tracked.pid = pid;
                 }
                 let _ = state.library.save();
                 drop(state);
-                let label = match self.lang() {
-                    Lang::It => "In gioco",
-                    Lang::En => "Running",
-                };
-                self.set_tile_status(&game_id, Some(label));
                 let message = match self.lang() {
                     Lang::It => format!("Avvio di {name}"),
                     Lang::En => format!("Launching {name}"),
@@ -1279,14 +1397,25 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     spinner.set_visible(false);
     let status = gtk::Label::builder()
         .label("")
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .margin_top(6)
+        .margin_start(6)
         .css_classes(["tile-status"])
         .build();
     status.set_visible(false);
 
+    let hover = gtk::Box::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["hover-overlay"])
+        .build();
+
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
     cover_stack.add_overlay(&placeholder);
+    cover_stack.add_overlay(&hover);
     cover_stack.add_overlay(&play_icon);
     cover_stack.add_overlay(&spinner);
     cover_stack.add_overlay(&status);

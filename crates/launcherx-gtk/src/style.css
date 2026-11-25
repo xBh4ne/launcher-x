@@ -20,16 +20,25 @@
   background-color: #242424;
 }
 
-/* Hover affordance: a play icon fades in over the cover. */
+/* Hover affordance: a dark veil and a play icon fade in over the cover. */
+.hover-overlay {
+  background-color: alpha(black, 0.12);
+  opacity: 0;
+}
+
 .hover-play {
   opacity: 0;
-  transition: opacity 120ms ease;
   color: white;
   -gtk-icon-shadow: 0 1px 4px alpha(black, 0.8);
 }
 
+.card:hover .hover-overlay,
 .card:hover .hover-play {
   opacity: 1;
+}
+
+.card:hover .grid-cover {
+  box-shadow: 0 4px 16px alpha(black, 0.4);
 }
 
 .card {
@@ -47,11 +56,27 @@
 }
 
 .tile-status {
-  padding: 4px 10px;
+  padding: 3px 8px;
   border-radius: 999px;
-  background-color: alpha(black, 0.7);
   color: white;
   font-weight: 600;
+  font-size: 10px;
+}
+
+.status-launching {
+  background-color: alpha(#3584e4, 0.85);
+}
+
+.status-running {
+  background-color: alpha(#26a269, 0.85);
+}
+
+.status-stopping {
+  background-color: alpha(#e5a50a, 0.85);
+}
+
+.status-error {
+  background-color: alpha(#c01c28, 0.85);
 }
 
 .row-title {

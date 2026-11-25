@@ -136,6 +136,62 @@ pub fn pid_alive(pid: u32) -> bool {
     std::path::Path::new("/proc").join(pid.to_string()).exists()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Alive,
+    Zombie,
+}
+
+/// Reads the process state from `/proc/<pid>/stat`. `None` means the process
+/// is gone. A zombie is a process in the middle of terminating.
+pub fn process_state(pid: u32) -> Option<ProcessState> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_paren = stat.rsplit(')').next()?;
+    match after_paren.trim().chars().next()? {
+        'Z' => Some(ProcessState::Zombie),
+        _ => Some(ProcessState::Alive),
+    }
+}
+
+/// True while any process on the system has its executable or command line
+/// under `root`. Used to detect a game that was started through a launcher
+/// (Steam/Epic) whose top-level process is not the game itself.
+pub fn process_running_under(root: &Path) -> bool {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_norm = root.display().to_string().replace('\\', "/");
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if let Ok(exe) = std::fs::read_link(dir.join("exe")) {
+            let path = exe.display().to_string().replace('\\', "/");
+            if path.starts_with(&root_norm) {
+                return true;
+            }
+        }
+        if let Ok(cmd) = std::fs::read(dir.join("cmdline")) {
+            let joined = cmd
+                .split(|byte| *byte == 0)
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if joined.replace('\\', "/").contains(&root_norm) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +215,11 @@ mod tests {
             prettify_name("  Ori   and  the  Blind  Forest "),
             "Ori and the Blind Forest"
         );
+    }
+
+    #[test]
+    fn reports_process_state() {
+        assert_eq!(process_state(std::process::id()), Some(ProcessState::Alive));
+        assert_eq!(process_state(u32::MAX), None);
     }
 }
