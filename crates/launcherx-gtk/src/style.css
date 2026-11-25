@@ -49,34 +49,36 @@
   background-color: alpha(currentColor, 0.08);
 }
 
-.tile-spinner {
-  padding: 10px;
-  border-radius: 999px;
-  background-color: alpha(black, 0.55);
+.status-overlay {
+  background-color: transparent;
 }
 
-.tile-status {
-  padding: 3px 8px;
-  border-radius: 999px;
+.status-label {
   color: white;
-  font-weight: 600;
-  font-size: 10px;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 1px;
+  text-shadow: 0 1px 5px alpha(black, 0.9);
+}
+
+.status-spinner {
+  color: white;
 }
 
 .status-launching {
-  background-color: alpha(#3584e4, 0.85);
+  background-color: alpha(#3584e4, 0.3);
 }
 
 .status-running {
-  background-color: alpha(#26a269, 0.85);
+  background-color: alpha(black, 0.5);
 }
 
 .status-stopping {
-  background-color: alpha(#e5a50a, 0.85);
+  background-color: alpha(#e5a50a, 0.3);
 }
 
 .status-error {
-  background-color: alpha(#c01c28, 0.85);
+  background-color: alpha(#c01c28, 0.35);
 }
 
 .row-title {

@@ -73,8 +73,10 @@ struct TileHandle {
     child: gtk::FlowBoxChild,
     picture: gtk::Picture,
     name: gtk::Label,
-    spinner: gtk::Spinner,
-    status: gtk::Label,
+    status_overlay: gtk::Overlay,
+    status_label: gtk::Label,
+    status_spinner: gtk::Spinner,
+    status_fade: Rc<RefCell<Option<glib::SourceId>>>,
     generation: Arc<AtomicU64>,
     cover_path: RefCell<Option<PathBuf>>,
     animated: Cell<bool>,
@@ -856,43 +858,49 @@ impl Ui {
         tile.picture.set_paintable(texture);
     }
 
-    /// Shows the lifecycle state over a tile (spinner while launching, colored
-    /// badge otherwise).
+    /// Shows the lifecycle state as a full-cover overlay with a short fade.
     fn set_tile_status(&self, game_id: &str, status: GameStatus) {
         let lang = self.lang();
         let tiles = self.tiles.borrow();
         let Some(tile) = tiles.get(game_id) else {
             return;
         };
-        let (text, css) = match status {
-            GameStatus::Idle => (None, ""),
+        if let Some(id) = tile.status_fade.borrow_mut().take() {
+            id.remove();
+        }
+        let (text, css, spinner) = match status {
+            GameStatus::Idle => (None, "", false),
             GameStatus::Launching => (
                 Some(match lang {
-                    Lang::It => "Avvio…",
-                    Lang::En => "Launching…",
+                    Lang::It => "AVVIO IN CORSO",
+                    Lang::En => "LAUNCHING",
                 }),
                 "status-launching",
+                true,
             ),
             GameStatus::Running => (
                 Some(match lang {
-                    Lang::It => "In gioco",
-                    Lang::En => "Running",
+                    Lang::It => "IN GIOCO",
+                    Lang::En => "IN GAME",
                 }),
                 "status-running",
+                false,
             ),
             GameStatus::Stopping => (
                 Some(match lang {
-                    Lang::It => "Chiusura…",
-                    Lang::En => "Stopping…",
+                    Lang::It => "CHIUSURA IN CORSO",
+                    Lang::En => "STOPPING",
                 }),
                 "status-stopping",
+                false,
             ),
             GameStatus::Error => (
                 Some(match lang {
-                    Lang::It => "Errore",
-                    Lang::En => "Error",
+                    Lang::It => "ERRORE DI AVVIO",
+                    Lang::En => "LAUNCH ERROR",
                 }),
                 "status-error",
+                false,
             ),
         };
         for class in [
@@ -901,25 +909,44 @@ impl Ui {
             "status-stopping",
             "status-error",
         ] {
-            tile.status.remove_css_class(class);
+            tile.status_overlay.remove_css_class(class);
         }
         if !css.is_empty() {
-            tile.status.add_css_class(css);
+            tile.status_overlay.add_css_class(css);
         }
-        match text {
-            Some(text) => {
-                tile.status.set_label(text);
-                tile.status.set_visible(true);
-            }
-            None => tile.status.set_visible(false),
-        }
-        if status == GameStatus::Launching {
-            tile.spinner.set_visible(true);
-            tile.spinner.start();
+        tile.status_label.set_label(text.unwrap_or(""));
+        if spinner {
+            tile.status_spinner.set_visible(true);
+            tile.status_spinner.start();
         } else {
-            tile.spinner.stop();
-            tile.spinner.set_visible(false);
+            tile.status_spinner.stop();
+            tile.status_spinner.set_visible(false);
         }
+
+        let overlay = tile.status_overlay.clone();
+        let fade = tile.status_fade.clone();
+        let fade_inner = fade.clone();
+        let start = overlay.opacity();
+        let target = if text.is_some() { 1.0 } else { 0.0 };
+        if target > start && !overlay.is_visible() {
+            overlay.set_visible(true);
+        }
+        let mut step = 0u32;
+        let frames = 6u32;
+        let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+            step += 1;
+            let progress = (step as f64 / frames as f64).min(1.0);
+            overlay.set_opacity(start + (target - start) * progress);
+            if step >= frames {
+                if target == 0.0 {
+                    overlay.set_visible(false);
+                }
+                *fade_inner.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        *fade.borrow_mut() = Some(id);
     }
 
     /// Advances the lifecycle state based on real process checks.
@@ -1402,22 +1429,6 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .valign(gtk::Align::Center)
         .css_classes(["hover-play"])
         .build();
-    let spinner = gtk::Spinner::builder()
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .css_classes(["tile-spinner"])
-        .build();
-    spinner.set_visible(false);
-    let status = gtk::Label::builder()
-        .label("")
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
-        .margin_top(6)
-        .margin_start(6)
-        .css_classes(["tile-status"])
-        .build();
-    status.set_visible(false);
-
     let hover = gtk::Box::builder()
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Fill)
@@ -1426,12 +1437,41 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .css_classes(["hover-overlay"])
         .build();
 
+    // Full-cover state overlay: tinted background + centered label/spinner.
+    let tint = gtk::Box::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let status_label = gtk::Label::builder()
+        .label("")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["status-label"])
+        .build();
+    let status_spinner = gtk::Spinner::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["status-spinner"])
+        .build();
+    let status_overlay = gtk::Overlay::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["status-overlay"])
+        .child(&tint)
+        .build();
+    status_overlay.add_overlay(&status_label);
+    status_overlay.add_overlay(&status_spinner);
+    status_overlay.set_visible(false);
+
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
     cover_stack.add_overlay(&placeholder);
     cover_stack.add_overlay(&hover);
     cover_stack.add_overlay(&play_icon);
-    cover_stack.add_overlay(&spinner);
-    cover_stack.add_overlay(&status);
+    cover_stack.add_overlay(&status_overlay);
     // Show the placeholder only while no cover has been decoded; GtkPicture
     // loads static files asynchronously and reports the result via `paintable`.
     let placeholder_ref = placeholder.clone();
@@ -1593,8 +1633,10 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
             child: child.clone(),
             picture,
             name: name.clone(),
-            spinner,
-            status: status.clone(),
+            status_overlay: status_overlay.clone(),
+            status_label: status_label.clone(),
+            status_spinner: status_spinner.clone(),
+            status_fade: Rc::new(RefCell::new(None)),
             generation: Arc::new(AtomicU64::new(0)),
             cover_path: RefCell::new(None),
             animated: Cell::new(false),
