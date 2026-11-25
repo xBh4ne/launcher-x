@@ -1308,8 +1308,8 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         .xalign(0.0)
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Center)
-        .margin_start(6)
-        .margin_end(6)
+        .margin_start(12)
+        .margin_end(12)
         .css_classes(["dim-label"])
         .build();
     let name_scroll = gtk::ScrolledWindow::builder()
