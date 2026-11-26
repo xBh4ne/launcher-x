@@ -209,8 +209,12 @@ accounts, no logins, no game installation/update management.
   decoded twice. Title logos (`bigpicture/logo.rs`) and the shared status
   mapping (`bigpicture/status.rs`) follow the same rules, and the glass sheet
   is cleared as soon as the hero changes so it can never overlap unrelated
-  artwork. Replaced animations must be paused (`stop_animation`): dropping an
-  `AdwTimedAnimation` does not stop it. The Detail left column
+  artwork. The outgoing logo is removed before the incoming one appears, the
+  sharp hero fades out faster than the new one so a title baked into the old
+  artwork never sits under the new logo, and a mouse hover cannot interrupt
+  the Home title dissolve. Replaced animations must be paused
+  (`stop_animation`): dropping an `AdwTimedAnimation` does not stop it. The
+  Detail left column
   keeps an explicit inner gutter and `overflow: visible` so focus outlines,
   borders and shadows are never clipped at the content edge. Source filter
   chips exist only in Library,

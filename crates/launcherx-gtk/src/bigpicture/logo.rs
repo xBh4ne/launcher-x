@@ -81,7 +81,9 @@ impl LogoView {
     }
 
     fn show(self: &Rc<Self>, path: &Path, reduce_motion: bool) {
-        if self.path.borrow().as_deref() == Some(path) && self.back.paintable().is_some() {
+        if self.path.borrow().as_deref() == Some(path)
+            && (self.back.paintable().is_some() || self.handler.borrow().is_some())
+        {
             return;
         }
         *self.path.borrow_mut() = Some(path.to_path_buf());
@@ -89,6 +91,13 @@ impl LogoView {
         stop_animation(&self.fade);
         let token = self.token.get().wrapping_add(1);
         self.token.set(token);
+
+        // Never crossfade two titles: with the panel fading in, the old and the
+        // new logo would both show through and look like a glitch. The outgoing
+        // logo is removed immediately; the Home/Detail transition hides it.
+        self.back.set_opacity(0.0);
+        self.back.set_file(None::<&gio::File>);
+        self.back.set_paintable(None::<&gtk::gdk::Texture>);
 
         self.front.set_opacity(0.0);
         self.front.set_file(None::<&gio::File>);

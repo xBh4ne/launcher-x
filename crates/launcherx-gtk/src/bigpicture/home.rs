@@ -52,6 +52,7 @@ pub(crate) struct Home {
     more: gtk::Button,
     info_game: RefCell<Option<String>>,
     pending_info: RefCell<Option<String>>,
+    info_transition: Cell<bool>,
     fade: RefCell<Option<adw::TimedAnimation>>,
     fade_token: Cell<u64>,
     scroll_token: Cell<u64>,
@@ -206,6 +207,7 @@ impl Home {
             more,
             info_game: RefCell::new(None),
             pending_info: RefCell::new(None),
+            info_transition: Cell::new(false),
             fade: RefCell::new(None),
             fade_token: Cell::new(0),
             scroll_token: Cell::new(0),
@@ -611,6 +613,12 @@ impl Home {
     }
 
     fn show_info_inner(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool) {
+        // A mouse hover must never cut into a navigation dissolve: snapping the
+        // panel back to full opacity mid-fade is what made the old and new
+        // titles flash over each other.
+        if !animate && self.info_transition.get() {
+            return;
+        }
         let same = self.info_game.borrow().as_deref() == Some(game_id);
         *self.info_game.borrow_mut() = Some(game_id.to_string());
         if same {
@@ -618,6 +626,7 @@ impl Home {
             self.fade_token.set(self.fade_token.get() + 1);
             stop_animation(&self.fade);
             *self.pending_info.borrow_mut() = None;
+            self.info_transition.set(false);
             self.bottom.set_opacity(1.0);
             self.bottom.set_margin_bottom(self.bottom_margin.get());
             self.fill_info(bp, game_id);
@@ -627,6 +636,7 @@ impl Home {
             self.fade_token.set(self.fade_token.get() + 1);
             stop_animation(&self.fade);
             *self.pending_info.borrow_mut() = None;
+            self.info_transition.set(false);
             self.fill_info(bp, game_id);
             self.bottom.set_opacity(1.0);
             self.bottom.set_margin_bottom(self.bottom_margin.get());
@@ -635,13 +645,20 @@ impl Home {
         // Fade the previous title/metadata out, swap the content while it is
         // invisible, then bring the new game in from slightly below.
         *self.pending_info.borrow_mut() = Some(game_id.to_string());
+        self.info_transition.set(true);
         let token = self.fade_token.get() + 1;
         self.fade_token.set(token);
         stop_animation(&self.fade);
+        if self.bottom.opacity() <= 0.01 {
+            // Already invisible (rapid navigation): swap immediately instead of
+            // animating a fade-out that would not be visible.
+            self.commit_info(bp);
+            return;
+        }
         let bottom = self.bottom.clone();
         let target = adw::CallbackAnimationTarget::new(move |value| bottom.set_opacity(value));
         let animation =
-            adw::TimedAnimation::new(&self.bottom, self.bottom.opacity(), 0.0, 110, target);
+            adw::TimedAnimation::new(&self.bottom, self.bottom.opacity(), 0.0, 120, target);
         let cell = self.fade_token.clone();
         let weak = Rc::downgrade(bp);
         animation.connect_done(move |_| {
@@ -663,6 +680,31 @@ impl Home {
             return;
         };
         self.fill_info(bp, &game_id);
+        // Let the old hero (whose artwork often has a readable title) finish
+        // stepping aside before the new title fades in.
+        let token = self.fade_token.get();
+        let weak = Rc::downgrade(bp);
+        let cell = self.fade_token.clone();
+        glib::timeout_add_local_once(Duration::from_millis(80), move || {
+            if cell.get() != token {
+                return;
+            }
+            if let Some(bp) = weak.upgrade() {
+                bp.home.fade_info_in(&bp, token);
+            }
+        });
+    }
+
+    fn fade_info_in(&self, bp: &Rc<BigPicture>, token: u64) {
+        if token != self.fade_token.get() {
+            return;
+        }
+        if bp.reduce_motion() || !self.bottom.is_mapped() {
+            self.bottom.set_opacity(1.0);
+            self.bottom.set_margin_bottom(self.bottom_margin.get());
+            self.info_transition.set(false);
+            return;
+        }
         let base = self.bottom_margin.get();
         self.bottom.set_margin_bottom(base + 18);
         let bottom = self.bottom.clone();
@@ -671,6 +713,16 @@ impl Home {
             bottom.set_margin_bottom(base + ((1.0 - value) * 18.0).round() as i32);
         });
         let animation = adw::TimedAnimation::new(&self.bottom, 0.0, 1.0, 240, target);
+        let weak = Rc::downgrade(bp);
+        let cell = self.fade_token.clone();
+        animation.connect_done(move |_| {
+            if cell.get() != token {
+                return;
+            }
+            if let Some(bp) = weak.upgrade() {
+                bp.home.info_transition.set(false);
+            }
+        });
         animation.play();
         *self.fade.borrow_mut() = Some(animation);
     }
@@ -784,6 +836,7 @@ impl Home {
     fn clear_info(&self) {
         *self.info_game.borrow_mut() = None;
         *self.pending_info.borrow_mut() = None;
+        self.info_transition.set(false);
         self.fade_token.set(self.fade_token.get() + 1);
         stop_animation(&self.fade);
         self.title.set_label("");

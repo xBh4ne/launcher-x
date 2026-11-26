@@ -266,7 +266,7 @@ impl BigPicture {
             .vexpand(true)
             .css_classes(["bp-dim"])
             .build();
-        let bg_hero = Crossfade::new("bp-hero");
+        let bg_hero = Crossfade::new_fast_out("bp-hero");
         let bg_hero_scrim = gtk::Box::builder()
             .hexpand(true)
             .vexpand(true)

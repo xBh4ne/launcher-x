@@ -26,10 +26,22 @@ pub(crate) struct Crossfade {
     visibility: RefCell<Option<adw::TimedAnimation>>,
     handler: RefCell<Option<glib::SignalHandlerId>>,
     current: RefCell<Option<PathBuf>>,
+    /// Fade the outgoing image out faster than the incoming one appears. Used
+    /// for the sharp hero, whose artwork often has a readable title baked in:
+    /// a symmetric crossfade would briefly show two titles at once.
+    fast_out: bool,
 }
 
 impl Crossfade {
     pub(crate) fn new(css_class: &str) -> Rc<Self> {
+        Self::with_mode(css_class, false)
+    }
+
+    pub(crate) fn new_fast_out(css_class: &str) -> Rc<Self> {
+        Self::with_mode(css_class, true)
+    }
+
+    fn with_mode(css_class: &str, fast_out: bool) -> Rc<Self> {
         let back = picture(css_class);
         let front = picture(css_class);
         let area = gtk::Fixed::builder()
@@ -49,6 +61,7 @@ impl Crossfade {
             visibility: RefCell::new(None),
             handler: RefCell::new(None),
             current: RefCell::new(None),
+            fast_out,
         })
     }
 
@@ -159,7 +172,18 @@ impl Crossfade {
             return;
         }
         let front = self.front.clone();
-        let target = adw::CallbackAnimationTarget::new(move |value| front.set_opacity(value));
+        let target = if self.fast_out && self.back.paintable().is_some() {
+            let back = self.back.clone();
+            let back_from = self.back.opacity();
+            adw::CallbackAnimationTarget::new(move |value| {
+                front.set_opacity(value);
+                // The outgoing artwork loses weight quickly, so a title baked
+                // into it cannot sit under the new logo for long.
+                back.set_opacity(back_from * (1.0 - value).powi(2));
+            })
+        } else {
+            adw::CallbackAnimationTarget::new(move |value| front.set_opacity(value))
+        };
         let animation = adw::TimedAnimation::new(&self.front, 0.0, 1.0, duration_ms, target);
         let weak = Rc::downgrade(self);
         animation.connect_done(move |_| {
