@@ -81,9 +81,11 @@ impl SgdbClient {
     }
 
     fn response<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, SgdbError> {
+        let base = std::env::var("LAUNCHERX_SGDB_API")
+            .unwrap_or_else(|_| "https://www.steamgriddb.com".to_string());
         let mut response = self
             .agent
-            .get(&format!("https://www.steamgriddb.com{path}"))
+            .get(&format!("{base}{path}"))
             .header("Authorization", &format!("Bearer {}", self.key))
             .header("Accept", "application/json")
             .call()
@@ -141,6 +143,26 @@ impl SgdbClient {
         Ok(grids)
     }
 
+    /// Fetch heroes, logos or icons for a game.
+    pub fn assets(&self, kind: AssetKind, source: &AssetSource) -> Result<Vec<Asset>, SgdbError> {
+        let base = match source {
+            AssetSource::Game(id) => {
+                format!("/api/v2/{}/game/{id}", kind.path())
+            }
+            AssetSource::Steam(id) => {
+                format!("/api/v2/{}/steam/{id}", kind.path())
+            }
+        };
+        let response: ApiResponse<Vec<Asset>> =
+            self.response(&format!("{base}?{}", kind.query()))?;
+        Ok(response
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|asset| !asset.url.is_empty())
+            .collect())
+    }
+
     /// Downloads an image from SteamGridDB's CDN.
     pub fn download(&self, url: &str) -> Result<Vec<u8>, SgdbError> {
         let mut response = self
@@ -194,5 +216,99 @@ mod tests {
     fn encodes_search_terms() {
         assert_eq!(percent_encode("Among Us"), "Among%20Us");
         assert_eq!(percent_encode("Hades&Hades II"), "Hades%26Hades%20II");
+    }
+}
+
+/// SteamGridDB static asset categories used by the Big Picture home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetKind {
+    Hero,
+    Logo,
+    Icon,
+}
+
+impl AssetKind {
+    fn path(self) -> &'static str {
+        match self {
+            AssetKind::Hero => "heroes",
+            AssetKind::Logo => "logos",
+            AssetKind::Icon => "icons",
+        }
+    }
+
+    fn query(self) -> &'static str {
+        match self {
+            AssetKind::Hero => "types=static&nsfw=false&humor=false&epilepsy=false&limit=50",
+            AssetKind::Logo => {
+                "types=static&mimes=image/png,image/webp&nsfw=false&humor=false&epilepsy=false&limit=50"
+            }
+            AssetKind::Icon => {
+                "types=static&mimes=image/png&nsfw=false&humor=false&epilepsy=false&limit=50"
+            }
+        }
+    }
+}
+
+/// Where a SteamGridDB asset list should be requested from.
+#[derive(Debug, Clone)]
+pub enum AssetSource {
+    /// SteamGridDB's internal game id, obtained from a title search.
+    Game(u64),
+    /// A Steam app id, which SteamGridDB can resolve directly.
+    Steam(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum StyleNames {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl StyleNames {
+    pub fn contains(&self, needle: &str) -> bool {
+        match self {
+            StyleNames::One(value) => value.eq_ignore_ascii_case(needle),
+            StyleNames::Many(values) => values
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(needle)),
+        }
+    }
+}
+
+/// A hero, logo or icon returned by SteamGridDB.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Asset {
+    pub id: u64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub thumb: String,
+    #[serde(default)]
+    pub mime: String,
+    /// The API has returned this both as a string and as an array over time.
+    #[serde(default)]
+    pub style: Option<StyleNames>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+}
+
+impl Asset {
+    pub fn area(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
+    pub fn style_contains(&self, needle: &str) -> bool {
+        self.style
+            .as_ref()
+            .is_some_and(|style| style.contains(needle))
+    }
+
+    pub fn language(&self) -> &str {
+        self.language.as_deref().unwrap_or("")
     }
 }

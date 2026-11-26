@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::import::ImportReport;
 
 /// One decoded animation frame, ready to become a `GdkMemoryTexture`.
@@ -98,6 +99,12 @@ pub enum Job {
         game_id: String,
         generation: u64,
         path: Option<PathBuf>,
+    },
+    /// SteamGridDB hero/logo/icon assets were resolved (or failed).
+    Artwork {
+        game_id: String,
+        paths: ArtworkPaths,
+        error: Option<String>,
     },
     /// Live cover update state.
     CoverProgress(CoverProgress),

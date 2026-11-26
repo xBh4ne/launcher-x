@@ -19,16 +19,18 @@ mod home;
 mod settings_page;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 
+use launcherx_core::artwork::{ArtworkCache, ArtworkPaths};
 use launcherx_core::i18n::{self, Lang};
 
 use crate::app::Ui;
+use crate::artwork_fetch::ArtworkFetcher;
 use crate::backdrop;
 use crate::gamepad::{self, Button, Direction, Event as PadEvent};
 
@@ -76,7 +78,8 @@ pub(crate) struct BpSize {
     pub grid_w: i32,
     pub grid_h: i32,
     pub home_w: i32,
-    pub home_h: i32,
+    pub icon_size: i32,
+    pub logo_max: i32,
     pub margin: i32,
     pub tier: u8,
 }
@@ -89,7 +92,8 @@ impl BpSize {
         let grid_h = (grid_w as f64 * 1.5).round() as i32;
         let home_scale = scale.min(2.0);
         let home_w = (225.0 * home_scale).round() as i32;
-        let home_h = (home_w as f64 * 1.5).round() as i32;
+        let icon_size = (112.0 * home_scale).round() as i32;
+        let logo_max = (520.0 * home_scale).round().clamp(360.0, 900.0) as i32;
         let margin = ((width as f64 * 0.04).round() as i32).clamp(28, 104);
         let tier = if width >= 2600 {
             3
@@ -102,7 +106,8 @@ impl BpSize {
             grid_w,
             grid_h,
             home_w,
-            home_h,
+            icon_size,
+            logo_max,
             margin,
             tier,
         }
@@ -116,7 +121,6 @@ struct TopBar {
     favorites: gtk::ToggleButton,
     search: gtk::ToggleButton,
     settings: gtk::ToggleButton,
-    title: gtk::Label,
     controller: gtk::Label,
     exit: gtk::Button,
 }
@@ -138,11 +142,20 @@ pub(crate) struct BigPicture {
     bg_back: gtk::Picture,
     bg_front: gtk::Picture,
     bg_dim: gtk::Box,
+    bg_hero: gtk::Picture,
+    bg_hero_scrim: gtk::Box,
+    hero_generation: Cell<u64>,
+    hero_game: RefCell<Option<String>>,
+    hero_fade: RefCell<Option<adw::TimedAnimation>>,
+    hero_handler: RefCell<Option<glib::SignalHandlerId>>,
     bg_active_front: Cell<bool>,
     bg_generation: Cell<u64>,
     bg_game: RefCell<Option<String>>,
     bg_fade: RefCell<Option<adw::TimedAnimation>>,
     backdrop_pool: backdrop::BackdropPool,
+    artwork_fetcher: ArtworkFetcher,
+    artwork: RefCell<HashMap<String, ArtworkPaths>>,
+    artwork_requested: RefCell<HashSet<String>>,
 
     pub(crate) home: Home,
     pub(crate) browser: Browser,
@@ -247,11 +260,29 @@ impl BigPicture {
             .vexpand(true)
             .css_classes(["bp-dim"])
             .build();
+        let bg_hero = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .can_shrink(true)
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .opacity(0.0)
+            .css_classes(["bp-hero"])
+            .build();
+        let bg_hero_scrim = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .opacity(0.0)
+            .css_classes(["bp-hero-scrim"])
+            .build();
         let background = gtk::Grid::builder().hexpand(true).vexpand(true).build();
         background.attach(&bg_base, 0, 0, 1, 1);
         background.attach(&bg_back, 0, 0, 1, 1);
         background.attach(&bg_front, 0, 0, 1, 1);
         background.attach(&bg_dim, 0, 0, 1, 1);
+        background.attach(&bg_hero, 0, 0, 1, 1);
+        background.attach(&bg_hero_scrim, 0, 0, 1, 1);
 
         let topbar = build_topbar(lang);
         let hint = gtk::Label::builder()
@@ -316,6 +347,13 @@ impl BigPicture {
             ui.state.borrow().dirs.backdrop_cache_dir(),
             ui.tx.clone(),
         );
+        let artwork_index = ui.state.borrow().dirs.artwork_index_file();
+        let artwork_root = ui.state.borrow().dirs.artwork_dir();
+        let artwork: HashMap<String, ArtworkPaths> = ArtworkCache::open(&artwork_index)
+            .existing()
+            .into_iter()
+            .collect();
+        let artwork_fetcher = ArtworkFetcher::start(artwork_index, artwork_root, ui.tx.clone());
 
         let bp = Rc::new(Self {
             ui: ui.clone(),
@@ -329,11 +367,20 @@ impl BigPicture {
             bg_back,
             bg_front,
             bg_dim,
+            bg_hero,
+            bg_hero_scrim,
+            hero_generation: Cell::new(0),
+            hero_game: RefCell::new(None),
+            hero_fade: RefCell::new(None),
+            hero_handler: RefCell::new(None),
             bg_active_front: Cell::new(false),
             bg_generation: Cell::new(0),
             bg_game: RefCell::new(None),
             bg_fade: RefCell::new(None),
             backdrop_pool,
+            artwork_fetcher,
+            artwork: RefCell::new(artwork),
+            artwork_requested: RefCell::new(HashSet::new()),
             home,
             browser,
             detail,
@@ -479,6 +526,7 @@ impl BigPicture {
         });
         self.root.add_controller(key);
 
+        self.home.connect(self);
         self.browser.connect(self);
         self.detail.connect(self);
         self.settings.connect(self);
@@ -686,6 +734,12 @@ impl BigPicture {
     }
 
     fn confirm(self: &Rc<Self>) {
+        if let Some(focus) = gtk::prelude::RootExt::focus(&self.ui.window)
+            && focus.is::<gtk::Button>()
+        {
+            focus.activate();
+            return;
+        }
         match self.screen.get() {
             Screen::Home => {
                 if let Some(id) = self.home.selected_id() {
@@ -804,6 +858,11 @@ impl BigPicture {
         self.stack.set_visible_child_name(screen.stack_name());
         self.update_nav();
         self.update_hints();
+        if screen == Screen::Settings {
+            self.hide_hero();
+        } else if screen != Screen::Detail {
+            self.refresh_hero_for_selection();
+        }
         match screen {
             Screen::Home => self.home.focus_selected(self),
             Screen::Library | Screen::Favorites => self.browser.focus_selected(self),
@@ -839,6 +898,7 @@ impl BigPicture {
             _ => return,
         }
         self.request_backdrop(game_id);
+        self.ensure_artwork(game_id);
     }
 
     pub(crate) fn card_hover(self: &Rc<Self>, game_id: &str) {
@@ -846,6 +906,7 @@ impl BigPicture {
             self.home.preview_info(self, game_id);
         }
         self.request_backdrop(game_id);
+        self.apply_cached_hero(game_id);
     }
 
     pub(crate) fn card_hover_end(self: &Rc<Self>) {
@@ -854,6 +915,7 @@ impl BigPicture {
                 self.home.preview_info(self, &id);
             }
             self.request_backdrop(&id);
+            self.apply_cached_hero(&id);
         }
     }
 
@@ -890,15 +952,6 @@ impl BigPicture {
             .set_active(screen == Screen::Favorites);
         self.topbar.search.set_active(screen == Screen::Search);
         self.topbar.settings.set_active(screen == Screen::Settings);
-        let label = match screen {
-            Screen::Home => i18n::tr(self.lang.get(), "bp_home"),
-            Screen::Library => i18n::tr(self.lang.get(), "bp_library"),
-            Screen::Favorites => i18n::tr(self.lang.get(), "bp_favorites"),
-            Screen::Search => i18n::tr(self.lang.get(), "bp_search"),
-            Screen::Settings => i18n::tr(self.lang.get(), "bp_settings"),
-            Screen::Detail => i18n::tr(self.lang.get(), "bp_details"),
-        };
-        self.topbar.title.set_label(label);
     }
 
     fn update_hints(self: &Rc<Self>) {
@@ -916,10 +969,10 @@ impl BigPicture {
     pub(crate) fn refresh_content(self: &Rc<Self>) {
         let lang = self.ui.lang();
         self.lang.set(lang);
+        self.home.mark_dirty();
         if self.screen.get() == Screen::Home {
             self.home.ensure_built(self);
-        } else {
-            self.home.mark_dirty();
+            self.home.focus_selected(self);
         }
         if self.screen.get().browser_mode().is_some() {
             self.browser.refresh_items(self);
@@ -936,6 +989,7 @@ impl BigPicture {
         self.update_hints();
         if let Some(id) = self.selected_game_id() {
             self.refresh_backdrop_for(&id);
+            self.refresh_hero_for_selection();
         }
     }
 
@@ -1004,6 +1058,8 @@ impl BigPicture {
             self.bg_back.clone().upcast::<gtk::Widget>(),
             self.bg_front.clone().upcast::<gtk::Widget>(),
             self.bg_dim.clone().upcast::<gtk::Widget>(),
+            self.bg_hero.clone().upcast::<gtk::Widget>(),
+            self.bg_hero_scrim.clone().upcast::<gtk::Widget>(),
         ] {
             widget.set_size_request(width, height);
         }
@@ -1029,6 +1085,9 @@ impl BigPicture {
         if !dynamic {
             *self.bg_game.borrow_mut() = None;
             self.clear_backdrop();
+            self.hide_hero();
+        } else if self.bg_hero.opacity() > 0.0 {
+            self.bg_hero_scrim.set_opacity(dim.max(0.35));
         }
     }
 
@@ -1076,6 +1135,7 @@ impl BigPicture {
     pub(crate) fn clear_background(self: &Rc<Self>) {
         *self.bg_game.borrow_mut() = None;
         self.clear_backdrop();
+        self.hide_hero();
     }
 
     /// Recomputes the backdrop for the current selection. Used when the
@@ -1087,6 +1147,214 @@ impl BigPicture {
         } else {
             self.clear_backdrop();
         }
+    }
+
+    pub(crate) fn asset_paths(&self, game_id: &str) -> ArtworkPaths {
+        self.artwork
+            .borrow()
+            .get(game_id)
+            .cloned()
+            .unwrap_or_default()
+            .existing()
+    }
+
+    /// Fetches the hero/logo/icon for a game if they are not cached yet.
+    pub(crate) fn ensure_artwork(self: &Rc<Self>, game_id: &str) {
+        let (game, key) = {
+            let state = self.ui.state.borrow();
+            let Some(game) = state.library.game(game_id).cloned() else {
+                return;
+            };
+            (game, state.settings.sgdb_key())
+        };
+        self.apply_cached_hero(game_id);
+        let paths = self.asset_paths(game_id);
+        if paths.hero.is_some() && paths.logo.is_some() && paths.icon.is_some() {
+            return;
+        }
+        let Some(key) = key else {
+            return;
+        };
+        if !self
+            .artwork_requested
+            .borrow_mut()
+            .insert(game_id.to_string())
+        {
+            return;
+        }
+        self.artwork_fetcher.request(&game, &key);
+        // A request can be coalesced away while the user scrolls. Release the
+        // per-game guard after a short delay so selecting it again retries.
+        let weak = Rc::downgrade(self);
+        let id = game_id.to_string();
+        glib::timeout_add_local_once(Duration::from_secs(20), move || {
+            if let Some(bp) = weak.upgrade() {
+                bp.artwork_requested.borrow_mut().remove(&id);
+            }
+        });
+    }
+
+    pub(crate) fn apply_artwork(
+        self: &Rc<Self>,
+        game_id: &str,
+        paths: ArtworkPaths,
+        error: Option<String>,
+    ) {
+        if let Some(error) = error {
+            tracing::debug!("artwork for {game_id}: {error}");
+        }
+        self.artwork_requested.borrow_mut().remove(game_id);
+        let paths = paths.existing();
+        if !paths.is_empty() {
+            self.artwork
+                .borrow_mut()
+                .insert(game_id.to_string(), paths.clone());
+        }
+        self.home.apply_artwork(self, game_id, &paths);
+        self.detail.apply_artwork(self, game_id, &paths);
+        if self.current_presented_game().as_deref() == Some(game_id)
+            && self.screen.get() != Screen::Settings
+        {
+            self.apply_hero(game_id, paths.hero.as_deref());
+        }
+    }
+
+    fn current_presented_game(&self) -> Option<String> {
+        match self.screen.get() {
+            Screen::Home => self.home.current_game_id(),
+            _ => self.selected_game_id(),
+        }
+    }
+
+    pub(crate) fn refresh_hero_for_selection(self: &Rc<Self>) {
+        if self.screen.get() == Screen::Settings {
+            self.hide_hero();
+            return;
+        }
+        let dynamic = self
+            .ui
+            .state
+            .borrow()
+            .settings
+            .big_picture_dynamic_background;
+        if !dynamic {
+            self.hide_hero();
+            return;
+        }
+        let Some(id) = self.selected_game_id() else {
+            self.hide_hero();
+            return;
+        };
+        self.apply_cached_hero(&id);
+    }
+
+    pub(crate) fn apply_cached_hero(self: &Rc<Self>, game_id: &str) {
+        if self.screen.get() == Screen::Settings
+            || !self
+                .ui
+                .state
+                .borrow()
+                .settings
+                .big_picture_dynamic_background
+        {
+            self.hide_hero();
+            return;
+        }
+        let dim = self
+            .ui
+            .state
+            .borrow()
+            .settings
+            .big_picture_background_dim
+            .clamp(0.0, 0.95);
+        if self.hero_game.borrow().as_deref() == Some(game_id) && self.bg_hero.opacity() > 0.0 {
+            self.bg_hero_scrim.set_opacity(dim.max(0.35));
+            return;
+        }
+        let paths = self.asset_paths(game_id);
+        self.apply_hero(game_id, paths.hero.as_deref());
+    }
+
+    fn apply_hero(self: &Rc<Self>, game_id: &str, path: Option<&std::path::Path>) {
+        let Some(path) = path else {
+            self.hide_hero();
+            return;
+        };
+        if self.hero_game.borrow().as_deref() == Some(game_id)
+            && self.bg_hero.paintable().is_some()
+            && self.bg_hero.opacity() > 0.0
+        {
+            return;
+        }
+        let generation = self.hero_generation.get() + 1;
+        self.hero_generation.set(generation);
+        self.hero_fade.borrow_mut().take();
+        if let Some(id) = self.hero_handler.borrow_mut().take() {
+            self.bg_hero.disconnect(id);
+        }
+        *self.hero_game.borrow_mut() = Some(game_id.to_string());
+        self.bg_hero.set_opacity(0.0);
+        self.bg_hero.set_paintable(None::<&gtk::gdk::Texture>);
+        self.bg_hero.set_file(Some(&gio::File::for_path(path)));
+        if self.bg_hero.paintable().is_some() {
+            self.fade_hero(generation);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = self.bg_hero.connect_paintable_notify(move |picture| {
+            if picture.paintable().is_none() {
+                return;
+            }
+            if let Some(bp) = weak.upgrade() {
+                if let Some(id) = bp.hero_handler.borrow_mut().take() {
+                    picture.disconnect(id);
+                }
+                bp.fade_hero(generation);
+            }
+        });
+        *self.hero_handler.borrow_mut() = Some(id);
+    }
+
+    fn fade_hero(self: &Rc<Self>, generation: u64) {
+        if generation != self.hero_generation.get() || self.bg_hero.paintable().is_none() {
+            return;
+        }
+        let (dim, reduce) = {
+            let settings = self.ui.state.borrow();
+            (
+                settings
+                    .settings
+                    .big_picture_background_dim
+                    .clamp(0.0, 0.95),
+                settings.settings.big_picture_reduce_motion,
+            )
+        };
+        self.bg_hero_scrim.set_opacity(dim.max(0.35));
+        let duration = if reduce { 0 } else { 320 };
+        if duration == 0 {
+            self.bg_hero.set_opacity(1.0);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            if let Some(bp) = weak.upgrade() {
+                bp.bg_hero.set_opacity(value);
+            }
+        });
+        let animation = adw::TimedAnimation::new(&self.bg_hero, 0.0, 1.0, duration, target);
+        animation.play();
+        *self.hero_fade.borrow_mut() = Some(animation);
+    }
+
+    fn hide_hero(self: &Rc<Self>) {
+        self.hero_generation.set(self.hero_generation.get() + 1);
+        self.hero_fade.borrow_mut().take();
+        if let Some(id) = self.hero_handler.borrow_mut().take() {
+            self.bg_hero.disconnect(id);
+        }
+        self.bg_hero.set_opacity(0.0);
+        self.bg_hero_scrim.set_opacity(0.0);
+        *self.hero_game.borrow_mut() = None;
     }
 
     fn clear_backdrop(self: &Rc<Self>) {
@@ -1305,14 +1573,6 @@ fn build_topbar(lang: Lang) -> TopBar {
         .css_classes(["bp-brand"])
         .build();
     root.append(&brand);
-    let title = gtk::Label::builder()
-        .label(i18n::tr(lang, "bp_home"))
-        .xalign(0.0)
-        .css_classes(["bp-section-title"])
-        .build();
-    root.append(&title);
-    let spacer = gtk::Box::builder().hexpand(true).build();
-    root.append(&spacer);
 
     let nav_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1326,6 +1586,8 @@ fn build_topbar(lang: Lang) -> TopBar {
     nav_box.append(&library);
     nav_box.append(&favorites);
     root.append(&nav_box);
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    root.append(&spacer);
 
     let search = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
@@ -1373,7 +1635,6 @@ fn build_topbar(lang: Lang) -> TopBar {
         favorites,
         search,
         settings,
-        title,
         controller,
         exit,
     }

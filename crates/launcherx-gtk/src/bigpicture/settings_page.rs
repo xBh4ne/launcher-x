@@ -197,6 +197,7 @@ impl SettingsPage {
                 bp.ui.schedule_save_settings();
                 if desired {
                     bp.refresh_background();
+                    bp.refresh_hero_for_selection();
                 } else {
                     bp.clear_background();
                 }

@@ -2675,6 +2675,15 @@ impl Ui {
                     bp.apply_backdrop(&game_id, generation, path);
                 }
             }
+            Job::Artwork {
+                game_id,
+                paths,
+                error,
+            } => {
+                if let Some(bp) = self.big_picture() {
+                    bp.apply_artwork(&game_id, paths, error);
+                }
+            }
             Job::CoverProgress(progress) => self.update_cover_progress(&progress),
             Job::CoverSummary(summary) => {
                 self.cover_running.set(false);

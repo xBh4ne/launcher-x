@@ -20,7 +20,7 @@ use launcherx_core::i18n::{self, Lang};
 use crate::app::Filter;
 use crate::gamepad::Direction;
 
-use super::cards::{Card, CardKind};
+use super::cards::Card;
 use super::{BigPicture, BpSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -790,7 +790,7 @@ impl Browser {
         if let Some(card) = self.pool.borrow_mut().pop() {
             return card;
         }
-        Card::new(bp, CardKind::Grid)
+        Card::new(bp)
     }
 
     fn apply_selection_classes(&self, animate: bool) {
@@ -863,7 +863,7 @@ impl Browser {
         for cards in self.rendered.borrow().values() {
             for card in cards {
                 if card.game_id().as_deref() == Some(game_id) {
-                    card.bind(bp, &game, size.grid_w, size.grid_h);
+                    card.reload(bp, &game, size.grid_w, size.grid_h);
                 }
             }
         }

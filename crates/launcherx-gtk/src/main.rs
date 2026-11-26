@@ -2,6 +2,7 @@
 
 mod animated;
 mod app;
+mod artwork_fetch;
 mod backdrop;
 mod bigpicture;
 mod cover_index;

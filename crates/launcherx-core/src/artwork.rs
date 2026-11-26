@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! SteamGridDB hero, logo and icon assets for the Big Picture home screen.
+//!
+//! The grid covers remain the source of truth for the library. This module adds
+//! the extra artwork used by the console-style presentation: a wide hero, a
+//! transparent title logo and a square icon. Assets are downloaded once,
+//! cached on disk and described by a small JSON index, so selecting a game
+//! again never touches the network.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::cover_search::{MATCH_THRESHOLD, match_score, search_variants};
+use crate::covers::sniff_image_extension;
+use crate::fsutil::write_atomic;
+use crate::model::{Game, Source};
+use crate::sgdb::{Asset, AssetKind, AssetSource, SgdbClient};
+use crate::util::{now_unix, slugify};
+
+/// Failed/partial lookups are retried after this delay, not on every selection.
+const RETRY_AFTER_SECS: i64 = 3 * 24 * 60 * 60;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PathBuf>,
+}
+
+impl ArtworkPaths {
+    pub fn is_empty(&self) -> bool {
+        self.hero.is_none() && self.logo.is_none() && self.icon.is_none()
+    }
+
+    /// Keeps only files that still exist, so a deleted cache degrades to the
+    /// normal cover fallback instead of showing broken images.
+    pub fn existing(&self) -> Self {
+        Self {
+            hero: self.hero.clone().filter(|path| path.is_file()),
+            logo: self.logo.clone().filter(|path| path.is_file()),
+            icon: self.icon.clone().filter(|path| path.is_file()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtworkEntry {
+    #[serde(default)]
+    pub sgdb_id: Option<u64>,
+    pub checked_at: i64,
+    #[serde(flatten)]
+    pub paths: ArtworkPaths,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArtworkFile {
+    version: u32,
+    #[serde(default)]
+    games: BTreeMap<String, ArtworkEntry>,
+}
+
+impl Default for ArtworkFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+/// Persistent index of the downloaded artwork.
+pub struct ArtworkCache {
+    path: PathBuf,
+    file: ArtworkFile,
+}
+
+impl ArtworkCache {
+    pub fn open(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let file = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
+            .unwrap_or_default();
+        Self { path, file }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&self.file)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        write_atomic(&self.path, &bytes, false)
+    }
+
+    pub fn get(&self, game_id: &str) -> Option<&ArtworkEntry> {
+        self.file.games.get(game_id)
+    }
+
+    pub fn set(&mut self, game_id: &str, entry: ArtworkEntry) {
+        self.file.games.insert(game_id.to_string(), entry);
+    }
+
+    /// All usable asset paths, for the Big Picture startup index.
+    pub fn existing(&self) -> BTreeMap<String, ArtworkPaths> {
+        self.file
+            .games
+            .iter()
+            .filter_map(|(id, entry)| {
+                let paths = entry.paths.existing();
+                (!paths.is_empty()).then_some((id.clone(), paths))
+            })
+            .collect()
+    }
+
+    fn fresh(&self, game_id: &str, now: i64) -> Option<ArtworkPaths> {
+        let entry = self.get(game_id)?;
+        (now - entry.checked_at < RETRY_AFTER_SECS).then(|| entry.paths.existing())
+    }
+}
+
+#[derive(Debug, Default)]
+struct AssetLists {
+    heroes: Vec<Asset>,
+    logos: Vec<Asset>,
+    icons: Vec<Asset>,
+    errors: u8,
+}
+
+impl AssetLists {
+    fn is_empty(&self) -> bool {
+        self.heroes.is_empty() && self.logos.is_empty() && self.icons.is_empty()
+    }
+}
+
+/// Resolves and downloads the artwork for one game.
+///
+/// Returns the paths that are currently usable. Existing files are never
+/// removed when a network request fails.
+pub fn fetch_artwork(
+    game: &Game,
+    api_key: &str,
+    artwork_root: &Path,
+    cache: &mut ArtworkCache,
+    force: bool,
+) -> ArtworkPaths {
+    let now = now_unix();
+    let old = cache
+        .get(&game.id)
+        .map(|entry| entry.paths.existing())
+        .unwrap_or_default();
+    if !force && let Some(paths) = cache.fresh(&game.id, now) {
+        // Also caches a recent negative result: do not hammer the API every
+        // time a game without artwork is selected.
+        return paths;
+    }
+    if api_key.trim().is_empty() {
+        return old;
+    }
+
+    let client = SgdbClient::new(api_key.trim());
+    let mut lists = if is_direct_source(game) {
+        fetch_lists(
+            api_key,
+            AssetSource::Steam(game.app_id.clone().unwrap_or_default()),
+        )
+    } else {
+        AssetLists::default()
+    };
+    let mut sgdb_id = None;
+    // Platform lookup only makes sense for a numeric app id, and if it failed
+    // or returned nothing, searching by title is the reliable fallback.
+    if lists.is_empty()
+        && let Some(id) = resolve_game_id(&client, game)
+    {
+        sgdb_id = Some(id);
+        lists = fetch_lists(api_key, AssetSource::Game(id));
+    }
+    if lists.is_empty() && lists.errors > 0 {
+        // Authentication/network failures must not become a three-day
+        // "no artwork" cache entry; keep the previous files and retry later.
+        return old;
+    }
+
+    let dir = artwork_root.join(slugify(&game.id));
+    let hero = match choose_hero(&lists.heroes) {
+        Some(asset) => download_asset(&client, asset, &dir, "hero", old.hero.as_deref()),
+        None => old.hero.clone(),
+    };
+    let logo = match choose_logo(&lists.logos) {
+        Some(asset) => download_asset(&client, asset, &dir, "logo", old.logo.as_deref()),
+        None => old.logo.clone(),
+    };
+    let icon = match choose_icon(&lists.icons) {
+        Some(asset) => download_asset(&client, asset, &dir, "icon", old.icon.as_deref()),
+        None => old.icon.clone(),
+    };
+    let paths = ArtworkPaths { hero, logo, icon }.existing();
+    let failed = paths.is_empty();
+    cache.set(
+        &game.id,
+        ArtworkEntry {
+            sgdb_id,
+            checked_at: now,
+            paths: paths.clone(),
+            failed,
+        },
+    );
+    if let Err(error) = cache.save() {
+        tracing::warn!("could not save artwork cache: {error}");
+    }
+    paths
+}
+
+fn is_direct_source(game: &Game) -> bool {
+    game.app_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit()))
+        && (game.source == Source::Steam || game.online_fix || game.source == Source::Local)
+}
+
+fn resolve_game_id(client: &SgdbClient, game: &Game) -> Option<u64> {
+    for variant in search_variants(game.search_title()).into_iter().take(5) {
+        let Ok(matches) = client.search(&variant) else {
+            continue;
+        };
+        let best = matches
+            .iter()
+            .filter_map(|item| {
+                let score = match_score(game.search_title(), &item.name);
+                (score >= MATCH_THRESHOLD).then_some((score, item))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((_, item)) = best {
+            return Some(item.id);
+        }
+    }
+    None
+}
+
+fn fetch_lists(api_key: &str, source: AssetSource) -> AssetLists {
+    // Sequential on purpose: the shared ureq agent is tuned for the existing
+    // sequential provider pipeline, and three requests are cheap compared to
+    // the cost of racing connections against the API.
+    let client = SgdbClient::new(api_key);
+    let mut errors = 0;
+    let heroes = match client.assets(AssetKind::Hero, &source) {
+        Ok(assets) => assets,
+        Err(error) => {
+            tracing::debug!("artwork hero lookup failed: {error}");
+            errors += 1;
+            Vec::new()
+        }
+    };
+    let logos = match client.assets(AssetKind::Logo, &source) {
+        Ok(assets) => assets,
+        Err(error) => {
+            tracing::debug!("artwork logo lookup failed: {error}");
+            errors += 1;
+            Vec::new()
+        }
+    };
+    let icons = match client.assets(AssetKind::Icon, &source) {
+        Ok(assets) => assets,
+        Err(error) => {
+            tracing::debug!("artwork icon lookup failed: {error}");
+            errors += 1;
+            Vec::new()
+        }
+    };
+    AssetLists {
+        heroes,
+        logos,
+        icons,
+        errors,
+    }
+}
+
+fn choose_hero(assets: &[Asset]) -> Option<&Asset> {
+    assets
+        .iter()
+        .max_by_key(|asset| (!asset.style_contains("blurred") as u64, asset.area()))
+}
+
+fn choose_logo(assets: &[Asset]) -> Option<&Asset> {
+    assets.iter().max_by_key(|asset| {
+        let language = match asset.language() {
+            "" | "en" | "eng" => 2u64,
+            _ => 0,
+        };
+        let style = if asset.style_contains("white") {
+            4u64
+        } else if asset.style_contains("official") {
+            3
+        } else if asset.style_contains("custom") {
+            2
+        } else if asset.style_contains("black") {
+            0
+        } else {
+            1
+        };
+        (language, style, asset.area())
+    })
+}
+
+fn choose_icon(assets: &[Asset]) -> Option<&Asset> {
+    assets
+        .iter()
+        .max_by_key(|asset| (asset.style_contains("official") as u64, asset.area()))
+}
+
+fn download_asset(
+    client: &SgdbClient,
+    asset: &Asset,
+    dir: &Path,
+    stem: &str,
+    previous: Option<&Path>,
+) -> Option<PathBuf> {
+    let bytes = match client.download(&asset.url) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return previous.map(Path::to_path_buf),
+        Err(error) => {
+            tracing::warn!("artwork download failed for {stem}: {error}");
+            return previous.map(Path::to_path_buf);
+        }
+    };
+    let Some(extension) = sniff_image_extension(&bytes) else {
+        tracing::warn!("artwork {stem} is not a supported image");
+        return previous.map(Path::to_path_buf);
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return previous.map(Path::to_path_buf);
+    }
+    let path = dir.join(format!("{stem}.{extension}"));
+    if let Err(error) = write_atomic(&path, &bytes, false) {
+        tracing::warn!("could not store artwork {stem}: {error}");
+        return previous.map(Path::to_path_buf);
+    }
+    prune_variants(dir, stem, &path);
+    Some(path)
+}
+
+fn prune_variants(dir: &Path, stem: &str, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{stem}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(&prefix) && entry.path() != keep {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_roundtrips_and_filters_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let logo = dir.path().join("logo.png");
+        fs::write(&logo, b"png").unwrap();
+        let mut cache = ArtworkCache::open(&index);
+        cache.set(
+            "local:1",
+            ArtworkEntry {
+                sgdb_id: Some(42),
+                checked_at: now_unix(),
+                paths: ArtworkPaths {
+                    hero: Some(dir.path().join("missing.jpg")),
+                    logo: Some(logo.clone()),
+                    icon: None,
+                },
+                failed: false,
+            },
+        );
+        cache.save().unwrap();
+        let cache = ArtworkCache::open(&index);
+        let existing = cache.existing();
+        let paths = existing.get("local:1").expect("entry");
+        assert_eq!(paths.logo.as_ref(), Some(&logo));
+        assert!(paths.hero.is_none());
+    }
+
+    #[test]
+    fn asset_selection_prefers_usable_artwork() {
+        let hero = |width, height, style: &str| Asset {
+            id: width as u64,
+            url: "https://example.invalid/x".into(),
+            thumb: String::new(),
+            mime: "image/jpeg".into(),
+            style: Some(crate::sgdb::StyleNames::One(style.into())),
+            language: None,
+            width,
+            height,
+        };
+        let heroes = vec![hero(1920, 620, "blurred"), hero(3840, 1240, "alternate")];
+        assert_eq!(choose_hero(&heroes).map(|asset| asset.width), Some(3840));
+        let logos = vec![
+            Asset {
+                id: 1,
+                url: "a".into(),
+                thumb: String::new(),
+                mime: "image/png".into(),
+                style: Some(crate::sgdb::StyleNames::One("black".into())),
+                language: Some("en".into()),
+                width: 1000,
+                height: 300,
+            },
+            Asset {
+                id: 2,
+                url: "b".into(),
+                thumb: String::new(),
+                mime: "image/png".into(),
+                style: Some(crate::sgdb::StyleNames::One("white".into())),
+                language: Some("en".into()),
+                width: 800,
+                height: 250,
+            },
+        ];
+        assert_eq!(choose_logo(&logos).map(|asset| asset.id), Some(2));
+    }
+}

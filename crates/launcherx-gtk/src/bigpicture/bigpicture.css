@@ -35,13 +35,7 @@
   font-weight: 800;
   letter-spacing: 3px;
   color: rgba(255, 255, 255, 0.88);
-  margin-right: 18px;
-}
-
-.bp-section-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: #ffffff;
+  margin-right: 22px;
 }
 
 .bp-nav {
@@ -49,10 +43,10 @@
 }
 
 .bp-nav-button {
-  padding: 6px 13px;
-  min-height: 30px;
-  border-radius: 9px;
-  font-size: 12px;
+  padding: 8px 16px;
+  min-height: 34px;
+  border-radius: 10px;
+  font-size: 15px;
   font-weight: 600;
   color: rgba(244, 247, 252, 0.58);
   background-color: transparent;
@@ -67,7 +61,8 @@
 
 .bp-nav-button:checked {
   color: #ffffff;
-  background-color: rgba(61, 139, 255, 0.22);
+  background-color: transparent;
+  box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.88);
 }
 
 .bp-icon-button {
@@ -214,22 +209,6 @@
   background-color: transparent;
 }
 
-.bp-info {
-  min-height: 80px;
-  margin-top: 4px;
-}
-
-.bp-info-title {
-  font-size: 30px;
-  font-weight: 700;
-  color: #ffffff;
-}
-
-.bp-info-meta {
-  font-size: 13px;
-  color: rgba(244, 247, 252, 0.60);
-}
-
 .bp-badge {
   font-size: 10px;
   font-weight: 800;
@@ -352,39 +331,6 @@
   color: rgba(244, 247, 252, 0.82);
 }
 
-.bp-play-button {
-  min-width: 230px;
-  min-height: 54px;
-  padding: 10px 28px;
-  border-radius: 14px;
-  font-size: 16px;
-  font-weight: 800;
-  letter-spacing: 1.6px;
-  color: #ffffff;
-  background-color: #2f7ef0;
-  background-image: linear-gradient(180deg, #3d8bff 0%, #2567cf 100%);
-  box-shadow: 0 10px 30px rgba(24, 96, 210, 0.38);
-  transition: background-color 160ms ease, box-shadow 160ms ease;
-}
-
-.bp-play-button:hover {
-  background-color: #4a95ff;
-  background-image: linear-gradient(180deg, #57a0ff 0%, #2c73de 100%);
-  box-shadow: 0 12px 36px rgba(35, 110, 230, 0.46);
-}
-
-.bp-play-button:active {
-  background-color: #2567cf;
-  background-image: linear-gradient(180deg, #2567cf 0%, #1e56ad 100%);
-}
-
-.bp-play-button:disabled {
-  background-color: rgba(255, 255, 255, 0.10);
-  background-image: none;
-  color: rgba(255, 255, 255, 0.62);
-  box-shadow: none;
-}
-
 .bp-secondary-button {
   min-height: 40px;
   padding: 7px 16px;
@@ -400,6 +346,10 @@
 .bp-secondary-button:hover {
   color: #ffffff;
   background-color: rgba(255, 255, 255, 0.12);
+}
+
+.bp-detail-logo {
+  background-color: transparent;
 }
 
 .bp-detail-cover-view {
@@ -444,18 +394,6 @@
 
 /* ------------------------------------------------------------ responsive */
 
-.bp-tier-1 .bp-section-title {
-  font-size: 21px;
-}
-
-.bp-tier-2 .bp-section-title {
-  font-size: 25px;
-}
-
-.bp-tier-3 .bp-section-title {
-  font-size: 32px;
-}
-
 .bp-tier-1 .bp-card-name {
   font-size: 12px;
 }
@@ -466,26 +404,6 @@
 
 .bp-tier-3 .bp-card-name {
   font-size: 17px;
-}
-
-.bp-tier-1 .bp-info-title {
-  font-size: 26px;
-}
-
-.bp-tier-2 .bp-info-title {
-  font-size: 32px;
-}
-
-.bp-tier-3 .bp-info-title {
-  font-size: 42px;
-}
-
-.bp-tier-1 .bp-info-meta {
-  font-size: 12px;
-}
-
-.bp-tier-3 .bp-info-meta {
-  font-size: 16px;
 }
 
 .bp-tier-1 .bp-detail-title {
@@ -532,18 +450,6 @@
   font-size: 13px;
 }
 
-.bp-tier-1 .bp-play-button {
-  min-width: 200px;
-  min-height: 48px;
-  font-size: 14px;
-}
-
-.bp-tier-3 .bp-play-button {
-  min-width: 280px;
-  min-height: 62px;
-  font-size: 19px;
-}
-
 .bp-tier-3 .bp-secondary-button {
   min-height: 46px;
   font-size: 14px;
@@ -561,7 +467,8 @@
 .bp-root .bp-icon-button:focus,
 .bp-root .bp-chip:focus,
 .bp-root .bp-sort-button:focus,
-.bp-root .bp-play-button:focus,
+.bp-root .bp-play-pill:focus,
+.bp-root .bp-more-button:focus,
 .bp-root .bp-secondary-button:focus,
 .bp-settings button:focus,
 .bp-settings switch:focus,
@@ -575,4 +482,173 @@
 .bp-root searchentry:focus-within {
   outline: 2px solid rgba(120, 180, 255, 0.75);
   outline-offset: 1px;
+}
+
+/* ------------------------------------------------ PS5-inspired home screen */
+
+.bp-icon-scroller,
+.bp-icon-rail {
+  background-color: transparent;
+}
+
+.bp-icon-card {
+  padding: 2px;
+  border-radius: 20px;
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+.bp-icon-card:hover .bp-icon-slot {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45);
+}
+
+.bp-icon-slot {
+  border-radius: 18px;
+  transition: box-shadow 170ms ease;
+}
+
+.bp-icon {
+  border-radius: 16px;
+  background-color: #121a28;
+}
+
+.bp-icon-selected .bp-icon-slot {
+  box-shadow:
+    0 0 0 3px rgba(255, 255, 255, 0.96),
+    0 0 24px rgba(76, 155, 255, 0.32),
+    0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.bp-home-logo {
+  background-color: transparent;
+}
+
+.bp-home-title {
+  font-size: 56px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+}
+
+.bp-home-meta {
+  font-size: 12px;
+  color: rgba(244, 247, 252, 0.62);
+}
+
+.bp-home-status {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.3px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  color: #ffffff;
+}
+
+.bp-play-pill {
+  min-width: 260px;
+  min-height: 52px;
+  padding: 0 34px;
+  border-radius: 26px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: none;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.bp-play-pill:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.bp-play-pill:active {
+  background-color: rgba(255, 255, 255, 0.30);
+}
+
+.bp-play-pill:disabled {
+  color: rgba(255, 255, 255, 0.62);
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.bp-more-button {
+  min-width: 52px;
+  min-height: 52px;
+  border-radius: 26px;
+  font-size: 24px;
+  font-weight: 800;
+  padding: 0 0 7px 0;
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: none;
+}
+
+.bp-more-button:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.bp-hero {
+  background-color: transparent;
+}
+
+.bp-hero-scrim {
+  background-image:
+    linear-gradient(to right,
+      rgba(3, 6, 12, 0.94) 0%,
+      rgba(3, 6, 12, 0.52) 40%,
+      rgba(3, 6, 12, 0.06) 72%,
+      rgba(3, 6, 12, 0.34) 100%),
+    linear-gradient(to bottom,
+      rgba(3, 6, 12, 0.55) 0%,
+      rgba(3, 6, 12, 0.0) 24%,
+      rgba(3, 6, 12, 0.0) 64%,
+      rgba(3, 6, 12, 0.58) 100%);
+}
+
+.bp-tier-1 .bp-home-title {
+  font-size: 42px;
+}
+
+.bp-tier-3 .bp-home-title {
+  font-size: 70px;
+}
+
+.bp-tier-1 .bp-nav-button {
+  font-size: 13px;
+  padding: 7px 13px;
+}
+
+.bp-tier-3 .bp-nav-button {
+  font-size: 19px;
+  padding: 10px 21px;
+}
+
+.bp-tier-1 .bp-home-meta {
+  font-size: 11px;
+}
+
+.bp-tier-3 .bp-home-meta {
+  font-size: 15px;
+}
+
+.bp-tier-1 .bp-play-pill {
+  min-width: 196px;
+  min-height: 46px;
+  font-size: 14px;
+}
+
+.bp-tier-3 .bp-play-pill {
+  min-width: 280px;
+  min-height: 62px;
+  font-size: 19px;
+}
+
+.bp-tier-3 .bp-more-button {
+  min-width: 62px;
+  min-height: 62px;
+  border-radius: 31px;
 }

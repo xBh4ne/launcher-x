@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 
+use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::model::Game;
 use launcherx_core::settings::CoverType;
@@ -26,6 +27,9 @@ pub(crate) struct Detail {
     source_badge: gtk::Label,
     platform_badge: gtk::Label,
     fix_badge: gtk::Label,
+    logo_clamp: adw::Clamp,
+    logo_picture: gtk::Picture,
+    logo_path: RefCell<Option<std::path::PathBuf>>,
     cover_view: gtk::ScrolledWindow,
     cover_slot: gtk::Fixed,
     cover: gtk::Picture,
@@ -79,6 +83,19 @@ impl Detail {
         badges.append(&platform_badge);
         badges.append(&fix_badge);
 
+        let logo_picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .can_shrink(true)
+            .halign(gtk::Align::Start)
+            .css_classes(["bp-detail-logo"])
+            .build();
+        let logo_clamp = adw::Clamp::builder()
+            .child(&logo_picture)
+            .maximum_size(560)
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        logo_clamp.set_unit(adw::LengthUnit::Px);
         let title = gtk::Label::builder()
             .label("")
             .xalign(0.0)
@@ -87,6 +104,13 @@ impl Detail {
             .lines(2)
             .css_classes(["bp-detail-title"])
             .build();
+        let title_ref = title.clone();
+        let clamp_ref = logo_clamp.clone();
+        logo_picture.connect_paintable_notify(move |picture| {
+            let has_logo = picture.paintable().is_some();
+            clamp_ref.set_visible(has_logo);
+            title_ref.set_visible(!has_logo);
+        });
         let meta = gtk::Label::builder()
             .label("")
             .xalign(0.0)
@@ -106,7 +130,8 @@ impl Detail {
 
         let play = gtk::Button::builder()
             .label(i18n::tr(lang, "bp_play"))
-            .css_classes(["bp-play-button"])
+            .halign(gtk::Align::Start)
+            .css_classes(["bp-play-pill"])
             .build();
         let secondary = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -127,6 +152,7 @@ impl Detail {
 
         left.append(&status);
         left.append(&badges);
+        left.append(&logo_clamp);
         left.append(&title);
         left.append(&meta);
         left.append(&last);
@@ -202,6 +228,9 @@ impl Detail {
             source_badge,
             platform_badge,
             fix_badge,
+            logo_clamp,
+            logo_picture,
+            logo_path: RefCell::new(None),
             cover_view,
             cover_slot,
             cover,
@@ -298,6 +327,7 @@ impl Detail {
     fn populate(&self, bp: &Rc<BigPicture>, game: &Game) {
         let lang = bp.lang();
         self.title.set_label(&game.name);
+        self.set_logo(bp.asset_paths(&game.id).logo.as_deref());
         self.source_badge.set_label(game.source.label());
         self.platform_badge.set_label(if game.is_windows() {
             "Windows"
@@ -335,7 +365,12 @@ impl Detail {
         self.cover.set_file(None::<&gio::File>);
         self.cover_placeholder.set_visible(true);
         if let Some(path) = bp.ui.cover_path_for_game(game, false) {
+            self.cover_view.set_visible(true);
             self.cover.set_file(Some(&gio::File::for_path(&path)));
+        } else {
+            // Without a portrait cover the large empty card is just noise; the
+            // hero and logo already identify the game.
+            self.cover_view.set_visible(false);
         }
     }
 
@@ -351,6 +386,36 @@ impl Detail {
         self.cover_slot.set_size_request(width, height);
         self.cover.set_size_request(width, height);
         self.cover_placeholder.set_size_request(width, height);
+    }
+
+    pub(crate) fn apply_artwork(&self, bp: &Rc<BigPicture>, game_id: &str, paths: &ArtworkPaths) {
+        if self.current_id().as_deref() == Some(game_id) {
+            self.set_logo(paths.logo.as_deref());
+        }
+        let _ = bp;
+    }
+
+    fn set_logo(&self, path: Option<&std::path::Path>) {
+        let same = match (self.logo_path.borrow().as_deref(), path) {
+            (Some(current), Some(next)) => current == next,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *self.logo_path.borrow_mut() = path.map(std::path::Path::to_path_buf);
+        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
+        self.logo_picture.set_file(None::<&gio::File>);
+        match path {
+            Some(path) if path.is_file() => {
+                self.logo_picture.set_file(Some(&gio::File::for_path(path)));
+            }
+            _ => {
+                self.logo_clamp.set_visible(false);
+                self.title.set_visible(true);
+            }
+        }
     }
 
     pub(crate) fn refresh(&self, bp: &Rc<BigPicture>) {
@@ -479,6 +544,12 @@ impl Detail {
         self.cover.set_paintable(None::<&gtk::gdk::Texture>);
         self.cover.set_file(None::<&gio::File>);
         self.cover_placeholder.set_visible(true);
+        self.cover_view.set_visible(false);
+        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
+        self.logo_picture.set_file(None::<&gio::File>);
+        self.logo_clamp.set_visible(false);
+        self.title.set_visible(true);
+        *self.logo_path.borrow_mut() = None;
     }
 }
 

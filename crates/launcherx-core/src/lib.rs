@@ -5,6 +5,7 @@
 //! This crate intentionally has no GUI dependency so that game discovery,
 //! launch planning and online-fix handling can be tested headlessly.
 
+pub mod artwork;
 pub mod cover_search;
 pub mod cover_sources;
 pub mod covers;

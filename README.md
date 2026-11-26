@@ -57,15 +57,17 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   click on the cover or the play button launches; right-click on the cover or
   the pencil button opens the editor. The row itself is not clickable, so the
   action buttons always work.
-- **Big Picture** mode: a fullscreen, controller-first presentation of the same
-  library (Home carousels, virtualized library grid, favorites, search and
-  detail screens). It uses the desktop's library, ids, covers, launch code and
-  process tracker, switches to the dark palette with a blurred contextual
-  backdrop, and is available from the header, the main menu, `Ctrl+B` or
-  `--big-picture`. Controllers are read from the Linux joystick API (hot-plug,
-  dead zone, repeat, D-pad and left stick); keyboard and mouse work everywhere.
-  Big Picture preferences (auto-start, dynamic background, dimming, cover size,
-  reduced motion, home row size) are saved in `config.json`.
+- **Big Picture** mode: a PS5-inspired, fullscreen, controller-first
+  presentation of the same library. The home screen uses a horizontal game icon
+  rail, a full-bleed SteamGridDB hero, a transparent title logo and a compact
+  Play pill; the library, favorites, search and detail screens share the same
+  backend. Heroes, logos and square icons are downloaded on demand, cached under
+  `data/artwork` and never block the UI thread. It is available from the
+  header, the main menu, `Ctrl+B` or `--big-picture`. Controllers are read from
+  the Linux joystick API (hot-plug, dead zone, repeat, D-pad and left stick);
+  keyboard and mouse work everywhere. Big Picture preferences (auto-start,
+  dynamic background, dimming, cover size, reduced motion, home strip size) are
+  saved in `config.json`.
 - Preferences for a **cover size slider**, **UI language** (English/Italian,
   auto-detected from the system locale), global Proton, global environment
   variables, WINEPREFIX parent folder for local games and optional automatic

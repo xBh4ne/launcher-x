@@ -75,6 +75,16 @@ impl AppDirs {
         self.cache_dir.join("backdrops")
     }
 
+    /// SteamGridDB heroes, logos and icons used by Big Picture.
+    pub fn artwork_dir(&self) -> PathBuf {
+        self.data_dir.join("artwork")
+    }
+
+    /// JSON index describing the cached artwork files.
+    pub fn artwork_index_file(&self) -> PathBuf {
+        self.artwork_dir().join("index.json")
+    }
+
     /// Scaled cover thumbnails used by the grid and the list.
     pub fn cover_thumbs_dir(&self) -> PathBuf {
         self.cache_thumbs_dir().join("tiles")

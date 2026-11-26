@@ -74,7 +74,9 @@ accounts, no logins, no game installation/update management.
     every actionable control the pointer cursor (text fields keep I-beam).
     `bigpicture/` is the console-style presentation layer (orchestrator,
     cards, virtualized browser, home, detail, settings); `gamepad.rs` reads
-    controllers and `backdrop.rs` builds cached blurred backdrops.
+    controllers, `backdrop.rs` builds cached blurred backdrops and
+    `artwork_fetch.rs` downloads SteamGridDB heroes/logos/icons. Core
+    `artwork.rs` owns the asset cache.
 - The desktop and Big Picture are two pages of one `gtk::Stack` in the same
   window. `Ui` owns the shared state; both modes read the same `Library`,
   `Settings`, cover cache, `running` tracker and launch code.
@@ -192,16 +194,21 @@ accounts, no logins, no game installation/update management.
 - UI language (English/Italian) is auto-detected from the system locale and can
   be changed in Preferences (applies after restart).
 - Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
-  `Ctrl+B`), dark palette with a cached blurred backdrop, Home carousels,
-  virtualized library grid, favorites, search, cinematic detail with GIOCA,
-  Big Picture settings and a toast/banner surface. D-pad/left stick navigate
+  `Ctrl+B`), dark palette with a cached blurred backdrop, a PS5-inspired Home
+  (icon rail, SteamGridDB hero, transparent title logo, Play pill), virtualized
+  library grid, favorites, search, cinematic detail with GIOCA, Big Picture
+  settings and a toast/banner surface. D-pad/left stick navigate
   with dead zone, hysteresis and repeat; A confirms, B/Back/Esc goes back or
   exits, X toggles favorite, Y opens search, LB/RB switch section, LT/RT cycle
   filter, Start opens settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and
   mouse remain fully usable. Focus is always visible, screens restore their
   selection, and card/status/cover changes update only the affected game.
   Backdrops are generated at 480×270 by a worker and cached in
-  `cache/backdrops`; Big Picture cards use the shared thumbnail pool.
+  `cache/backdrops`; heroes, logos and square icons come from SteamGridDB,
+  are fetched by a dedicated worker, and are stored under `data/artwork` with
+  an `index.json` negative cache. Big Picture cards use the shared thumbnail
+  pool; selecting a game fetches its artwork lazily (cover-derived square icons
+  are shown until the real icon arrives).
 - Keep repository text and this file in English.
 
 ## Verification
