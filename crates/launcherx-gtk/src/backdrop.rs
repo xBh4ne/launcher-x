@@ -25,11 +25,14 @@ use crate::jobs::Job;
 const BACKDROP_WIDTH: u32 = 480;
 const BACKDROP_HEIGHT: u32 = 270;
 const JPEG_QUALITY: u8 = 82;
-const BLUR_RADIUS: usize = 7;
+const BLUR_RADIUS: usize = 10;
 /// Bump when the rendering changes so old cached art is regenerated.
-const RENDER_VERSION: u32 = 3;
+const RENDER_VERSION: u32 = 4;
 /// Hard budget for the backdrop cache: thousands of tiny JPEGs fit easily.
 const CACHE_BUDGET: u64 = 192 * 1024 * 1024;
+
+/// Bump when the Home blur rendering changes.
+const HOME_BLUR_VERSION: u32 = 5;
 
 #[derive(Debug)]
 struct Request {
@@ -45,38 +48,85 @@ pub struct BackdropPool {
     tx: Sender<Request>,
 }
 
+/// Same pipeline as [`BackdropPool`], but fed with the wide hero artwork. The
+/// Home screen shows the result through a glass sheet on the left, so the title
+/// and the Play pill sit on a soft, blurred ground.
+pub struct HomeBlurPool {
+    tx: Sender<Request>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Backdrop,
+    HomeBlur,
+}
+
+fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Request> {
+    let (tx, rx) = channel::<Request>();
+    let name = match kind {
+        Kind::Backdrop => "launcherx-backdrop",
+        Kind::HomeBlur => "launcherx-home-blur",
+    };
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            loop {
+                let Ok(mut request) = rx.recv() else {
+                    return;
+                };
+                // While the previous artwork is being decoded the selection may
+                // have moved several times. Drop the stale requests and only
+                // prepare the latest one: navigating quickly must not build a
+                // backlog of backgrounds nobody will see.
+                while let Ok(newer) = rx.try_recv() {
+                    request = newer;
+                }
+                let path = match kind {
+                    Kind::Backdrop => ensure_backdrop(&cache_dir, &request.source),
+                    Kind::HomeBlur => ensure_home_blur(&cache_dir, &request.source),
+                };
+                let job = match kind {
+                    Kind::Backdrop => Job::Backdrop {
+                        game_id: request.game_id,
+                        generation: request.generation,
+                        path,
+                    },
+                    Kind::HomeBlur => Job::HomeBlur {
+                        game_id: request.game_id,
+                        generation: request.generation,
+                        path,
+                    },
+                };
+                if jobs.send(job).is_err() {
+                    return;
+                }
+            }
+        })
+        .ok();
+    tx
+}
+
 impl BackdropPool {
     pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
-        let (tx, rx) = channel::<Request>();
-        std::thread::Builder::new()
-            .name("launcherx-backdrop".into())
-            .spawn(move || {
-                loop {
-                    let Ok(mut request) = rx.recv() else {
-                        return;
-                    };
-                    // While the previous cover is being decoded the selection
-                    // may have moved several times. Drop the stale requests and
-                    // only prepare the latest one: navigating quickly must not
-                    // build a backlog of backgrounds nobody will see.
-                    while let Ok(newer) = rx.try_recv() {
-                        request = newer;
-                    }
-                    let path = ensure_backdrop(&cache_dir, &request.source);
-                    if jobs
-                        .send(Job::Backdrop {
-                            game_id: request.game_id,
-                            generation: request.generation,
-                            path,
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            })
-            .ok();
-        Self { tx }
+        Self {
+            tx: spawn_worker(cache_dir, jobs, Kind::Backdrop),
+        }
+    }
+
+    pub fn request(&self, game_id: &str, generation: u64, source: &Path) {
+        let _ = self.tx.send(Request {
+            game_id: game_id.to_string(),
+            generation,
+            source: source.to_path_buf(),
+        });
+    }
+}
+
+impl HomeBlurPool {
+    pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
+        Self {
+            tx: spawn_worker(cache_dir, jobs, Kind::HomeBlur),
+        }
     }
 
     pub fn request(&self, game_id: &str, generation: u64, source: &Path) {
@@ -165,6 +215,61 @@ fn ensure_backdrop(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Blurred hero variant for the Home glass sheet. The right edge fades to
+/// transparent so it dissolves into the sharp hero instead of showing a seam.
+fn ensure_home_blur(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
+    let meta = fs::metadata(source).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let key = format!(
+        "hero-v{HOME_BLUR_VERSION}-{}-{modified}-{}",
+        fnv1a_hex(&source.display().to_string()),
+        meta.len()
+    );
+    let path = cache_dir.join(format!("{key}.png"));
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+        return Some(path);
+    }
+
+    let image = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let blurred = render(&image)?;
+    let mut rgba = DynamicImage::ImageRgb8(blurred).to_rgba8();
+    // The sheet is a portrait crop of a 16:9 image, so only the central ~46%
+    // of the source width is visible. Finish the fade before that crop edge.
+    const FADE_START: f64 = 0.52;
+    const FADE_END: f64 = 0.74;
+    let width = rgba.width().max(1) as f64;
+    for (x, _y, pixel) in rgba.enumerate_pixels_mut() {
+        let position = x as f64 / width;
+        if position > FADE_START {
+            let alpha = ((FADE_END - position) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
+            pixel[3] = (pixel[3] as f64 * alpha).round() as u8;
+        }
+    }
+
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .ok()?;
+    fs::create_dir_all(cache_dir).ok()?;
+    let tmp = cache_dir.join(format!(".{key}-{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes.into_inner()).ok()?;
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    Some(path)
+}
+
 /// Center-crops to 16:9, downscales and applies a separable box blur. At this
 /// resolution the blur costs about a millisecond, and upscaling the result on
 /// the GPU produces a soft, console-like backdrop without doing per-frame work.
@@ -193,7 +298,7 @@ fn render(source: &DynamicImage) -> Option<RgbImage> {
     for pixel in blurred.pixels_mut() {
         for channel in 0..3 {
             let mixed = (pixel[channel] as u16 * 3 + TINT[channel]) / 4;
-            pixel[channel] = (mixed * 200 / 255) as u8;
+            pixel[channel] = (mixed * 188 / 255) as u8;
         }
     }
     Some(blurred)

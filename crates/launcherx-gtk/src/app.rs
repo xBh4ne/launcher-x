@@ -2675,6 +2675,15 @@ impl Ui {
                     bp.apply_backdrop(&game_id, generation, path);
                 }
             }
+            Job::HomeBlur {
+                game_id,
+                generation,
+                path,
+            } => {
+                if let Some(bp) = self.big_picture() {
+                    bp.apply_home_blur(&game_id, generation, path);
+                }
+            }
             Job::Artwork {
                 game_id,
                 paths,

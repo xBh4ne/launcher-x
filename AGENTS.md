@@ -195,20 +195,48 @@ accounts, no logins, no game installation/update management.
   be changed in Preferences (applies after restart).
 - Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
   `Ctrl+B`), dark palette with a cached blurred backdrop, a PS5-inspired Home
-  (icon rail, SteamGridDB hero, transparent title logo, Play pill), virtualized
-  library grid, favorites, search, cinematic detail with GIOCA, Big Picture
-  settings and a toast/banner surface. D-pad/left stick navigate
-  with dead zone, hysteresis and repeat; A confirms, B/Back/Esc goes back or
-  exits, X toggles favorite, Y opens search, LB/RB switch section, LT/RT cycle
-  filter, Start opens settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and
-  mouse remain fully usable. Focus is always visible, screens restore their
-  selection, and card/status/cover changes update only the affected game.
-  Backdrops are generated at 480×270 by a worker and cached in
+  (unfiltered icon rail with every visible game, most recently played first;
+  SteamGridDB hero, transparent title logo fitted to a max size and aligned
+  with the Play pill, Play pill), virtualized library grid, favorites, search,
+  cinematic detail with GIOCA, Big Picture settings and a toast/banner surface.
+  The Home and Detail heroes have a real blurred copy behind a glass sheet on
+  the left, faded into the sharp artwork at its right edge; the sheet is an
+  extra cache entry produced by the backdrop worker. The blurred cover, the
+  sharp hero and the glass sheet are two-picture crossfades
+  (`bigpicture/layers.rs`) that only start once GTK has decoded the incoming
+  texture: a change of game never exposes a half-decoded or previous-game
+  image, and the finished texture moves to the back layer instead of being
+  decoded twice. Title logos (`bigpicture/logo.rs`) and the shared status
+  mapping (`bigpicture/status.rs`) follow the same rules, and the glass sheet
+  is cleared as soon as the hero changes so it can never overlap unrelated
+  artwork. Replaced animations must be paused (`stop_animation`): dropping an
+  `AdwTimedAnimation` does not stop it. The Detail left column
+  keeps an explicit inner gutter and `overflow: visible` so focus outlines,
+  borders and shadows are never clipped at the content edge. Source filter
+  chips exist only in Library,
+  never on Home, Favorites or Search. Tile motion follows the vendored PS5ish
+  v5.0.3 reference (`third_party/ps5ish`, MIT, commit c0659d8): grid tiles
+  focus at 1 → 1.06 in 100 ms and back in 200 ms, while the top Home rail is
+  modular: unselected squares occupy 1×, the selected one grows to 2× and the
+  row reflows horizontally, top-aligned (vertical space for the focused height
+  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a 3 px rotating ring
+  (`#2a3039 → #a2899d → #dbbda1`, 359° in 4 s) and a title panel that grows
+  0 → 120 px in 200 ms. Tile radius is 20 px (18 px for the single-row icon
+  rail) at the 1920×1080 design size; the ring is painted by a Cairo widget
+  because GTK CSS has no `transform`. The rail and grid scroll with short
+  eased tweens. D-pad/left stick navigate with dead zone, hysteresis and
+  repeat; A confirms, B/Back/Esc goes back or exits, X toggles favorite,
+  Y opens search, LB/RB switch section, LT/RT cycle filter, Start opens
+  settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and mouse remain fully
+  usable. Focus is always visible, screens restore their selection, and
+  card/status/cover changes update only the affected game. Backdrops are
+  generated at 480×270 by a worker and cached in
   `cache/backdrops`; heroes, logos and square icons come from SteamGridDB,
   are fetched by a dedicated worker, and are stored under `data/artwork` with
   an `index.json` negative cache. Big Picture cards use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
-  are shown until the real icon arrives).
+  are shown until the real icon arrives), and the Home rail only requests
+  covers around the viewport even though it lists the whole library.
 - Keep repository text and this file in English.
 
 ## Verification

@@ -4,8 +4,10 @@
 //! the SteamGridDB title logo and the primary Play action.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 
@@ -13,11 +15,17 @@ use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::model::Game;
 
-use crate::app::GameStatus;
 use crate::gamepad::Direction;
 
-use super::cards::IconCard;
+use super::cards::{ICON_FOCUS_SCALE, IconCard};
+use super::layers::stop_animation;
+use super::logo::LogoView;
+use super::status;
 use super::{BigPicture, format_timestamp};
+
+/// How many viewports of icons keep their covers decoded around the rail.
+const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
+const SCROLL_FRAME: Duration = Duration::from_millis(16);
 
 pub(crate) struct Home {
     pub(crate) page: gtk::Box,
@@ -33,16 +41,21 @@ pub(crate) struct Home {
 
     empty: gtk::Label,
     bottom: gtk::Box,
-    logo_clamp: adw::Clamp,
-    logo_picture: gtk::Picture,
-    logo_path: RefCell<Option<std::path::PathBuf>>,
+    bottom_margin: Cell<i32>,
+    logo: Rc<LogoView>,
     title: gtk::Label,
     meta: gtk::Label,
     status: gtk::Label,
+    status_visible: Cell<bool>,
+    status_fade: RefCell<Option<adw::TimedAnimation>>,
     play: gtk::Button,
     more: gtk::Button,
     info_game: RefCell<Option<String>>,
+    pending_info: RefCell<Option<String>>,
     fade: RefCell<Option<adw::TimedAnimation>>,
+    fade_token: Cell<u64>,
+    scroll_token: Cell<u64>,
+    load_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl Home {
@@ -70,12 +83,15 @@ impl Home {
         let strip_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(10)
-            .margin_start(4)
-            .margin_end(4)
-            .margin_top(8)
-            .margin_bottom(8)
+            // Internal padding so the selected icon's ring and drop shadow
+            // have room inside the scrolling viewport (the scroller must keep
+            // clipping the covers themselves).
+            .margin_start(30)
+            .margin_end(64)
+            .margin_top(30)
+            .margin_bottom(46)
             .halign(gtk::Align::Start)
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
             .css_classes(["bp-icon-rail"])
             .build();
         let strip = gtk::ScrolledWindow::builder()
@@ -94,7 +110,7 @@ impl Home {
 
         let bottom = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(9)
+            .spacing(10)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::End)
             .margin_start(4)
@@ -108,19 +124,6 @@ impl Home {
             .visible(false)
             .css_classes(["bp-home-status"])
             .build();
-        let logo_picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .halign(gtk::Align::Start)
-            .css_classes(["bp-home-logo"])
-            .build();
-        let logo_clamp = adw::Clamp::builder()
-            .child(&logo_picture)
-            .maximum_size(560)
-            .halign(gtk::Align::Start)
-            .visible(false)
-            .build();
-        logo_clamp.set_unit(adw::LengthUnit::Px);
         let title = gtk::Label::builder()
             .label("")
             .xalign(0.0)
@@ -129,8 +132,14 @@ impl Home {
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .lines(2)
             .max_width_chars(30)
+            .margin_bottom(30)
             .css_classes(["bp-home-title"])
             .build();
+        let logo = LogoView::new(&title, "bp-home-logo");
+        let logo_clamp = logo.clamp.clone();
+        // At least 30 px of air below the title image (plus the column
+        // spacing) before the secondary information line.
+        logo_clamp.set_margin_bottom(30);
         let meta = gtk::Label::builder()
             .label("")
             .xalign(0.0)
@@ -149,6 +158,7 @@ impl Home {
         let actions = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
+            .margin_top(16)
             .valign(gtk::Align::Center)
             .build();
         actions.append(&play);
@@ -172,14 +182,6 @@ impl Home {
         stack.add_named(&content, Some("content"));
         stack.add_named(&empty, Some("empty"));
 
-        let title_ref = title.clone();
-        let clamp_ref = logo_clamp.clone();
-        logo_picture.connect_paintable_notify(move |picture| {
-            let has_logo = picture.paintable().is_some();
-            clamp_ref.set_visible(has_logo);
-            title_ref.set_visible(!has_logo);
-        });
-
         Self {
             page,
             stack,
@@ -193,16 +195,21 @@ impl Home {
             dirty: Cell::new(true),
             empty,
             bottom,
-            logo_clamp,
-            logo_picture,
-            logo_path: RefCell::new(None),
+            bottom_margin: Cell::new(8),
+            logo,
             title,
             meta,
             status,
+            status_visible: Cell::new(false),
+            status_fade: RefCell::new(None),
             play,
             more,
             info_game: RefCell::new(None),
+            pending_info: RefCell::new(None),
             fade: RefCell::new(None),
+            fade_token: Cell::new(0),
+            scroll_token: Cell::new(0),
+            load_source: RefCell::new(None),
         }
     }
 
@@ -223,6 +230,43 @@ impl Home {
                 bp.open_detail(&id);
             }
         });
+
+        // Scrolling the rail is when offscreen icons enter the prefetch window.
+        let weak = Rc::downgrade(bp);
+        self.strip.hadjustment().connect_value_changed(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.home.schedule_load_visible(&bp);
+            }
+        });
+        let weak = Rc::downgrade(bp);
+        self.strip.connect_map(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.home.schedule_load_visible(&bp);
+            }
+        });
+        // The viewport width (and therefore the prefetch window) is only known
+        // after allocation; load again when it settles.
+        let weak = Rc::downgrade(bp);
+        self.strip.connect_notify_local(Some("width"), move |_, _| {
+            if let Some(bp) = weak.upgrade() {
+                bp.home.schedule_load_visible(&bp);
+            }
+        });
+        let weak = Rc::downgrade(bp);
+        self.strip.hadjustment().connect_changed(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.home.schedule_load_visible(&bp);
+            }
+        });
+        // A mouse wheel over the horizontal rail should move it sideways.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let strip = self.strip.clone();
+        wheel.connect_scroll(move |_, _dx, dy| {
+            let adjustment = strip.hadjustment();
+            adjustment.set_value(adjustment.value() + dy * 110.0);
+            glib::Propagation::Stop
+        });
+        self.strip.add_controller(wheel);
     }
 
     pub(crate) fn mark_dirty(&self) {
@@ -241,15 +285,27 @@ impl Home {
         self.built.set(true);
         self.dirty.set(false);
 
-        let old: Vec<Rc<IconCard>> = self.cards.borrow_mut().drain(..).collect();
+        let old: Vec<Rc<IconCard>> = std::mem::take(&mut *self.cards.borrow_mut());
+        let mut reusable: HashMap<String, Rc<IconCard>> = HashMap::new();
         for card in old {
+            if let Some(id) = card.game_id()
+                && !reusable.contains_key(&id)
+            {
+                reusable.insert(id, card);
+                continue;
+            }
             self.strip_box.remove(&card.button);
         }
         let size = bp.size.get();
-        self.logo_clamp.set_maximum_size(size.logo_max);
-        self.bottom
-            .set_margin_bottom((size.margin as f64 * 1.8).round() as i32);
+        self.logo.set_bounds(size.logo_max, size.logo_height);
+        self.bottom_margin
+            .set((size.margin as f64 * 1.8).round() as i32);
+        self.bottom.set_margin_bottom(self.bottom_margin.get());
         if ids.is_empty() {
+            for card in reusable.into_values() {
+                self.strip_box.remove(&card.button);
+            }
+            self.ids.borrow_mut().clear();
             self.stack.set_visible_child_name("empty");
             self.content.set_visible(false);
             self.empty.set_visible(true);
@@ -263,15 +319,24 @@ impl Home {
             let Some(game) = bp.ui.state.borrow().library.game(id).cloned() else {
                 continue;
             };
-            let card = IconCard::new(bp);
-            card.bind(bp, &game, size.icon_size);
+            let card = reusable.remove(id).unwrap_or_else(|| IconCard::new(bp));
+            card.prepare(bp, &game, size.icon_size);
             if let Some(icon) = bp.asset_paths(id).icon {
-                card.apply_icon(&icon);
+                card.set_asset_icon(&icon);
+            }
+            // Reinsert in the new order (recently played games move first)
+            // without destroying the widget or decoding its cover again.
+            if card.button.parent().is_some() {
+                self.strip_box.remove(&card.button);
             }
             self.strip_box.append(&card.button);
             cards.push(card);
         }
+        for card in reusable.into_values() {
+            self.strip_box.remove(&card.button);
+        }
         if cards.is_empty() {
+            self.ids.borrow_mut().clear();
             self.stack.set_visible_child_name("empty");
             self.content.set_visible(false);
             self.empty.set_visible(true);
@@ -279,8 +344,10 @@ impl Home {
             bp.clear_background();
             return;
         }
-        self.strip
-            .set_height_request(cards.first().map_or(120, |card| card.outer_size() + 18));
+        // The row is modular horizontally, but the rail always reserves the
+        // focused 2x height vertically so enlarging a square never clips it.
+        let focus_size = (size.icon_size as f64 * ICON_FOCUS_SCALE).round() as i32;
+        self.strip.set_height_request(focus_size + 76);
         self.stack.set_visible_child_name("content");
         self.content.set_visible(true);
         self.empty.set_visible(false);
@@ -293,50 +360,66 @@ impl Home {
             .unwrap_or(0)
             .min(self.cards.borrow().len().saturating_sub(1));
         self.apply_selection(bp, index, false, false);
+        self.schedule_load_visible(bp);
     }
 
     fn home_ids(&self, bp: &Rc<BigPicture>) -> Vec<String> {
         let state = bp.ui.state.borrow();
-        let count = state.settings.big_picture_recent_count.clamp(4, 24);
         let mut games: Vec<&Game> = state
             .library
             .games()
             .iter()
             .filter(|game| !game.hidden)
             .collect();
-        let mut recent: Vec<&Game> = games
-            .iter()
-            .copied()
-            .filter(|game| game.last_played > 0)
-            .collect();
-        recent.sort_by(|a, b| {
-            b.last_played
-                .cmp(&a.last_played)
+        // The Home rail is the unfiltered library: every visible game appears,
+        // and the most recently played ones move to the front automatically
+        // after each launch.
+        games.sort_by(|a, b| {
+            (b.last_played > 0)
+                .cmp(&(a.last_played > 0))
+                .then_with(|| b.last_played.cmp(&a.last_played))
+                .then_with(|| b.is_favorite().cmp(&a.is_favorite()))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        let mut favorites: Vec<&Game> = games
-            .iter()
-            .copied()
-            .filter(|game| game.is_favorite())
-            .collect();
-        favorites.sort_by_cached_key(|game| game.name.to_lowercase());
-        let mut added: Vec<&Game> = std::mem::take(&mut games);
-        added.sort_by(|a, b| {
-            b.added
-                .cmp(&a.added)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        games.into_iter().map(|game| game.id.clone()).collect()
+    }
 
-        let mut out = Vec::with_capacity(count);
-        for game in recent.into_iter().chain(favorites).chain(added) {
-            if out.len() >= count {
-                break;
-            }
-            if !out.iter().any(|id: &String| id == &game.id) {
-                out.push(game.id.clone());
-            }
+    /// Maps the horizontal viewport to card indices. All cards exist as cheap
+    /// widgets so the rail can show the whole library, but only the ones near
+    /// the viewport ask the thumbnail pool for a cover.
+    fn schedule_load_visible(&self, bp: &Rc<BigPicture>) {
+        if self.load_source.borrow().is_some() {
+            return;
         }
-        out
+        let weak = Rc::downgrade(bp);
+        let source = glib::timeout_add_local_once(Duration::from_millis(16), move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            bp.home.load_source.borrow_mut().take();
+            bp.home.load_visible_covers(&bp);
+        });
+        *self.load_source.borrow_mut() = Some(source);
+    }
+
+    fn load_visible_covers(&self, bp: &Rc<BigPicture>) {
+        let total = self.cards.borrow().len();
+        if total == 0 {
+            return;
+        }
+        let adjustment = self.strip.hadjustment();
+        let page = adjustment.page_size().max(320.0);
+        let left = (adjustment.value() - page * ICON_PREFETCH_VIEWPORTS).max(0.0);
+        let right = adjustment.value() + page * (1.0 + ICON_PREFETCH_VIEWPORTS);
+        // Unselected cards define the pitch; the selected one is wider, and
+        // the generous prefetch absorbs the difference.
+        let pitch = (bp.size.get().icon_size + 10) as f64;
+        let first = ((left - 30.0) / pitch).floor().max(0.0) as usize;
+        let last = (((right - 30.0) / pitch).ceil() as usize).min(total - 1);
+        let cards = self.cards.borrow();
+        for card in cards.iter().take(last + 1).skip(first) {
+            card.load_cover(bp);
+        }
     }
 
     pub(crate) fn navigate(&self, bp: &Rc<BigPicture>, direction: Direction) {
@@ -389,7 +472,7 @@ impl Home {
         self.apply_selection(bp, index, true, false);
         if let Some(card) = self.cards.borrow().get(index) {
             card.button.grab_focus();
-            self.scroll_to(index);
+            self.scroll_to(index, !bp.reduce_motion());
         }
     }
 
@@ -435,8 +518,21 @@ impl Home {
             card.set_selected(true, animate && !bp.reduce_motion());
             if focus {
                 card.button.grab_focus();
-                self.scroll_to(index);
+                self.scroll_to(index, !bp.reduce_motion());
             }
+        }
+        if focus {
+            // The selected card grows to 2x after the focus animation; one
+            // deferred scroll keeps it fully inside the viewport afterwards.
+            let weak = Rc::downgrade(bp);
+            let selected = self.selected.clone();
+            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                if let Some(bp) = weak.upgrade()
+                    && selected.get() == index
+                {
+                    bp.home.scroll_to(index, false);
+                }
+            });
         }
         self.show_info(bp, &id);
         if bp.screen.get() == super::Screen::Home {
@@ -445,7 +541,7 @@ impl Home {
         }
     }
 
-    fn scroll_to(&self, index: usize) {
+    fn scroll_to(&self, index: usize, animate: bool) {
         let Some(card) = self.cards.borrow().get(index).cloned() else {
             return;
         };
@@ -454,17 +550,56 @@ impl Home {
         };
         let adjustment = self.strip.hadjustment();
         let left = adjustment.value();
-        let width = self.strip.width().max(1) as f64;
+        // The adjustment's page size is the actual visible viewport; the
+        // widget width can include the negative margins used to give the
+        // shadow room and would overshoot the target.
+        let width = adjustment.page_size().max(1.0);
         let right = left + width;
         let x = bounds.x() as f64;
         let card_w = bounds.width() as f64;
-        if x < left {
-            adjustment.set_value((x - 14.0).max(adjustment.lower()));
-        } else if x + card_w > right {
-            adjustment.set_value(
-                (x + card_w - width + 14.0).min(adjustment.upper() - adjustment.page_size()),
-            );
+        // Leave enough room for the ring and the 30 px shadow at the edge.
+        let margin = 34.0;
+        let target = if x < left + margin {
+            (x - margin).max(adjustment.lower())
+        } else if x + card_w > right - margin {
+            (x + card_w - width + margin).min(adjustment.upper() - adjustment.page_size())
+        } else {
+            return;
+        };
+        if animate {
+            self.animate_scroll(adjustment, target);
+        } else {
+            adjustment.set_value(target);
         }
+    }
+
+    /// Smooth horizontal glide, matching the console feel. A token cancels the
+    /// previous tween when the user moves again before it settles.
+    fn animate_scroll(&self, adjustment: gtk::Adjustment, target: f64) {
+        let token = self.scroll_token.get() + 1;
+        self.scroll_token.set(token);
+        let from = adjustment.value();
+        if (from - target).abs() < 0.5 {
+            adjustment.set_value(target);
+            return;
+        }
+        let cell = self.scroll_token.clone();
+        let mut step = 0u32;
+        const STEPS: u32 = 14;
+        glib::timeout_add_local(SCROLL_FRAME, move || {
+            if cell.get() != token {
+                return glib::ControlFlow::Break;
+            }
+            step += 1;
+            let progress = (step as f64 / STEPS as f64).min(1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            adjustment.set_value(from + (target - from) * eased);
+            if step >= STEPS {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     pub(crate) fn show_info(&self, bp: &Rc<BigPicture>, game_id: &str) {
@@ -476,11 +611,74 @@ impl Home {
     }
 
     fn show_info_inner(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool) {
+        let same = self.info_game.borrow().as_deref() == Some(game_id);
+        *self.info_game.borrow_mut() = Some(game_id.to_string());
+        if same {
+            // Restarting the same game must never leave the panel half faded.
+            self.fade_token.set(self.fade_token.get() + 1);
+            stop_animation(&self.fade);
+            *self.pending_info.borrow_mut() = None;
+            self.bottom.set_opacity(1.0);
+            self.bottom.set_margin_bottom(self.bottom_margin.get());
+            self.fill_info(bp, game_id);
+            return;
+        }
+        if !animate || bp.reduce_motion() || !self.bottom.is_mapped() {
+            self.fade_token.set(self.fade_token.get() + 1);
+            stop_animation(&self.fade);
+            *self.pending_info.borrow_mut() = None;
+            self.fill_info(bp, game_id);
+            self.bottom.set_opacity(1.0);
+            self.bottom.set_margin_bottom(self.bottom_margin.get());
+            return;
+        }
+        // Fade the previous title/metadata out, swap the content while it is
+        // invisible, then bring the new game in from slightly below.
+        *self.pending_info.borrow_mut() = Some(game_id.to_string());
+        let token = self.fade_token.get() + 1;
+        self.fade_token.set(token);
+        stop_animation(&self.fade);
+        let bottom = self.bottom.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| bottom.set_opacity(value));
+        let animation =
+            adw::TimedAnimation::new(&self.bottom, self.bottom.opacity(), 0.0, 110, target);
+        let cell = self.fade_token.clone();
+        let weak = Rc::downgrade(bp);
+        animation.connect_done(move |_| {
+            if cell.get() != token {
+                return;
+            }
+            if let Some(bp) = weak.upgrade() {
+                bp.home.commit_info(&bp);
+            }
+        });
+        animation.play();
+        *self.fade.borrow_mut() = Some(animation);
+    }
+
+    /// Applies the content prepared by the fade-out. Only called from the
+    /// animation completion, once the old labels are fully transparent.
+    fn commit_info(&self, bp: &Rc<BigPicture>) {
+        let Some(game_id) = self.pending_info.borrow_mut().take() else {
+            return;
+        };
+        self.fill_info(bp, &game_id);
+        let base = self.bottom_margin.get();
+        self.bottom.set_margin_bottom(base + 18);
+        let bottom = self.bottom.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            bottom.set_opacity(value);
+            bottom.set_margin_bottom(base + ((1.0 - value) * 18.0).round() as i32);
+        });
+        let animation = adw::TimedAnimation::new(&self.bottom, 0.0, 1.0, 240, target);
+        animation.play();
+        *self.fade.borrow_mut() = Some(animation);
+    }
+
+    fn fill_info(&self, bp: &Rc<BigPicture>, game_id: &str) {
         let Some(game) = bp.ui.state.borrow().library.game(game_id).cloned() else {
             return;
         };
-        let same = self.info_game.borrow().as_deref() == Some(game_id);
-        *self.info_game.borrow_mut() = Some(game_id.to_string());
         self.title.set_label(&game.name);
         let last = if game.last_played > 0 {
             format_timestamp(game.last_played, bp.lang())
@@ -500,98 +698,36 @@ impl Home {
         ));
         self.update_status_visuals(bp, &game);
         let paths = bp.asset_paths(game_id);
-        self.set_logo(paths.logo.as_deref());
+        self.logo
+            .set_logo(paths.logo.as_deref(), bp.reduce_motion());
         self.more.set_sensitive(true);
-
-        if same || !animate || bp.reduce_motion() {
-            self.bottom.set_opacity(1.0);
-            return;
-        }
-        self.fade.borrow_mut().take();
-        self.bottom.set_opacity(0.0);
-        let weak = self.bottom.downgrade();
-        let target = adw::CallbackAnimationTarget::new(move |value| {
-            if let Some(bottom) = weak.upgrade() {
-                bottom.set_opacity(value);
-            }
-        });
-        let animation = adw::TimedAnimation::new(&self.bottom, 0.0, 1.0, 200, target);
-        animation.play();
-        *self.fade.borrow_mut() = Some(animation);
-    }
-
-    fn set_logo(&self, path: Option<&Path>) {
-        let same = match (self.logo_path.borrow().as_deref(), path) {
-            (Some(current), Some(next)) => current == next,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        *self.logo_path.borrow_mut() = path.map(Path::to_path_buf);
-        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
-        self.logo_picture.set_file(None::<&gio::File>);
-        match path {
-            Some(path) if path.is_file() => {
-                self.logo_picture.set_file(Some(&gio::File::for_path(path)));
-            }
-            _ => {
-                self.logo_clamp.set_visible(false);
-                self.title.set_visible(true);
-            }
-        }
     }
 
     fn update_status_visuals(&self, bp: &Rc<BigPicture>, game: &Game) {
-        let lang = bp.lang();
-        let status = bp.ui.game_status(&game.id);
-        for class in [
-            "bp-status-idle",
-            "bp-status-launching",
-            "bp-status-running",
-            "bp-status-stopping",
-            "bp-status-error",
-        ] {
+        let current = bp.ui.game_status(&game.id);
+        let visual = status::visual(bp.lang(), current);
+        for class in status::CLASSES {
             self.status.remove_css_class(class);
         }
-        let (text, class, play_label, sensitive) = match status {
-            GameStatus::Idle => (
-                i18n::tr(lang, "bp_status_idle"),
-                "bp-status-idle",
-                i18n::tr(lang, "bp_play"),
-                true,
-            ),
-            GameStatus::Launching => (
-                i18n::tr(lang, "bp_status_launching"),
-                "bp-status-launching",
-                i18n::tr(lang, "bp_launching"),
-                false,
-            ),
-            GameStatus::Running => (
-                i18n::tr(lang, "bp_status_running"),
-                "bp-status-running",
-                i18n::tr(lang, "bp_running"),
-                false,
-            ),
-            GameStatus::Stopping => (
-                i18n::tr(lang, "bp_status_stopping"),
-                "bp-status-stopping",
-                i18n::tr(lang, "bp_stopping"),
-                false,
-            ),
-            GameStatus::Error => (
-                i18n::tr(lang, "bp_status_error"),
-                "bp-status-error",
-                i18n::tr(lang, "bp_play"),
-                true,
-            ),
-        };
-        self.status.add_css_class(class);
-        self.status.set_label(text);
-        self.status.set_visible(status != GameStatus::Idle);
-        self.play.set_label(play_label);
-        self.play.set_sensitive(sensitive);
+        self.status.add_css_class(visual.class);
+        self.status.set_label(visual.text);
+        let visible = !visual.idle;
+        let was_visible = self.status_visible.replace(visible);
+        self.status.set_visible(visible);
+        if !visible {
+            stop_animation(&self.status_fade);
+            self.status.set_opacity(1.0);
+        } else if !was_visible && !bp.reduce_motion() && self.status.is_mapped() {
+            stop_animation(&self.status_fade);
+            self.status.set_opacity(0.0);
+            let status = self.status.clone();
+            let target = adw::CallbackAnimationTarget::new(move |value| status.set_opacity(value));
+            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 180, target);
+            animation.play();
+            *self.status_fade.borrow_mut() = Some(animation);
+        }
+        self.play.set_label(visual.play_label);
+        self.play.set_sensitive(visual.play_enabled);
     }
 
     pub(crate) fn update_statuses(&self, bp: &Rc<BigPicture>) {
@@ -611,9 +747,9 @@ impl Home {
             }
         }
         if self.info_game.borrow().as_deref() == Some(game_id) {
-            self.set_logo(paths.logo.as_deref());
+            self.logo
+                .set_logo(paths.logo.as_deref(), bp.reduce_motion());
         }
-        let _ = bp;
     }
 
     pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
@@ -636,7 +772,7 @@ impl Home {
             if card.game_id().as_deref() == Some(game_id) {
                 card.reload(bp, &game, size.icon_size);
                 if let Some(icon) = bp.asset_paths(game_id).icon {
-                    card.apply_icon(&icon);
+                    card.set_asset_icon(&icon);
                 }
             }
         }
@@ -647,13 +783,16 @@ impl Home {
 
     fn clear_info(&self) {
         *self.info_game.borrow_mut() = None;
+        *self.pending_info.borrow_mut() = None;
+        self.fade_token.set(self.fade_token.get() + 1);
+        stop_animation(&self.fade);
         self.title.set_label("");
         self.meta.set_label("");
         self.status.set_visible(false);
-        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
-        self.logo_picture.set_file(None::<&gio::File>);
-        self.logo_clamp.set_visible(false);
-        self.title.set_visible(true);
-        *self.logo_path.borrow_mut() = None;
+        self.status_visible.set(false);
+        stop_animation(&self.status_fade);
+        self.status.set_opacity(1.0);
+        self.logo.set_logo(None, true);
+        self.bottom.set_opacity(1.0);
     }
 }

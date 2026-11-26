@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS5ish CSS — demo</title>
+<link rel="stylesheet" href="./ps5ish.css">
+<style>
+  /* cover fittizie: sostituisci con le tue immagini */
+  .cover-1 { background: linear-gradient(160deg,#2b5876,#4e4376); }
+  .cover-2 { background: linear-gradient(160deg,#141e30,#243b55); }
+  .cover-3 { background: linear-gradient(160deg,#42275a,#734b6d); }
+  .cover-4 { background: linear-gradient(160deg,#0f2027,#2c5364); }
+  .cover-5 { background: linear-gradient(160deg,#3a1c71,#d76d77); }
+  .cover-6 { background: linear-gradient(160deg,#1f4037,#99f2c8); }
+  .ps5-tile { display: block; }
+</style>
+</head>
+<body class="ps5-screen">
+
+  <header class="ps5-topbar">
+    <strong style="letter-spacing:.02em">PS5ish</strong>
+    <span style="margin-left:auto;opacity:.7">Demo CSS · ← → per navigare · Invio per aprire</span>
+  </header>
+
+  <main class="ps5-row" id="row">
+    <button class="ps5-tile is-focused" data-title="Astro Bot" aria-label="Astro Bot">
+      <span class="ps5-tile__cover cover-1"></span>
+      <span class="ps5-tile__title">Astro Bot</span>
+    </button>
+    <button class="ps5-tile" data-title="God of War Ragnarök" aria-label="God of War Ragnarök">
+      <span class="ps5-tile__cover cover-2"></span>
+      <span class="ps5-tile__title">God of War Ragnarök</span>
+    </button>
+    <button class="ps5-tile" data-title="Spider-Man 2" aria-label="Spider-Man 2">
+      <span class="ps5-tile__cover cover-3"></span>
+      <span class="ps5-tile__title">Spider-Man 2</span>
+    </button>
+    <button class="ps5-tile" data-title="Gran Turismo 7" aria-label="Gran Turismo 7">
+      <span class="ps5-tile__cover cover-4"></span>
+      <span class="ps5-tile__title">Gran Turismo 7</span>
+    </button>
+    <button class="ps5-tile" data-title="Returnal" aria-label="Returnal">
+      <span class="ps5-tile__cover cover-5"></span>
+      <span class="ps5-tile__title">Returnal</span>
+    </button>
+    <button class="ps5-tile" data-title="Ghost of Tsushima" aria-label="Ghost of Tsushima">
+      <span class="ps5-tile__cover cover-6"></span>
+      <span class="ps5-tile__title">Ghost of Tsushima</span>
+    </button>
+  </main>
+
+  <section class="ps5-details" id="details">
+    <h2 class="ps5-details__title" id="detailsTitle">Astro Bot</h2>
+    <button class="ps5-details__play" id="play">▶ Gioca</button>
+  </section>
+
+<script>
+  const tiles = [...document.querySelectorAll('.ps5-tile')];
+  const detailsTitle = document.getElementById('detailsTitle');
+  let index = 0;
+
+  function select(next) {
+    tiles[index].classList.remove('is-focused');
+    index = (next + tiles.length) % tiles.length;
+    const tile = tiles[index];
+    tile.classList.add('is-focused');
+    tile.focus({ preventScroll: true });
+    tile.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    detailsTitle.textContent = tile.dataset.title;
+  }
+
+  tiles.forEach((tile, i) => {
+    tile.addEventListener('mouseenter', () => {
+      if (i !== index) select(i);
+    });
+    tile.addEventListener('focus', () => {
+      if (i !== index) select(i);
+    });
+    tile.addEventListener('click', () => {
+      tile.classList.add('is-pressed');
+      setTimeout(() => tile.classList.remove('is-pressed'), 160);
+    });
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); select(index + 1); }
+    if (e.key === 'ArrowLeft')  { e.preventDefault(); select(index - 1); }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      tiles[index].click();
+    }
+  });
+</script>
+</body>
+</html>

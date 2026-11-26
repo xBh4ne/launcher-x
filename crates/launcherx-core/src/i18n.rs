@@ -908,14 +908,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Scales the cards in Big Picture only",
             It => "Ridimensiona le card solo in Big Picture",
         },
-        "bp_recent_count" => match lang {
-            En => "Games in the home strip",
-            It => "Giochi nella barra Home",
-        },
-        "bp_recent_count_sub" => match lang {
-            En => "How many icons appear on the Big Picture home screen",
-            It => "Quanti giochi compaiono nella schermata Home di Big Picture",
-        },
         "bp_open_preferences" => match lang {
             En => "Open full preferences",
             It => "Apri preferenze complete",
@@ -927,6 +919,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_hint_browser" => match lang {
             En => "A Details · B Back · X Favorite · Y Search · LT/RT Filter · LB/RB Section",
             It => "A Dettagli · B Indietro · X Preferito · Y Cerca · LT/RT Filtro · LB/RB Sezione",
+        },
+        "bp_hint_favorites" => match lang {
+            En => "A Details · B Back · X Favorite · Y Search · LB/RB Section",
+            It => "A Dettagli · B Indietro · X Preferito · Y Cerca · LB/RB Sezione",
         },
         "bp_hint_search" => match lang {
             En => "Type to search · Down results · B Back",

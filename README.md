@@ -58,16 +58,18 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   the pencil button opens the editor. The row itself is not clickable, so the
   action buttons always work.
 - **Big Picture** mode: a PS5-inspired, fullscreen, controller-first
-  presentation of the same library. The home screen uses a horizontal game icon
-  rail, a full-bleed SteamGridDB hero, a transparent title logo and a compact
-  Play pill; the library, favorites, search and detail screens share the same
-  backend. Heroes, logos and square icons are downloaded on demand, cached under
-  `data/artwork` and never block the UI thread. It is available from the
-  header, the main menu, `Ctrl+B` or `--big-picture`. Controllers are read from
-  the Linux joystick API (hot-plug, dead zone, repeat, D-pad and left stick);
-  keyboard and mouse work everywhere. Big Picture preferences (auto-start,
-  dynamic background, dimming, cover size, reduced motion, home strip size) are
-  saved in `config.json`.
+  presentation of the same library. The home screen shows an unfiltered
+  horizontal rail with every game (most recently played first), a full-bleed
+  SteamGridDB hero, a transparent title logo and a compact Play pill; the left
+  side of the home hero sits behind a real blurred glass sheet so the title and
+  Play action stand out. The library, favorites, search and detail screens share
+  the same backend, and source filters live only in the library. Heroes, logos
+  and square icons are downloaded on demand, cached under `data/artwork` and
+  never block the UI thread. It is available from the header, the main menu,
+  `Ctrl+B` or `--big-picture`. Controllers are read from the Linux joystick API
+  (hot-plug, dead zone, repeat, D-pad and left stick); keyboard and mouse work
+  everywhere. Big Picture preferences (auto-start, dynamic background, dimming,
+  cover size, reduced motion) are saved in `config.json`.
 - Preferences for a **cover size slider**, **UI language** (English/Italian,
   auto-detected from the system locale), global Proton, global environment
   variables, WINEPREFIX parent folder for local games and optional automatic
@@ -241,6 +243,11 @@ All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
   import, SteamGridDB usage and animated cover rendering.
 - [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) and
   Valve's Proton for running Windows games.
+- [PS5ish](https://github.com/davidkgriggs/PS5ish) by davidkgriggs — PS5 UI
+  reference for Big Picture (focus, press pulse, rotating ring and title
+  timings). MIT; see `third_party/ps5ish/LICENSE`. The Sony artwork and
+  PlayStation4 font vendored under `third_party/ps5ish/assets` are **not**
+  MIT-licensed and are not included in the compiled binary.
 
 ## License
 

@@ -22,7 +22,6 @@ pub(crate) struct SettingsPage {
     reduce: gtk::Switch,
     dim: gtk::Scale,
     cover_scale: gtk::Scale,
-    recent: adw::SpinRow,
     controller_row: adw::ActionRow,
     open_preferences: gtk::Button,
     controls: Vec<gtk::Widget>,
@@ -84,13 +83,7 @@ impl SettingsPage {
             0.01,
             1.0,
         );
-        let recent = adw::SpinRow::with_range(4.0, 24.0, 1.0);
-        recent.set_title(i18n::tr(lang, "bp_recent_count"));
-        recent.set_subtitle(i18n::tr(lang, "bp_recent_count_sub"));
-        recent.set_value(10.0);
-        group.add(&recent);
         preferences.add(&group);
-
         let controller_group = adw::PreferencesGroup::builder()
             .title(i18n::tr(lang, "bp_controller"))
             .build();
@@ -135,7 +128,6 @@ impl SettingsPage {
             dim.clone().upcast(),
             reduce.clone().upcast(),
             cover_scale.clone().upcast(),
-            recent.clone().upcast(),
             open.clone().upcast(),
         ];
 
@@ -146,7 +138,6 @@ impl SettingsPage {
             reduce,
             dim,
             cover_scale,
-            recent,
             controller_row,
             open_preferences: open,
             controls,
@@ -255,25 +246,6 @@ impl SettingsPage {
         }
         {
             let weak = Rc::downgrade(bp);
-            let loading = self.loading.clone();
-            self.recent.connect_value_notify(move |row| {
-                if loading.get() {
-                    return;
-                }
-                let Some(bp) = weak.upgrade() else {
-                    return;
-                };
-                bp.ui.state.borrow_mut().settings.big_picture_recent_count =
-                    row.value().round() as usize;
-                bp.ui.schedule_save_settings();
-                bp.home.mark_dirty();
-                if bp.screen.get() == super::Screen::Home {
-                    bp.home.rebuild(&bp);
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(bp);
             self.open_preferences.connect_clicked(move |_| {
                 if let Some(bp) = weak.upgrade() {
                     crate::dialogs::open_settings(bp.ui.clone());
@@ -291,7 +263,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn refresh(&self, bp: &Rc<BigPicture>) {
-        let (auto_start, dynamic, reduce, dim, cover_scale, recent) = {
+        let (auto_start, dynamic, reduce, dim, cover_scale) = {
             let state = bp.ui.state.borrow();
             let settings = &state.settings;
             (
@@ -300,7 +272,6 @@ impl SettingsPage {
                 settings.big_picture_reduce_motion,
                 settings.big_picture_background_dim,
                 settings.big_picture_cover_scale,
-                settings.big_picture_recent_count,
             )
         };
         self.loading.set(true);
@@ -309,7 +280,6 @@ impl SettingsPage {
         self.reduce.set_active(reduce);
         self.dim.set_value(dim);
         self.cover_scale.set_value(cover_scale);
-        self.recent.set_value(recent as f64);
         self.loading.set(false);
         self.set_controller_status(&bp.controller_status());
     }
@@ -365,15 +335,6 @@ impl SettingsPage {
                             0.02
                         };
                         scale.set_value(scale.value() + step);
-                    } else if focus == self.recent.clone().upcast::<gtk::Widget>()
-                        || focus.is_ancestor(&self.recent)
-                    {
-                        let step = if direction == Direction::Left {
-                            -1.0
-                        } else {
-                            1.0
-                        };
-                        self.recent.set_value(self.recent.value() + step);
                     } else if let Some(spin) = focus.downcast_ref::<gtk::SpinButton>() {
                         let step = if direction == Direction::Left {
                             -1.0

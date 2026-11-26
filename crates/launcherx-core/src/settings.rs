@@ -114,8 +114,6 @@ pub struct Settings {
     pub big_picture_background_dim: f64,
     /// Disable the short selection/background animations.
     pub big_picture_reduce_motion: bool,
-    /// Number of games shown in each Big Picture home row.
-    pub big_picture_recent_count: usize,
     /// Open the Big Picture interface as soon as the window appears.
     pub big_picture_auto_start: bool,
 }
@@ -149,7 +147,6 @@ impl Default for Settings {
             big_picture_dynamic_background: true,
             big_picture_background_dim: 0.75,
             big_picture_reduce_motion: false,
-            big_picture_recent_count: 10,
             big_picture_auto_start: false,
         }
     }
@@ -392,7 +389,6 @@ mod tests {
         assert!(loaded.settings.big_picture_dynamic_background);
         assert!(!loaded.settings.big_picture_auto_start);
         assert!(!loaded.settings.big_picture_reduce_motion);
-        assert_eq!(loaded.settings.big_picture_recent_count, 10);
         assert_eq!(loaded.settings.big_picture_cover_scale, 1.0);
         assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
     }

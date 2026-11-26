@@ -1,0 +1,337 @@
+/* ============================================================================
+   PS5ish → CSS
+   Design tokens + componenti tradotti dal tema Playnite "PS5ish" v5.0.3
+   Fonte:   https://github.com/davidkgriggs/PS5ish
+   Commit:  c0659d82058f22b98d4df0545a38904c8a2530fa (2022-11-23)
+   Licenza: MIT — Copyright (c) 2021 davidkgriggs
+            (vedi LICENSE nel repo clonato; va mantenuta in ogni copia)
+   Nota:    traduzione dei valori XAML in CSS. Non contiene codice Sony.
+   ============================================================================ */
+
+/* ---------------------------------------------------------------- TOKENS -- */
+:root {
+  /* Palette — source/Constants.xaml */
+  --ps-bg:              #171717;
+  --ps-bg-sub:          #16171b;
+  --ps-bg-store:        #1b1c20;
+  --ps-surface:         #222328;   /* ControlBackgroundColor */
+  --ps-surface-dark:    #303030;
+  --ps-surface-light:   #e0e0e0;
+
+  --ps-text:            #f5f5f5;
+  --ps-text-dark:       #282828;
+
+  --ps-selection:       #737586;   /* SelectionBrush */
+  --ps-selection-light: #8d919d;   /* SelectionLightColor */
+  --ps-overlay:         rgba(0, 0, 0, .73);   /* XAML #BB000000 = ARGB */
+
+  --ps-border-dark:     #2a3039;               /* XAML #802a3039, alpha 0x80 */
+  --ps-border-light:    #a2899d;               /* XAML #a2899d (RRGGBB) */
+  --ps-border-bright:   #dbbda1;
+  --ps-accent-ps:       #0f42d7;
+
+  /* Gradienti — source/Constants.xaml */
+  --ps-grad-main:  linear-gradient(225deg, #090c13 0%, #181a1e 90%);
+  --ps-grad-top:   linear-gradient(90deg,  #141e30 0%, #181a1e 100%);
+  --ps-grad-bottom:linear-gradient(90deg,  #141e30 0%, #181a1e 100%);
+  --ps-grad-card:  linear-gradient(180deg, rgba(0,0,0,.10) 0%, rgba(0,0,0,.60) 90%);
+  --ps-grad-details: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.95) 90%);
+  --ps-grad-ring:  conic-gradient(from var(--ps-ring-angle, 0deg),
+                      var(--ps-border-dark) 0%,
+                      var(--ps-border-light) 40%,
+                      var(--ps-border-bright) 70%,
+                      var(--ps-border-dark) 100%);
+
+  /* Forme */
+  --ps-radius-card:   20px;   /* CornerRadius dei tile */
+  --ps-radius-single: 18px;   /* variante single-row */
+  --ps-radius-lg:     25px;   /* --CornerRadius */
+  --ps-radius-sm:     10px;
+
+  /* Tipografia — font reali del tema */
+  --ps-font:        "Segoe UI", "Lato", system-ui, -apple-system, sans-serif;
+  --ps-font-light:  300;
+  --ps-font-display:"Lato", "Segoe UI", system-ui, sans-serif;
+  --ps-fs-sm: 18px;
+  --ps-fs:    22px;
+  --ps-fs-md: 26px;
+  --ps-fs-lg: 30px;
+  --ps-fs-xl: 36px;
+  --ps-fs-2xl:72px;
+
+  /* Tempi e curve — desunti dagli Storyboard XAML */
+  --ps-dur-press:   75ms;    /* click pulse 1 → 1.5 → 1 */
+  --ps-dur-in:     100ms;    /* focus in 1 → 1.06 */
+  --ps-dur-out:    200ms;    /* focus out 1.06 → 1 */
+  --ps-dur-base:   200ms;
+  --ps-dur-slow:   300ms;
+  --ps-dur-intro: 1000ms;
+  --ps-ease:       cubic-bezier(.22, .61, .36, 1);
+  --ps-ease-out:   cubic-bezier(.16, 1, .3, 1);
+
+  /* Layout (design nativo 1920×1080) */
+  --ps-design-w: 1920px;
+  --ps-design-h: 1080px;
+  --ps-tile:     220px;      /* dimensione tile, regolabile */
+  --ps-gap:      28px;
+}
+
+@property --ps-ring-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* ------------------------------------------------------------- ANIMAZIONI -- */
+@keyframes ps5-focus-in  { from { transform: scale(1); }    to { transform: scale(1.06); } }
+@keyframes ps5-focus-out { from { transform: scale(1.06); } to { transform: scale(1); } }
+
+/* click "pulse" del tema: 1 → 1.5 → 1 in 75ms per tratta */
+@keyframes ps5-press {
+  0%   { transform: scale(1); }
+  50%  { transform: scale(1.5); }
+  100% { transform: scale(1); }
+}
+
+/* bordo gradiente che ruota: 0 → 359deg in 4s, infinito */
+@keyframes ps5-ring-spin { to { --ps-ring-angle: 359deg; } }
+
+@keyframes ps5-fade-in  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ps5-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* riflesso sulla cover: #00ffffff → #33ffffff in 1.5s, auto-reverse */
+@keyframes ps5-shimmer {
+  0%, 100% { opacity: 0; }
+  15%      { opacity: 1; }
+  30%      { opacity: 0; }
+}
+
+/* pannello titolo che si apre: height 0 → 120px in 200ms */
+@keyframes ps5-title-reveal {
+  from { height: 0;     opacity: 0; }
+  to   { height: 120px; opacity: 1; }
+}
+
+@keyframes ps5-intro-fade {
+  from { opacity: 0; transform: scale(1.04); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* ------------------------------------------------------------- COMPONENTI -- */
+.ps5-screen {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  overflow: hidden;
+  font-family: var(--ps-font);
+  color: var(--ps-text);
+  background: var(--ps-grad-main);
+}
+
+/* vignettatura radiale del tema (origin 90% 40%) */
+.ps5-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(60% 60% at 90% 40%,
+              rgba(0,0,0,0) 0%, rgba(0,0,0,.25) 50%, rgba(0,0,0,.4) 100%);
+}
+
+.ps5-topbar,
+.ps5-bottombar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: 80px;
+  padding: 0 48px;
+  background: var(--ps-grad-top);
+  font-size: var(--ps-fs-sm);
+}
+
+.ps5-row {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ps-gap);
+  padding: 48px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ps5-row::-webkit-scrollbar { display: none; }
+
+/* --- Tile gioco ---------------------------------------------------------- */
+.ps5-tile {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--ps-tile);
+  aspect-ratio: 1 / 1;
+  border: 0;
+  padding: 0;
+  border-radius: var(--ps-radius-card);
+  background: #000;
+  color: inherit;
+  cursor: pointer;
+  outline: none;
+  transform: scale(1);
+  /* focus-out: 1.06 → 1 in 200ms */
+  transition: transform var(--ps-dur-out) var(--ps-ease),
+              box-shadow var(--ps-dur-out) var(--ps-ease);
+}
+
+.ps5-tile__cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+/* focus: 1 → 1.06 in 100ms */
+.ps5-tile:hover,
+.ps5-tile:focus-visible,
+.ps5-tile.is-focused {
+  transform: scale(1.06);
+  transition-duration: var(--ps-dur-in);
+  z-index: 3;
+}
+
+/* anello gradiente ruotante (3px, inset -6px, 4s) */
+.ps5-tile::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  padding: 3px;
+  border-radius: calc(var(--ps-radius-card) + 6px);
+  background: var(--ps-grad-ring);
+  opacity: 0;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+          mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+          mask-composite: exclude;
+  transition: opacity var(--ps-dur-slow) var(--ps-ease-out);
+}
+
+.ps5-tile:hover::after,
+.ps5-tile:focus-visible::after,
+.ps5-tile.is-focused::after {
+  opacity: 1;
+  animation: ps5-ring-spin 4s linear infinite;
+}
+
+/* riflesso diagonale */
+.ps5-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(115deg,
+              rgba(255,255,255,0) 30%,
+              rgba(255,255,255,.20) 50%,
+              rgba(255,255,255,0) 70%);
+  opacity: 0;
+}
+.ps5-tile:hover::before,
+.ps5-tile:focus-visible::before,
+.ps5-tile.is-focused::before {
+  animation: ps5-shimmer 7.5s var(--ps-ease) infinite;
+}
+
+.ps5-tile.is-pressed { animation: ps5-press 150ms var(--ps-ease); }
+
+/* --- Pannello titolo ----------------------------------------------------- */
+.ps5-tile__title {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 0;
+  padding: 0 20px;
+  overflow: hidden;
+  border-radius: 0 0 var(--ps-radius-card) var(--ps-radius-card);
+  background: linear-gradient(0deg, rgba(0,0,0,.95) 0%, rgba(0,0,0,0) 100%);
+  font-family: var(--ps-font-display);
+  font-size: var(--ps-fs-md);
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ps5-tile:hover .ps5-tile__title,
+.ps5-tile:focus-visible .ps5-tile__title,
+.ps5-tile.is-focused .ps5-tile__title {
+  animation: ps5-title-reveal var(--ps-dur-base) var(--ps-ease-out) forwards;
+}
+
+/* --- Card dettaglio ------------------------------------------------------ */
+.ps5-details {
+  position: absolute;
+  bottom: 0;
+  left: 200px;
+  width: min(760px, 60vw);
+  padding: 28px 32px;
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-grad-details);
+  animation: ps5-fade-in var(--ps-dur-slow) var(--ps-ease-out);
+}
+
+.ps5-details__title {
+  margin: 0 0 8px;
+  font-family: var(--ps-font-display);
+  font-size: var(--ps-fs-xl);
+  font-weight: 600;
+}
+
+.ps5-details__play {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 28px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ps-selection);
+  color: #fff;
+  font-family: var(--ps-font-display);
+  font-size: var(--ps-fs-lg);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background var(--ps-dur-in) var(--ps-ease),
+              transform var(--ps-dur-in) var(--ps-ease);
+}
+.ps5-details__play:hover { background: var(--ps-selection-light); transform: scale(1.04); }
+.ps5-details__play:active { animation: ps5-press 150ms var(--ps-ease); }
+
+/* intro / boot screen */
+.ps5-intro {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #000;
+  z-index: 100;
+  animation: ps5-intro-fade var(--ps-dur-intro) var(--ps-ease-out);
+}
+
+/* --------------------------------------------------------------- A11Y ---- */
+@media (prefers-reduced-motion: reduce) {
+  .ps5-tile,
+  .ps5-tile::after,
+  .ps5-tile::before,
+  .ps5-tile__title,
+  .ps5-details,
+  .ps5-details__play,
+  .ps5-intro {
+    animation: none !important;
+    transition: none !important;
+  }
+  .ps5-tile:hover,
+  .ps5-tile:focus-visible,
+  .ps5-tile.is-focused { transform: none; }
+}

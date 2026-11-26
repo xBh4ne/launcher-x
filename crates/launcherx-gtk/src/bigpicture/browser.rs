@@ -20,7 +20,7 @@ use launcherx_core::i18n::{self, Lang};
 use crate::app::Filter;
 use crate::gamepad::Direction;
 
-use super::cards::Card;
+use super::cards::{Card, FOCUS_SCALE};
 use super::{BigPicture, BpSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,6 +66,7 @@ pub(crate) struct Browser {
     search: gtk::SearchEntry,
     sort_button: gtk::Button,
     chips: [gtk::ToggleButton; 5],
+    chips_row: gtk::Box,
     updating_chips: Cell<bool>,
     scroller: gtk::ScrolledWindow,
     rows_box: gtk::Box,
@@ -89,6 +90,7 @@ pub(crate) struct Browser {
     pool: RefCell<Vec<Rc<Card>>>,
     last_range: Cell<(usize, usize)>,
     render_source: RefCell<Option<glib::SourceId>>,
+    scroll_token: Cell<u64>,
     dirty: Cell<bool>,
     weak_bp: RefCell<Option<std::rc::Weak<BigPicture>>>,
 }
@@ -196,7 +198,12 @@ impl Browser {
             .build();
         empty_box.append(&empty);
 
-        let grid_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        let grid_stack = gtk::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(200)
+            .build();
         grid_stack.add_named(&scroller, Some("results"));
         grid_stack.add_named(&empty_box, Some("empty"));
         page.append(&grid_stack);
@@ -208,6 +215,7 @@ impl Browser {
             search,
             sort_button,
             chips,
+            chips_row,
             updating_chips: Cell::new(false),
             scroller,
             rows_box,
@@ -231,6 +239,7 @@ impl Browser {
             pool: RefCell::new(Vec::new()),
             last_range: Cell::new((usize::MAX, usize::MAX)),
             render_source: RefCell::new(None),
+            scroll_token: Cell::new(0),
             dirty: Cell::new(true),
             weak_bp: RefCell::new(None),
         }
@@ -341,6 +350,17 @@ impl Browser {
         self.dirty.set(true);
     }
 
+    /// Keeps the results/empty crossfade in step with the reduced-motion switch.
+    pub(crate) fn set_motion(&self, reduce: bool) {
+        self.grid_stack.set_transition_type(if reduce {
+            gtk::StackTransitionType::None
+        } else {
+            gtk::StackTransitionType::Crossfade
+        });
+        self.grid_stack
+            .set_transition_duration(if reduce { 0 } else { 200 });
+    }
+
     pub(crate) fn set_mode(&self, bp: &Rc<BigPicture>, mode: BrowserMode) {
         let changed = self.mode.get() != mode;
         if changed {
@@ -359,6 +379,9 @@ impl Browser {
             *self.query.borrow_mut() = next_query;
         }
         self.mode.set(mode);
+        // Source filters belong to the full library only; Home and Favorites
+        // always show everything (Home) or every favorite.
+        self.chips_row.set_visible(mode == BrowserMode::Library);
         self.title.set_label(match mode {
             BrowserMode::Library => i18n::tr(bp.lang(), "bp_library"),
             BrowserMode::Favorites => i18n::tr(bp.lang(), "bp_favorites"),
@@ -376,7 +399,11 @@ impl Browser {
         let previous_id = self.selected_id();
         let needle = self.query.borrow().trim().to_lowercase();
         let mode = self.mode.get();
-        let filter = self.filter.get();
+        let filter = if mode == BrowserMode::Library {
+            self.filter.get()
+        } else {
+            Filter::All
+        };
         let mut items: Vec<(String, String, i64, i64)> = {
             let state = bp.ui.state.borrow();
             state
@@ -467,8 +494,7 @@ impl Browser {
         self.unrender_all();
         let size = bp.size.get();
         let cols = self.columns_for(bp, size);
-        let card_w = size.grid_w + 28;
-        let card_h = size.grid_h + 70;
+        let (card_w, card_h) = card_metrics(size);
         self.cols.set(cols);
         self.card_w.set(card_w);
         self.card_h.set(card_h);
@@ -497,7 +523,7 @@ impl Browser {
     }
 
     fn columns_for(&self, bp: &Rc<BigPicture>, size: BpSize) -> i32 {
-        let card_w = size.grid_w + 28;
+        let (card_w, _) = card_metrics(size);
         let available = if self.scroller.width() > 1 {
             self.scroller.width()
         } else {
@@ -509,8 +535,7 @@ impl Browser {
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
         let size = bp.size.get();
         let cols = self.columns_for(bp, size);
-        let card_w = size.grid_w + 28;
-        let card_h = size.grid_h + 70;
+        let (card_w, card_h) = card_metrics(size);
         if cols == self.cols.get() && card_w == self.card_w.get() && card_h == self.card_h.get() {
             return;
         }
@@ -582,7 +607,7 @@ impl Browser {
         self.selected_by_mode
             .borrow_mut()
             .insert(self.mode.get(), id.clone());
-        self.scroll_to_index(index);
+        self.scroll_to_index(index, !bp.reduce_motion());
         self.render_visible(bp, true);
         self.apply_selection_classes(!bp.reduce_motion() && focus);
         if focus
@@ -699,7 +724,7 @@ impl Browser {
         self.updating_chips.set(false);
     }
 
-    fn scroll_to_index(&self, index: usize) {
+    fn scroll_to_index(&self, index: usize, animate: bool) {
         let cols = self.cols.get().max(1) as usize;
         let row = index / cols;
         let row_top = row as f64 * (self.card_h.get() + ROW_GAP) as f64;
@@ -707,14 +732,46 @@ impl Browser {
         let adjustment = self.scroller.vadjustment();
         let top = adjustment.value();
         let bottom = top + adjustment.page_size().max(1.0);
-        if row_top < top {
-            adjustment.set_value((row_top - 8.0).max(adjustment.lower()));
+        let target = if row_top < top {
+            (row_top - 8.0).max(adjustment.lower())
         } else if row_bottom > bottom {
-            adjustment.set_value(
-                (row_bottom - adjustment.page_size() + 8.0)
-                    .min(adjustment.upper() - adjustment.page_size()),
-            );
+            (row_bottom - adjustment.page_size() + 8.0)
+                .min(adjustment.upper() - adjustment.page_size())
+        } else {
+            return;
+        };
+        if animate {
+            self.animate_scroll(adjustment, target);
+        } else {
+            adjustment.set_value(target);
         }
+    }
+
+    fn animate_scroll(&self, adjustment: gtk::Adjustment, target: f64) {
+        let token = self.scroll_token.get() + 1;
+        self.scroll_token.set(token);
+        let from = adjustment.value();
+        if (from - target).abs() < 0.5 {
+            adjustment.set_value(target);
+            return;
+        }
+        let cell = self.scroll_token.clone();
+        let mut step = 0u32;
+        const STEPS: u32 = 12;
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            if cell.get() != token {
+                return glib::ControlFlow::Break;
+            }
+            step += 1;
+            let progress = (step as f64 / STEPS as f64).min(1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            adjustment.set_value(from + (target - from) * eased);
+            if step >= STEPS {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn render_visible(&self, bp: &Rc<BigPicture>, force: bool) {
@@ -836,7 +893,7 @@ impl Browser {
         for cards in self.rendered.borrow().values() {
             for card in cards {
                 if let Some(id) = card.game_id() {
-                    card.set_status(lang, bp.ui.game_status(&id));
+                    card.set_status(lang, bp.ui.game_status(&id), bp.reduce_motion());
                 }
             }
         }
@@ -868,4 +925,12 @@ impl Browser {
             }
         }
     }
+}
+
+/// Card footprint at the current size: the scale-1.06 slot plus the card
+/// button padding (8 px per side).
+fn card_metrics(size: BpSize) -> (i32, i32) {
+    let width = (size.grid_w as f64 * FOCUS_SCALE).round() as i32 + 16;
+    let height = (size.grid_h as f64 * FOCUS_SCALE).round() as i32 + 16;
+    (width, height)
 }

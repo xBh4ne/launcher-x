@@ -100,6 +100,12 @@ pub enum Job {
         generation: u64,
         path: Option<PathBuf>,
     },
+    /// A heavily blurred copy of the hero, used by the Home glass panel.
+    HomeBlur {
+        game_id: String,
+        generation: u64,
+        path: Option<PathBuf>,
+    },
     /// SteamGridDB hero/logo/icon assets were resolved (or failed).
     Artwork {
         game_id: String,

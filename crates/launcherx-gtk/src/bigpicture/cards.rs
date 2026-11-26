@@ -2,33 +2,54 @@
 
 //! Cover cards shared by the Big Picture home carousels and grid.
 //!
-//! A card owns a fixed-size slot and a small pool of signals. Grid rows rebind
-//! cards while scrolling, so binding must be cheap: only the label, the
-//! favorite marker and a thumbnail request change, while the widget tree stays
-//! alive.
+//! Geometry and timings come from the vendored PS5ish theme:
+//! `third_party/ps5ish/source/DerivedStyles/ListGameItemStyle.xaml`
+//! (focus 1 -> 1.06 in 100 ms, out in 200 ms, press pulse 1 -> 1.5 -> 1 in
+//! 75 ms per leg, title reveal 0 -> 120 px in 200 ms, origin 0.5 / 0.1) and
+//! `third_party/ps5ish/ps5ish.css` (token names and curves).
+//!
+//! GTK has no CSS `transform`, so the scale is applied by resizing and moving
+//! the artwork inside a fixed slot. The rotating gradient ring lives in
+//! `ring.rs` for the same reason.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gtk::prelude::*;
+use adw::prelude::*;
 
-use launcherx_core::i18n::{self, Lang};
+use launcherx_core::i18n::Lang;
 use launcherx_core::model::Game;
 
 use crate::app::GameStatus;
 use crate::jobs::CoverTarget;
 
 use super::BigPicture;
+use super::layers::stop_animation;
+use super::ring::SelectionRing;
 
-/// Extra room around the cover. The selected card shrinks this inset to zero,
-/// which makes the cover grow without moving any other card in the row.
-const MAX_INSET: f64 = 6.0;
-const ZOOM_STEPS: u32 = 8;
-const ZOOM_FRAME: Duration = Duration::from_millis(18);
-const CAPTION_HEIGHT: i32 = 28;
-const CAPTION_GAP: i32 = 8;
+/// `--ps-dur-in` / `--ps-dur-out`.
+const FOCUS_IN_MS: u64 = 100;
+const FOCUS_OUT_MS: u64 = 200;
+/// `ps5-press`: 1 -> 1.5 -> 1, 75 ms per leg.
+const PRESS_MS: u64 = 75;
+const PRESS_SCALE: f64 = 1.5;
+/// Focus scale from `FocusedOn` / `FocusedOff`.
+pub(crate) const FOCUS_SCALE: f64 = 1.06;
+/// The Home rail is modular: an unselected card takes exactly 1x, the selected
+/// one grows to 2x and the row reflows around it. Vertical room is still
+/// reserved for the focused height by the rail itself.
+pub(crate) const ICON_FOCUS_SCALE: f64 = 2.0;
+/// Headroom for the click pulse above the focused size.
+const ICON_MAX_SCALE: f64 = 2.2;
+/// Title reveal: height 0 -> 120 px in 200 ms on a 1920x1080 design.
+const TITLE_MS: u64 = 200;
+const TITLE_HEIGHT: f64 = 120.0;
+const TITLE_REFERENCE_WIDTH: f64 = 198.0;
+/// `RenderTransformOrigin="0.5,0.1"`.
+const SCALE_ORIGIN_Y: f64 = 0.1;
+const FRAME: Duration = Duration::from_millis(16);
 
 pub(crate) struct Card {
     pub(crate) button: gtk::Button,
@@ -38,16 +59,24 @@ pub(crate) struct Card {
     status: gtk::Box,
     status_label: gtk::Label,
     favorite: gtk::Image,
-    name: gtk::Label,
+    title: gtk::Box,
+    title_label: gtk::Label,
+    ring: SelectionRing,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     base_w: Cell<i32>,
     base_h: Cell<i32>,
     slot_w: Cell<i32>,
     slot_h: Cell<i32>,
-    inset: Cell<f64>,
-    zoom_source: RefCell<Option<glib::SourceId>>,
+    scale: Cell<f64>,
+    title_height: Cell<f64>,
+    selected: Cell<bool>,
+    hovered: Cell<bool>,
+    motion_token: Cell<u64>,
+    title_token: Cell<u64>,
+    last_pulse: Cell<Option<Instant>>,
     last_status: Cell<GameStatus>,
+    status_fade: RefCell<Option<adw::TimedAnimation>>,
     bound_key: RefCell<Option<(String, i32, i32)>>,
 }
 
@@ -58,17 +87,10 @@ impl Card {
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .build();
-        let box_ = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(CAPTION_GAP)
-            .halign(gtk::Align::Start)
-            .valign(gtk::Align::Start)
-            .build();
-
         let slot = gtk::Fixed::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
-            .overflow(gtk::Overflow::Hidden)
+            .overflow(gtk::Overflow::Visible)
             .css_classes(["bp-cover-slot"])
             .build();
 
@@ -119,24 +141,41 @@ impl Card {
             .css_classes(["bp-favorite"])
             .build();
 
-        slot.put(&picture, MAX_INSET, MAX_INSET * 1.5);
-        slot.put(&placeholder, 0.0, 0.0);
-        slot.put(&status, 0.0, 0.0);
-        slot.put(&favorite, 0.0, 0.0);
-        box_.append(&slot);
-
-        let name = gtk::Label::builder()
+        // Title panel from the theme: a bottom gradient that grows from zero
+        // height to 120 px while the tile is focused/hovered.
+        let title_label = gtk::Label::builder()
             .label("")
             .xalign(0.0)
             .halign(gtk::Align::Start)
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::End)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .lines(1)
-            .height_request(CAPTION_HEIGHT)
-            .css_classes(["bp-card-name"])
+            .margin_start(20)
+            .margin_end(10)
+            .margin_bottom(20)
+            .css_classes(["bp-card-title-label"])
             .build();
-        box_.append(&name);
-        button.set_child(Some(&box_));
+        let title = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .overflow(gtk::Overflow::Hidden)
+            .visible(false)
+            .css_classes(["bp-card-title"])
+            .build();
+        let title_spacer = gtk::Box::builder().vexpand(true).build();
+        title.append(&title_spacer);
+        title.append(&title_label);
+
+        let ring = SelectionRing::new(26.0);
+
+        slot.put(&picture, 0.0, 0.0);
+        slot.put(&placeholder, 0.0, 0.0);
+        slot.put(&title, 0.0, 0.0);
+        slot.put(&status, 0.0, 0.0);
+        slot.put(&favorite, 0.0, 0.0);
+        slot.put(&ring.area, 0.0, 0.0);
+        button.set_child(Some(&slot));
         button.set_focus_on_click(true);
 
         let card = Rc::new(Self {
@@ -147,16 +186,24 @@ impl Card {
             status,
             status_label,
             favorite,
-            name,
+            title,
+            title_label,
+            ring,
             game_id: RefCell::new(None),
             generation: Cell::new(0),
             base_w: Cell::new(180),
             base_h: Cell::new(270),
-            slot_w: Cell::new(192),
-            slot_h: Cell::new(288),
-            inset: Cell::new(MAX_INSET),
-            zoom_source: RefCell::new(None),
+            slot_w: Cell::new(191),
+            slot_h: Cell::new(286),
+            scale: Cell::new(1.0),
+            title_height: Cell::new(0.0),
+            selected: Cell::new(false),
+            hovered: Cell::new(false),
+            motion_token: Cell::new(0),
+            title_token: Cell::new(0),
+            last_pulse: Cell::new(None),
             last_status: Cell::new(GameStatus::Idle),
+            status_fade: RefCell::new(None),
             bound_key: RefCell::new(None),
         });
         card.button.add_css_class("bp-grid-card");
@@ -171,6 +218,7 @@ impl Card {
             let Some(bp) = weak.upgrade() else {
                 return;
             };
+            card.pulse_if_idle();
             if let Some(id) = card.game_id.borrow().clone() {
                 bp.card_activated(&id);
             }
@@ -198,17 +246,28 @@ impl Card {
             let Some(bp) = weak.upgrade() else {
                 return;
             };
+            card_for_hover.hovered.set(true);
+            card_for_hover.refresh_visuals();
             if let Some(id) = card_for_hover.game_id.borrow().clone() {
                 bp.card_hover(&id);
             }
         });
         let weak = Rc::downgrade(bp);
+        let card_for_leave = self.clone();
         motion.connect_leave(move |_| {
+            card_for_leave.hovered.set(false);
+            card_for_leave.refresh_visuals();
             if let Some(bp) = weak.upgrade() {
                 bp.card_hover_end();
             }
         });
         self.button.add_controller(motion);
+
+        // `ps5-press`: click pulse 1 -> 1.5 -> 1 in 75 ms per leg.
+        let card = self.clone();
+        let press = gtk::GestureClick::new();
+        press.connect_pressed(move |_, _, _, _| card.pulse());
+        self.button.add_controller(press);
 
         let placeholder = self.placeholder.clone();
         self.picture.connect_paintable_notify(move |picture| {
@@ -230,9 +289,10 @@ impl Card {
             .is_some_and(|current| current == &key)
             && self.picture.paintable().is_some();
         *self.game_id.borrow_mut() = Some(game.id.clone());
-        self.name.set_label(&game.name);
+        self.title_label.set_label(&game.name);
+        self.button.set_tooltip_text(Some(&game.name));
         self.favorite.set_visible(game.is_favorite());
-        self.set_status(bp.lang(), bp.ui.game_status(&game.id));
+        self.set_status(bp.lang(), bp.ui.game_status(&game.id), bp.reduce_motion());
         if same {
             return;
         }
@@ -286,12 +346,14 @@ impl Card {
         self.generation.set(self.generation.get() + 1);
         self.game_id.borrow_mut().take();
         self.bound_key.borrow_mut().take();
-        self.name.set_label("");
+        self.title_label.set_label("");
         self.favorite.set_visible(false);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
         self.status.set_visible(false);
+        self.status.set_opacity(1.0);
+        stop_animation(&self.status_fade);
         self.status_label.set_label("");
         self.status.remove_css_class("bp-status-launching");
         self.status.remove_css_class("bp-status-running");
@@ -300,80 +362,192 @@ impl Card {
         self.status.add_css_class("bp-status-idle");
         self.last_status.set(GameStatus::Idle);
         self.button.remove_css_class("bp-card-selected");
-        if let Some(source) = self.zoom_source.borrow_mut().take() {
-            source.remove();
-        }
-        self.inset.set(MAX_INSET);
+        self.selected.set(false);
+        self.hovered.set(false);
+        self.motion_token.set(self.motion_token.get() + 1);
+        self.title_token.set(self.title_token.get() + 1);
+        self.title.set_visible(false);
+        self.ring.set_selected(false);
+        self.set_scale(1.0);
     }
 
-    pub(crate) fn set_selected(self: &Rc<Self>, selected: bool, animate: bool) {
-        let was_selected = self.button.has_css_class("bp-card-selected");
-        if was_selected != selected {
+    pub(crate) fn set_selected(self: &Rc<Self>, selected: bool, _animate: bool) {
+        let changed = self.selected.get() != selected;
+        self.selected.set(selected);
+        if changed {
             if selected {
                 self.button.add_css_class("bp-card-selected");
             } else {
                 self.button.remove_css_class("bp-card-selected");
             }
         }
-        let target = if selected { 0.0 } else { MAX_INSET };
-        let from = self.inset.get();
-        if (from - target).abs() < f64::EPSILON {
-            return;
-        }
-        if let Some(source) = self.zoom_source.borrow_mut().take() {
-            source.remove();
-        }
-        if !animate {
-            self.set_inset(target);
+        self.refresh_visuals();
+    }
+
+    fn active(&self) -> bool {
+        self.selected.get() || self.hovered.get()
+    }
+
+    fn refresh_visuals(self: &Rc<Self>) {
+        let target = if self.active() { FOCUS_SCALE } else { 1.0 };
+        let duration = if self.active() {
+            FOCUS_IN_MS
+        } else {
+            FOCUS_OUT_MS
+        };
+        self.animate_scale(target, duration);
+        self.ring.set_selected(self.active());
+        self.reveal_title(self.active());
+    }
+
+    fn animate_scale(self: &Rc<Self>, target: f64, duration_ms: u64) {
+        let token = self.motion_token.get() + 1;
+        self.motion_token.set(token);
+        let from = self.scale.get();
+        if (from - target).abs() < 0.0005 {
+            self.set_scale(target);
             return;
         }
         let card = self.clone();
-        let mut step = 0u32;
-        let source = glib::timeout_add_local(ZOOM_FRAME, move || {
-            step += 1;
-            let progress = (step as f64 / ZOOM_STEPS as f64).min(1.0);
-            card.set_inset(from + (target - from) * progress);
-            if step >= ZOOM_STEPS {
-                card.zoom_source.borrow_mut().take();
+        let start = Instant::now();
+        glib::timeout_add_local(FRAME, move || {
+            if card.motion_token.get() != token {
                 return glib::ControlFlow::Break;
             }
-            glib::ControlFlow::Continue
+            let progress = (start.elapsed().as_secs_f64() * 1000.0 / duration_ms as f64).min(1.0);
+            card.set_scale(from + (target - from) * ease_ps(progress));
+            if progress >= 1.0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
         });
-        *self.zoom_source.borrow_mut() = Some(source);
     }
 
-    pub(crate) fn set_status(&self, lang: Lang, status: GameStatus) {
+    fn pulse_if_idle(self: &Rc<Self>) {
+        if self
+            .last_pulse
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        self.pulse();
+    }
+
+    /// `ps5-press`: 1 -> 1.5 -> base in 75 ms per leg (linear, like the theme).
+    fn pulse(self: &Rc<Self>) {
+        self.last_pulse.set(Some(Instant::now()));
+        let token = self.motion_token.get() + 1;
+        self.motion_token.set(token);
+        let from = self.scale.get();
+        let base = if self.active() { FOCUS_SCALE } else { 1.0 };
+        let card = self.clone();
+        let start = Instant::now();
+        glib::timeout_add_local(FRAME, move || {
+            if card.motion_token.get() != token {
+                return glib::ControlFlow::Break;
+            }
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if elapsed >= (PRESS_MS * 2) as f64 {
+                card.set_scale(base);
+                return glib::ControlFlow::Break;
+            }
+            let progress = (elapsed / PRESS_MS as f64).min(2.0);
+            let scale = if progress <= 1.0 {
+                from + (PRESS_SCALE - from) * progress
+            } else {
+                PRESS_SCALE + (base - PRESS_SCALE) * (progress - 1.0)
+            };
+            card.set_scale(scale);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn reveal_title(self: &Rc<Self>, show: bool) {
+        if !show {
+            // The theme hides the title immediately when focus leaves.
+            self.title_token.set(self.title_token.get() + 1);
+            self.title_height.set(0.0);
+            self.set_title_height(0.0);
+            return;
+        }
+        if self.title_height.get() > 0.0 && self.title.is_visible() {
+            return;
+        }
+        let token = self.title_token.get() + 1;
+        self.title_token.set(token);
+        let full = (TITLE_HEIGHT * self.base_w.get() as f64 / TITLE_REFERENCE_WIDTH)
+            .round()
+            .clamp(64.0, 320.0);
+        self.title_height.set(full);
+        self.title.set_visible(true);
+        let card = self.clone();
+        let start = Instant::now();
+        glib::timeout_add_local(FRAME, move || {
+            if card.title_token.get() != token {
+                return glib::ControlFlow::Break;
+            }
+            let progress = (start.elapsed().as_secs_f64() * 1000.0 / TITLE_MS as f64).min(1.0);
+            let height = full * ease_out_ps(progress);
+            card.set_title_height(height);
+            if progress >= 1.0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    fn set_title_height(&self, height: f64) {
+        let height = height.clamp(0.0, self.slot_h.get() as f64);
+        self.title
+            .set_size_request(self.slot_w.get(), height.round() as i32);
+        self.slot.move_(
+            &self.title,
+            0.0,
+            (self.slot_h.get() as f64 - height).max(0.0),
+        );
+        if height <= 0.0 {
+            self.title.set_visible(false);
+        }
+    }
+
+    pub(crate) fn set_status(&self, lang: Lang, status: GameStatus, reduce_motion: bool) {
         if self.last_status.get() == status {
             return;
         }
         self.last_status.set(status);
-        self.set_status_visual(status, lang);
+        self.set_status_visual(status, lang, reduce_motion);
     }
 
-    fn set_status_visual(&self, status: GameStatus, lang: Lang) {
-        for class in [
-            "bp-status-idle",
-            "bp-status-launching",
-            "bp-status-running",
-            "bp-status-stopping",
-            "bp-status-error",
-        ] {
+    fn set_status_visual(&self, status: GameStatus, lang: Lang, reduce_motion: bool) {
+        stop_animation(&self.status_fade);
+        for class in super::status::CLASSES {
             self.status.remove_css_class(class);
         }
-        let (text, class) = match status {
-            GameStatus::Idle => {
-                self.status.set_visible(false);
-                self.status.add_css_class("bp-status-idle");
-                return;
-            }
-            GameStatus::Launching => (i18n::tr(lang, "bp_status_launching"), "bp-status-launching"),
-            GameStatus::Running => (i18n::tr(lang, "bp_status_running"), "bp-status-running"),
-            GameStatus::Stopping => (i18n::tr(lang, "bp_status_stopping"), "bp-status-stopping"),
-            GameStatus::Error => (i18n::tr(lang, "bp_status_error"), "bp-status-error"),
-        };
-        self.status.add_css_class(class);
-        self.status_label.set_label(text);
+        let visual = super::status::visual(lang, status);
+        if visual.idle {
+            self.status.set_visible(false);
+            self.status.set_opacity(1.0);
+            self.status.add_css_class(visual.class);
+            return;
+        }
+        let was_visible = self.status.is_visible();
+        self.status.add_css_class(visual.class);
+        self.status_label.set_label(visual.text);
         self.status.set_visible(true);
+        if was_visible || reduce_motion {
+            self.status.set_opacity(1.0);
+            return;
+        }
+        // A launch or an error appears softly instead of popping over the art.
+        self.status.set_opacity(0.0);
+        let status = self.status.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| status.set_opacity(value));
+        let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 180, target);
+        animation.play();
+        *self.status_fade.borrow_mut() = Some(animation);
     }
 
     fn set_geometry(&self, width: i32, height: i32) {
@@ -384,55 +558,68 @@ impl Card {
         }
         self.base_w.set(width);
         self.base_h.set(height);
-        let slot_w = width + (MAX_INSET as i32) * 2;
-        let slot_h = height + (MAX_INSET as i32) * 3;
+        // The slot is the scale-1.06 footprint: the largest a focused cover
+        // occupies. Unfocused covers are inset inside it.
+        let slot_w = (width as f64 * FOCUS_SCALE).round() as i32;
+        let slot_h = (height as f64 * FOCUS_SCALE).round() as i32;
         self.slot_w.set(slot_w);
         self.slot_h.set(slot_h);
         self.slot.set_size_request(slot_w, slot_h);
-        self.placeholder.set_size_request(slot_w, slot_h);
-        self.status.set_size_request(slot_w, slot_h);
-        self.name.set_width_request(slot_w);
+        self.title.set_size_request(slot_w, 0);
         self.slot
             .move_(&self.favorite, (slot_w - 30).max(0) as f64, 9.0);
         self.favorite.set_size_request(24, 24);
-        self.set_inset(if self.button.has_css_class("bp-card-selected") {
-            0.0
-        } else {
-            MAX_INSET
-        });
+        self.title_height.set(0.0);
+        self.set_scale(self.scale.get());
     }
 
-    fn set_inset(&self, inset: f64) {
-        let inset = inset.clamp(0.0, MAX_INSET);
-        self.inset.set(inset);
+    fn set_scale(&self, scale: f64) {
+        let scale = scale.clamp(1.0, PRESS_SCALE);
+        self.scale.set(scale);
         let slot_w = self.slot_w.get() as f64;
         let slot_h = self.slot_h.get() as f64;
-        let width = (slot_w - inset * 2.0).max(1.0);
-        let height = (slot_h - inset * 3.0).max(1.0);
-        self.picture
-            .set_size_request(width.round() as i32, height.round() as i32);
-        self.slot.move_(&self.picture, inset, inset * 1.5);
+        let width = (self.base_w.get() as f64 * scale).max(1.0);
+        let height = (self.base_h.get() as f64 * scale).max(1.0);
+        let x = (slot_w - width) / 2.0;
+        // RenderTransformOrigin 0.5,0.1: growth happens mostly downwards.
+        let y = SCALE_ORIGIN_Y * (slot_h - height);
+        for widget in [
+            self.picture.clone().upcast::<gtk::Widget>(),
+            self.placeholder.clone().upcast::<gtk::Widget>(),
+            self.status.clone().upcast::<gtk::Widget>(),
+        ] {
+            widget.set_size_request(width.round() as i32, height.round() as i32);
+            self.slot.move_(&widget, x, y);
+        }
+        // The theme draws the 3 px border 6 px outside the artwork
+        // (`Margin="-6"`, `BorderThickness="3"`).
+        self.ring
+            .set_size(width.round() as i32 + 12, height.round() as i32 + 12);
+        self.slot.move_(&self.ring.area, x - 6.0, y - 6.0);
     }
 }
 
 /// Square icon shown in the PS5-style home strip.
 ///
-/// The same fixed-slot technique as the grid cards keeps the row from moving
-/// when the selection grows. A real SteamGridDB icon can replace the cover
-/// thumbnail without changing the card geometry.
+/// A real SteamGridDB icon can replace the cover thumbnail without changing the
+/// card geometry.
 pub(crate) struct IconCard {
     pub(crate) button: gtk::Button,
-    view: gtk::ScrolledWindow,
     slot: gtk::Fixed,
     picture: gtk::Picture,
     placeholder: gtk::Box,
+    ring: SelectionRing,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     slot_size: Cell<i32>,
-    max_inset: Cell<f64>,
-    inset: Cell<f64>,
-    zoom_source: RefCell<Option<glib::SourceId>>,
+    base_size: Cell<i32>,
+    scale: Cell<f64>,
+    selected: Cell<bool>,
+    motion_token: Cell<u64>,
+    last_pulse: Cell<Option<Instant>>,
     using_asset_icon: Cell<bool>,
+    asset_icon: RefCell<Option<std::path::PathBuf>>,
+    loaded: Cell<bool>,
     bound_key: RefCell<Option<(String, i32)>>,
 }
 
@@ -441,14 +628,14 @@ impl IconCard {
         let button = gtk::Button::builder()
             .css_classes(["bp-icon-card"])
             .halign(gtk::Align::Start)
-            .valign(gtk::Align::Center)
+            .valign(gtk::Align::Start)
             .hexpand(false)
             .vexpand(false)
             .build();
         let slot = gtk::Fixed::builder()
             .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .overflow(gtk::Overflow::Hidden)
+            .valign(gtk::Align::Start)
+            .overflow(gtk::Overflow::Visible)
             .css_classes(["bp-icon-slot"])
             .build();
         let picture = gtk::Picture::builder()
@@ -472,32 +659,29 @@ impl IconCard {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
+        let ring = SelectionRing::new(24.0);
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
-        let view = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_width(false)
-            .propagate_natural_height(false)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .child(&slot)
-            .build();
-        button.set_child(Some(&view));
+        slot.put(&ring.area, 0.0, 0.0);
+        button.set_child(Some(&slot));
 
         let card = Rc::new(Self {
             button,
-            view,
             slot,
             picture,
             placeholder,
+            ring,
             game_id: RefCell::new(None),
             generation: Cell::new(0),
             slot_size: Cell::new(0),
-            max_inset: Cell::new(0.0),
-            inset: Cell::new(0.0),
-            zoom_source: RefCell::new(None),
+            base_size: Cell::new(0),
+            scale: Cell::new(1.0),
+            selected: Cell::new(false),
+            motion_token: Cell::new(0),
+            last_pulse: Cell::new(None),
             using_asset_icon: Cell::new(false),
+            asset_icon: RefCell::new(None),
+            loaded: Cell::new(false),
             bound_key: RefCell::new(None),
         });
         card.connect(bp);
@@ -511,6 +695,7 @@ impl IconCard {
             let (Some(bp), Some(card)) = (weak.upgrade(), card.upgrade()) else {
                 return;
             };
+            card.pulse_if_idle();
             if let Some(id) = card.game_id.borrow().clone() {
                 bp.card_activated(&id);
             }
@@ -550,6 +735,11 @@ impl IconCard {
         });
         self.button.add_controller(motion);
 
+        let card = self.clone();
+        let press = gtk::GestureClick::new();
+        press.connect_pressed(move |_, _, _, _| card.pulse());
+        self.button.add_controller(press);
+
         let placeholder = self.placeholder.clone();
         self.picture.connect_paintable_notify(move |picture| {
             placeholder.set_visible(picture.paintable().is_none());
@@ -564,41 +754,72 @@ impl IconCard {
         self.generation.get()
     }
 
-    pub(crate) fn outer_size(&self) -> i32 {
-        self.slot_size.get()
-    }
-
-    pub(crate) fn bind(self: &Rc<Self>, bp: &Rc<BigPicture>, game: &Game, size: i32) {
+    /// Sets geometry and labels without touching the thumbnail pool. The Home
+    /// rail uses this for every game and only loads covers near the viewport.
+    pub(crate) fn prepare(self: &Rc<Self>, _bp: &Rc<BigPicture>, game: &Game, size: i32) {
         self.set_geometry(size);
         let key = (game.id.clone(), size);
         let same = self
             .bound_key
             .borrow()
             .as_ref()
-            .is_some_and(|current| current == &key)
-            && self.picture.paintable().is_some();
+            .is_some_and(|current| current == &key);
         *self.game_id.borrow_mut() = Some(game.id.clone());
+        self.button.set_tooltip_text(Some(&game.name));
         if same {
             return;
         }
         *self.bound_key.borrow_mut() = Some(key);
         self.using_asset_icon.set(false);
+        self.asset_icon.borrow_mut().take();
+        self.loaded.set(false);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
-        let Some(path) = bp.ui.cover_path_for_game(game, false) else {
+        self.generation.set(self.generation.get() + 1);
+    }
+
+    /// Remembers a cached SteamGridDB icon without decoding it yet.
+    pub(crate) fn set_asset_icon(&self, path: &Path) {
+        *self.asset_icon.borrow_mut() = Some(path.to_path_buf());
+        if self.loaded.get() {
+            self.apply_icon(path);
+        }
+    }
+
+    /// Requests the cropped cover only once the card is close to the viewport.
+    pub(crate) fn load_cover(self: &Rc<Self>, bp: &Rc<BigPicture>) {
+        if self.loaded.get() {
+            return;
+        }
+        if let Some(icon) = self.asset_icon.borrow().clone() {
+            self.loaded.set(true);
+            self.apply_icon(&icon);
+            return;
+        }
+        self.loaded.set(true);
+        let Some(id) = self.game_id.borrow().clone() else {
+            return;
+        };
+        let Some(game) = bp.ui.state.borrow().library.game(&id).cloned() else {
+            return;
+        };
+        let Some(path) = bp.ui.cover_path_for_game(&game, false) else {
             return;
         };
         let scale = bp.ui.thumb_scale();
         bp.ui.request_cover_thumb(
             CoverTarget::BigPicture(game.id.clone()),
-            generation,
+            self.generation.get(),
             &path,
             (self.slot_size.get() * scale).max(1) as u32,
             (self.slot_size.get() * scale).max(1) as u32,
         );
+    }
+
+    pub(crate) fn bind(self: &Rc<Self>, bp: &Rc<BigPicture>, game: &Game, size: i32) {
+        self.prepare(bp, game, size);
+        self.load_cover(bp);
     }
 
     pub(crate) fn apply_thumbnail(&self, path: &Path) {
@@ -627,68 +848,148 @@ impl IconCard {
         self.bind(bp, game, size);
     }
 
-    pub(crate) fn set_selected(self: &Rc<Self>, selected: bool, animate: bool) {
-        let was = self.button.has_css_class("bp-icon-selected");
-        if was != selected {
-            if selected {
-                self.button.add_css_class("bp-icon-selected");
-            } else {
-                self.button.remove_css_class("bp-icon-selected");
-            }
+    pub(crate) fn set_selected(self: &Rc<Self>, selected: bool, _animate: bool) {
+        self.selected.set(selected);
+        if selected {
+            self.button.add_css_class("bp-icon-selected");
+        } else {
+            self.button.remove_css_class("bp-icon-selected");
         }
-        let target = if selected { 0.0 } else { self.max_inset.get() };
-        let from = self.inset.get();
-        if (from - target).abs() < f64::EPSILON {
-            return;
-        }
-        if let Some(source) = self.zoom_source.borrow_mut().take() {
-            source.remove();
-        }
-        if !animate {
-            self.set_inset(target);
+        self.ring.set_selected(selected);
+        let target = if selected { ICON_FOCUS_SCALE } else { 1.0 };
+        let duration = if selected { FOCUS_IN_MS } else { FOCUS_OUT_MS };
+        self.animate_scale(target, duration);
+    }
+
+    fn animate_scale(self: &Rc<Self>, target: f64, duration_ms: u64) {
+        let token = self.motion_token.get() + 1;
+        self.motion_token.set(token);
+        let from = self.scale.get();
+        if (from - target).abs() < 0.0005 {
+            self.set_scale(target);
             return;
         }
         let card = self.clone();
-        let mut step = 0u32;
-        let source = glib::timeout_add_local(ZOOM_FRAME, move || {
-            step += 1;
-            let progress = (step as f64 / ZOOM_STEPS as f64).min(1.0);
-            card.set_inset(from + (target - from) * progress);
-            if step >= ZOOM_STEPS {
-                card.zoom_source.borrow_mut().take();
+        let start = Instant::now();
+        glib::timeout_add_local(FRAME, move || {
+            if card.motion_token.get() != token {
                 return glib::ControlFlow::Break;
             }
+            let progress = (start.elapsed().as_secs_f64() * 1000.0 / duration_ms as f64).min(1.0);
+            card.set_scale(from + (target - from) * ease_ps(progress));
+            if progress >= 1.0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    fn pulse_if_idle(self: &Rc<Self>) {
+        if self
+            .last_pulse
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        self.pulse();
+    }
+
+    fn pulse(self: &Rc<Self>) {
+        self.last_pulse.set(Some(Instant::now()));
+        let token = self.motion_token.get() + 1;
+        self.motion_token.set(token);
+        let from = self.scale.get();
+        let base = if self.selected.get() {
+            ICON_FOCUS_SCALE
+        } else {
+            1.0
+        };
+        let peak = (base + 0.12).clamp(PRESS_SCALE, ICON_MAX_SCALE);
+        let card = self.clone();
+        let start = Instant::now();
+        glib::timeout_add_local(FRAME, move || {
+            if card.motion_token.get() != token {
+                return glib::ControlFlow::Break;
+            }
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if elapsed >= (PRESS_MS * 2) as f64 {
+                card.set_scale(base);
+                return glib::ControlFlow::Break;
+            }
+            let progress = (elapsed / PRESS_MS as f64).min(2.0);
+            let scale = if progress <= 1.0 {
+                from + (peak - from) * progress
+            } else {
+                peak + (base - peak) * (progress - 1.0)
+            };
+            card.set_scale(scale);
             glib::ControlFlow::Continue
         });
-        *self.zoom_source.borrow_mut() = Some(source);
     }
 
     fn set_geometry(&self, size: i32) {
         let size = size.max(48);
-        let max_inset = (size as f64 * 0.125).round().max(2.0);
-        let slot = (size as f64 + max_inset * 2.0).round() as i32;
-        if self.slot_size.get() == slot && (self.max_inset.get() - max_inset).abs() < f64::EPSILON {
+        if self.base_size.get() == size {
             return;
         }
-        self.slot_size.set(slot);
-        self.max_inset.set(max_inset);
-        self.view.set_size_request(slot, slot);
-        self.slot.set_size_request(slot, slot);
-        self.placeholder.set_size_request(slot, slot);
-        self.set_inset(if self.button.has_css_class("bp-icon-selected") {
-            0.0
-        } else {
-            max_inset
-        });
+        self.base_size.set(size);
+        self.set_scale(self.scale.get());
     }
 
-    fn set_inset(&self, inset: f64) {
-        let inset = inset.clamp(0.0, self.max_inset.get());
-        self.inset.set(inset);
-        let slot = self.slot_size.get() as f64;
-        let size = (slot - inset * 2.0).max(1.0);
-        self.picture
-            .set_size_request(size.round() as i32, size.round() as i32);
-        self.slot.move_(&self.picture, inset, inset);
+    fn set_scale(&self, scale: f64) {
+        let scale = scale.clamp(1.0, ICON_MAX_SCALE);
+        self.scale.set(scale);
+        let size = (self.base_size.get() as f64 * scale).round().max(1.0) as i32;
+        self.slot_size.set(size);
+        // The card footprint follows the artwork exactly: unselected cards are
+        // 1x, the selected one is 2x, and the Box reflows the row on every
+        // animation frame instead of reserving 2x gaps for everyone.
+        self.slot.set_size_request(size, size);
+        for widget in [
+            self.picture.clone().upcast::<gtk::Widget>(),
+            self.placeholder.clone().upcast::<gtk::Widget>(),
+        ] {
+            widget.set_size_request(size, size);
+            self.slot.move_(&widget, 0.0, 0.0);
+        }
+        self.ring.set_size(size + 12, size + 12);
+        self.slot.move_(&self.ring.area, -6.0, -6.0);
     }
+}
+
+/// `--ps-ease`: cubic-bezier(.22, .61, .36, 1).
+fn ease_ps(t: f64) -> f64 {
+    cubic_bezier(0.22, 0.61, 0.36, 1.0, t)
+}
+
+/// `--ps-ease-out`: cubic-bezier(.16, 1, .3, 1).
+fn ease_out_ps(t: f64) -> f64 {
+    cubic_bezier(0.16, 1.0, 0.3, 1.0, t)
+}
+
+fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    let mut low = 0.0;
+    let mut high = 1.0;
+    let mut u = x;
+    for _ in 0..20 {
+        let sample = bezier(x1, x2, u);
+        if (sample - x).abs() < 1e-4 {
+            break;
+        }
+        if sample < x {
+            low = u;
+        } else {
+            high = u;
+        }
+        u = (low + high) / 2.0;
+    }
+    bezier(y1, y2, u)
+}
+
+fn bezier(p1: f64, p2: f64, t: f64) -> f64 {
+    let one = 1.0 - t;
+    3.0 * one * one * t * p1 + 3.0 * one * t * t * p2 + t * t * t
 }

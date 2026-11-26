@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use adw::prelude::AnimationExt;
 use gtk::prelude::*;
 
 use launcherx_core::artwork::ArtworkPaths;
@@ -12,24 +13,27 @@ use launcherx_core::i18n::{self, Lang};
 use launcherx_core::model::Game;
 use launcherx_core::settings::CoverType;
 
-use crate::app::GameStatus;
 use crate::gamepad::Direction;
 
+use super::layers::stop_animation;
+use super::logo::LogoView;
+use super::status;
 use super::{BigPicture, BpSize, format_timestamp};
 
 pub(crate) struct Detail {
     pub(crate) page: gtk::Box,
+    left: gtk::Box,
     title: gtk::Label,
     meta: gtk::Label,
     status: gtk::Label,
+    status_visible: Cell<bool>,
+    status_fade: RefCell<Option<adw::TimedAnimation>>,
     last: gtk::Label,
     added: gtk::Label,
     source_badge: gtk::Label,
     platform_badge: gtk::Label,
     fix_badge: gtk::Label,
-    logo_clamp: adw::Clamp,
-    logo_picture: gtk::Picture,
-    logo_path: RefCell<Option<std::path::PathBuf>>,
+    logo: Rc<LogoView>,
     cover_view: gtk::ScrolledWindow,
     cover_slot: gtk::Fixed,
     cover: gtk::Picture,
@@ -44,6 +48,7 @@ pub(crate) struct Detail {
     game_id: RefCell<Option<String>>,
     cover_w: Cell<i32>,
     cover_h: Cell<i32>,
+    enter_fade: RefCell<Option<adw::TimedAnimation>>,
 }
 
 impl Detail {
@@ -55,6 +60,9 @@ impl Detail {
             .valign(gtk::Align::Center)
             .hexpand(true)
             .vexpand(true)
+            // The focus outline and the pill shadow must be allowed to paint
+            // into the page margin instead of being clipped at the content edge.
+            .overflow(gtk::Overflow::Visible)
             .build();
 
         let left = gtk::Box::builder()
@@ -63,6 +71,7 @@ impl Detail {
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Center)
             .hexpand(true)
+            .overflow(gtk::Overflow::Visible)
             .build();
         let status = gtk::Label::builder()
             .label("")
@@ -83,19 +92,6 @@ impl Detail {
         badges.append(&platform_badge);
         badges.append(&fix_badge);
 
-        let logo_picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .halign(gtk::Align::Start)
-            .css_classes(["bp-detail-logo"])
-            .build();
-        let logo_clamp = adw::Clamp::builder()
-            .child(&logo_picture)
-            .maximum_size(560)
-            .halign(gtk::Align::Start)
-            .visible(false)
-            .build();
-        logo_clamp.set_unit(adw::LengthUnit::Px);
         let title = gtk::Label::builder()
             .label("")
             .xalign(0.0)
@@ -104,17 +100,15 @@ impl Detail {
             .lines(2)
             .css_classes(["bp-detail-title"])
             .build();
-        let title_ref = title.clone();
-        let clamp_ref = logo_clamp.clone();
-        logo_picture.connect_paintable_notify(move |picture| {
-            let has_logo = picture.paintable().is_some();
-            clamp_ref.set_visible(has_logo);
-            title_ref.set_visible(!has_logo);
-        });
+        let logo = LogoView::new(&title, "bp-detail-logo");
+        let logo_clamp = logo.clamp.clone();
+        // A clear breathing space between the logo/fallback title and the
+        // metadata block: 12 px column spacing + this 30 px margin = 42 px.
         let meta = gtk::Label::builder()
             .label("")
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_top(30)
             .css_classes(["bp-detail-meta"])
             .build();
         let last = gtk::Label::builder()
@@ -220,17 +214,18 @@ impl Detail {
 
         Self {
             page,
+            left,
             title,
             meta,
             status,
+            status_visible: Cell::new(false),
+            status_fade: RefCell::new(None),
             last,
             added,
             source_badge,
             platform_badge,
             fix_badge,
-            logo_clamp,
-            logo_picture,
-            logo_path: RefCell::new(None),
+            logo,
             cover_view,
             cover_slot,
             cover,
@@ -245,6 +240,7 @@ impl Detail {
             game_id: RefCell::new(None),
             cover_w: Cell::new(340),
             cover_h: Cell::new(510),
+            enter_fade: RefCell::new(None),
         }
     }
 
@@ -314,6 +310,7 @@ impl Detail {
         let Some(game) = bp.ui.state.borrow().library.game(game_id).cloned() else {
             return;
         };
+        self.update_layout(bp.size.get());
         *self.game_id.borrow_mut() = Some(game_id.to_string());
         self.populate(bp, &game);
         self.set_cover(bp, &game);
@@ -324,10 +321,33 @@ impl Detail {
         bp.preview_game(game_id);
     }
 
+    /// A short, soft entrance so opening a game reads as a transition instead
+    /// of a page swap. The stack already slides; this only lifts the content.
+    pub(crate) fn animate_enter(&self, bp: &Rc<BigPicture>) {
+        stop_animation(&self.enter_fade);
+        if bp.reduce_motion() || !self.left.is_mapped() {
+            self.left.set_opacity(1.0);
+            self.cover_view.set_opacity(1.0);
+            return;
+        }
+        self.left.set_opacity(0.0);
+        self.cover_view.set_opacity(0.0);
+        let left = self.left.clone();
+        let cover = self.cover_view.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            left.set_opacity(value);
+            cover.set_opacity(value);
+        });
+        let animation = adw::TimedAnimation::new(&self.left, 0.0, 1.0, 260, target);
+        animation.play();
+        *self.enter_fade.borrow_mut() = Some(animation);
+    }
+
     fn populate(&self, bp: &Rc<BigPicture>, game: &Game) {
         let lang = bp.lang();
         self.title.set_label(&game.name);
-        self.set_logo(bp.asset_paths(&game.id).logo.as_deref());
+        self.logo
+            .set_logo(bp.asset_paths(&game.id).logo.as_deref(), bp.reduce_motion());
         self.source_badge.set_label(game.source.label());
         self.platform_badge.set_label(if game.is_windows() {
             "Windows"
@@ -390,31 +410,8 @@ impl Detail {
 
     pub(crate) fn apply_artwork(&self, bp: &Rc<BigPicture>, game_id: &str, paths: &ArtworkPaths) {
         if self.current_id().as_deref() == Some(game_id) {
-            self.set_logo(paths.logo.as_deref());
-        }
-        let _ = bp;
-    }
-
-    fn set_logo(&self, path: Option<&std::path::Path>) {
-        let same = match (self.logo_path.borrow().as_deref(), path) {
-            (Some(current), Some(next)) => current == next,
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        *self.logo_path.borrow_mut() = path.map(std::path::Path::to_path_buf);
-        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
-        self.logo_picture.set_file(None::<&gio::File>);
-        match path {
-            Some(path) if path.is_file() => {
-                self.logo_picture.set_file(Some(&gio::File::for_path(path)));
-            }
-            _ => {
-                self.logo_clamp.set_visible(false);
-                self.title.set_visible(true);
-            }
+            self.logo
+                .set_logo(paths.logo.as_deref(), bp.reduce_motion());
         }
     }
 
@@ -432,7 +429,24 @@ impl Detail {
     }
 
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
+        self.update_layout(bp.size.get());
         self.update_cover_size(bp, bp.size.get());
+    }
+
+    fn update_layout(&self, size: BpSize) {
+        self.update_logo_bounds(size);
+        // One consistent gutter for badges, logo, metadata, GIOCA and the
+        // secondary row. It also gives outlines/shadows room at the left edge.
+        let inset = ((size.margin as f64 * 0.28).round() as i32).max(16);
+        self.left.set_margin_start(inset);
+    }
+
+    fn update_logo_bounds(&self, size: BpSize) {
+        // ~8% larger than the previous detail budget; the home logo budget is
+        // already proportional to the viewport, so the aspect ratio is kept.
+        let max_w = (size.logo_max as f64 * 1.19).round() as i32;
+        let max_h = (size.logo_height as f64 * 1.40).round() as i32;
+        self.logo.set_bounds(max_w, max_h);
     }
 
     /// Returns `false` when the game disappeared from the library.
@@ -445,54 +459,31 @@ impl Detail {
             return false;
         };
         let lang = bp.lang();
-        let status = bp.ui.game_status(&id);
-        for class in [
-            "bp-status-idle",
-            "bp-status-launching",
-            "bp-status-running",
-            "bp-status-stopping",
-            "bp-status-error",
-        ] {
+        let current = bp.ui.game_status(&id);
+        let visual = status::visual(lang, current);
+        for class in status::CLASSES {
             self.status.remove_css_class(class);
         }
-        let (text, class, play_label, sensitive) = match status {
-            GameStatus::Idle => (
-                i18n::tr(lang, "bp_status_idle"),
-                "bp-status-idle",
-                i18n::tr(lang, "bp_play"),
-                true,
-            ),
-            GameStatus::Launching => (
-                i18n::tr(lang, "bp_status_launching"),
-                "bp-status-launching",
-                i18n::tr(lang, "bp_launching"),
-                false,
-            ),
-            GameStatus::Running => (
-                i18n::tr(lang, "bp_status_running"),
-                "bp-status-running",
-                i18n::tr(lang, "bp_running"),
-                false,
-            ),
-            GameStatus::Stopping => (
-                i18n::tr(lang, "bp_status_stopping"),
-                "bp-status-stopping",
-                i18n::tr(lang, "bp_stopping"),
-                false,
-            ),
-            GameStatus::Error => (
-                i18n::tr(lang, "bp_status_error"),
-                "bp-status-error",
-                i18n::tr(lang, "bp_play"),
-                true,
-            ),
-        };
-        self.status.add_css_class(class);
-        self.status.set_label(text);
-        self.status.set_visible(status != GameStatus::Idle);
-        self.play.set_label(play_label);
-        self.play.set_sensitive(sensitive);
-        if status == GameStatus::Idle {
+        self.status.add_css_class(visual.class);
+        self.status.set_label(visual.text);
+        let visible = !visual.idle;
+        let was_visible = self.status_visible.replace(visible);
+        self.status.set_visible(visible);
+        if !visible {
+            stop_animation(&self.status_fade);
+            self.status.set_opacity(1.0);
+        } else if !was_visible && !bp.reduce_motion() && self.status.is_mapped() {
+            stop_animation(&self.status_fade);
+            self.status.set_opacity(0.0);
+            let status = self.status.clone();
+            let target = adw::CallbackAnimationTarget::new(move |value| status.set_opacity(value));
+            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 180, target);
+            animation.play();
+            *self.status_fade.borrow_mut() = Some(animation);
+        }
+        self.play.set_label(visual.play_label);
+        self.play.set_sensitive(visual.play_enabled);
+        if visual.idle {
             self.last
                 .set_label(&match format_timestamp(game.last_played, lang) {
                     Some(date) => format!("{}: {date}", i18n::tr(lang, "bp_last_played")),
@@ -541,15 +532,14 @@ impl Detail {
         self.last.set_label("");
         self.added.set_label("");
         self.status.set_visible(false);
+        self.status_visible.set(false);
+        stop_animation(&self.status_fade);
+        self.status.set_opacity(1.0);
         self.cover.set_paintable(None::<&gtk::gdk::Texture>);
         self.cover.set_file(None::<&gio::File>);
         self.cover_placeholder.set_visible(true);
         self.cover_view.set_visible(false);
-        self.logo_picture.set_paintable(None::<&gtk::gdk::Texture>);
-        self.logo_picture.set_file(None::<&gio::File>);
-        self.logo_clamp.set_visible(false);
-        self.title.set_visible(true);
-        *self.logo_path.borrow_mut() = None;
+        self.logo.set_logo(None, true);
     }
 }
 
