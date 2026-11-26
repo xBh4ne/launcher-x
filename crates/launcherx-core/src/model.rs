@@ -29,6 +29,14 @@ pub mod meta {
     pub const STEAM_INSTALL_DIR: &str = "steam_install_dir";
     /// "windows" or "linux" for local games, "windows" for Epic/Steam store games.
     pub const PLATFORM: &str = "platform";
+    /// Optional title used only for cover searches. Empty means the display name.
+    pub const SEARCH_TITLE: &str = "search_title";
+    /// How the display name was chosen (`folder`, `executable` or `user`).
+    pub const NAME_SOURCE: &str = "name_source";
+    /// JSON array of executables found during the last local scan.
+    pub const EXE_CANDIDATES: &str = "exe_candidates";
+    /// Set when several plausible executables exist and the user must choose.
+    pub const NEEDS_EXE_CHOICE: &str = "needs_exe_choice";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -160,6 +168,15 @@ impl Game {
         self.source.is_imported()
     }
 
+    /// Title used for cover searches. An independent search title wins; an
+    /// empty value follows the display name.
+    pub fn search_title(&self) -> &str {
+        self.meta_str(meta::SEARCH_TITLE)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&self.name)
+    }
+
     pub fn is_windows(&self) -> bool {
         self.meta_str(meta::PLATFORM)
             .map(|platform| platform.eq_ignore_ascii_case("windows"))
@@ -194,4 +211,25 @@ pub struct MergeStats {
     pub updated: usize,
     pub skipped: usize,
     pub removed: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_title_falls_back_to_display_name() {
+        let mut game = Game::new("local:1", "Display Name", Source::Local, LaunchMode::Native);
+        assert_eq!(game.search_title(), "Display Name");
+        game.meta.insert(
+            meta::SEARCH_TITLE.to_string(),
+            serde_json::Value::String("Independent Title".into()),
+        );
+        assert_eq!(game.search_title(), "Independent Title");
+        game.meta.insert(
+            meta::SEARCH_TITLE.to_string(),
+            serde_json::Value::String("   ".into()),
+        );
+        assert_eq!(game.search_title(), "Display Name");
+    }
 }

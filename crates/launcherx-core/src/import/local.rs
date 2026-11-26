@@ -9,13 +9,69 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::ImportReport;
-use crate::executables::{self, ExecutableCandidate};
+use crate::executables::{self, ExecutableCandidate, ExecutableKind, ExecutableSelection};
 use crate::fixes;
 use crate::model::{Game, LaunchMode, Source, meta};
 use crate::util::{fnv1a_hex, prettify_name};
+
+/// Folder names that do not describe the game itself.
+const GENERIC_FOLDERS: &[&str] = &[
+    "game",
+    "games",
+    "bin",
+    "bin32",
+    "bin64",
+    "binaries",
+    "win32",
+    "win64",
+    "x86",
+    "x64",
+    "pc",
+    "build",
+    "release",
+    "app",
+    "application",
+    "data",
+    "content",
+    "runtime",
+    "client",
+    "launcher",
+    "steam",
+    "steamapps",
+    "common",
+];
+
+/// Technical words that must not become the display name.
+const UNINFORMATIVE_EXE_WORDS: &[&str] = &[
+    "launcher",
+    "updater",
+    "update",
+    "config",
+    "settings",
+    "options",
+    "crash",
+    "report",
+    "handler",
+    "helper",
+    "benchmark",
+    "editor",
+    "server",
+    "dedicated",
+    "tool",
+    "patch",
+    "anticheat",
+    "easyanticheat",
+    "battleye",
+    "webhelper",
+    "shipping",
+    "win32",
+    "win64",
+    "x86",
+    "x64",
+];
 
 /// Builds an ID that is stable for a given game folder.
 pub fn game_id(root: &Path) -> String {
@@ -50,10 +106,13 @@ pub fn import(roots: &[PathBuf]) -> ImportReport {
             }
         }
 
-        // The library root itself may be the game folder.
-        if let Some(exe) = executables::best_executable(root)
-            && exe.path.parent() == Some(root)
-            && let Some(game) = game_from_folder(root, exe)
+        // The library root itself may be the game folder. Only accept it when
+        // the best candidate is directly inside the root, so a library folder
+        // containing several game folders is never mistaken for one game.
+        let root_selection = executables::select_executable(root);
+        if let Some(first) = root_selection.first()
+            && first.path.parent() == Some(root)
+            && let Some(game) = game_from_folder(root, &root_selection)
         {
             report.games.push(game);
             continue;
@@ -61,13 +120,14 @@ pub fn import(roots: &[PathBuf]) -> ImportReport {
 
         folders.sort();
         for folder in folders {
-            let Some(exe) = executables::best_executable(&folder) else {
+            let selection = executables::select_executable(&folder);
+            if selection.first().is_none() {
                 report
                     .warnings
                     .push(format!("no executable found in {}", folder.display()));
                 continue;
-            };
-            if let Some(game) = game_from_folder(&folder, exe) {
+            }
+            if let Some(game) = game_from_folder(&folder, &selection) {
                 report.games.push(game);
             }
         }
@@ -76,28 +136,61 @@ pub fn import(roots: &[PathBuf]) -> ImportReport {
     report
 }
 
-fn game_from_folder(root: &Path, exe: ExecutableCandidate) -> Option<Game> {
-    let name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(prettify_name)
-        .filter(|name| !name.is_empty())?;
+fn game_from_folder(root: &Path, selection: &ExecutableSelection) -> Option<Game> {
+    let folder_name = root.file_name().and_then(|name| name.to_str())?;
+    let best = selection.first();
+    let (name, name_source) = display_name_for(folder_name, best);
+    let name = name.filter(|name| !name.is_empty())?;
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let launch_mode = match exe.kind {
-        executables::ExecutableKind::Windows => LaunchMode::Umu,
-        executables::ExecutableKind::Linux => LaunchMode::Native,
-    };
-    let mut game = Game::new(game_id(&root), name, Source::Local, launch_mode);
-    game.executable = Some(exe.path.clone());
-    game.working_dir = Some(exe.path.parent().unwrap_or(&root).to_path_buf());
+    let mut game = Game::new(game_id(&root), name, Source::Local, LaunchMode::Umu);
     game.meta
         .insert(meta::ROOT.into(), Value::String(root.display().to_string()));
+    game.meta.insert(
+        meta::NAME_SOURCE.into(),
+        Value::String(name_source.to_string()),
+    );
+
+    match selection {
+        ExecutableSelection::Unique(exe) => apply_executable(&mut game, &root, exe),
+        ExecutableSelection::Ambiguous(candidates) => {
+            // Store the candidates for the UI prompt and do not pick one.
+            game.working_dir = Some(root.clone());
+            game.meta
+                .insert(meta::NEEDS_EXE_CHOICE.into(), Value::Bool(true));
+            game.meta.insert(
+                meta::EXE_CANDIDATES.into(),
+                Value::Array(
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate_to_json(candidate, &root))
+                        .collect(),
+                ),
+            );
+        }
+        ExecutableSelection::None => {
+            game.working_dir = Some(root.clone());
+        }
+    }
+    Some(game)
+}
+
+/// Applies a chosen executable and refreshes launch mode, platform and fix
+/// detection. Also used by the UI after the user resolves an ambiguous scan.
+pub fn apply_executable(game: &mut Game, root: &Path, exe: &ExecutableCandidate) {
+    game.executable = Some(exe.path.clone());
+    game.working_dir = Some(exe.path.parent().unwrap_or(root).to_path_buf());
+    game.launch_mode = match exe.kind {
+        ExecutableKind::Windows => LaunchMode::Umu,
+        ExecutableKind::Linux => LaunchMode::Native,
+    };
     game.meta.insert(
         meta::PLATFORM.into(),
         Value::String(exe.kind.platform().to_string()),
     );
+    game.meta.remove(meta::NEEDS_EXE_CHOICE);
+    game.meta.remove(meta::EXE_CANDIDATES);
 
-    let fix = fixes::detect(exe.path.parent().unwrap_or(&root), Some(&root));
+    let fix = fixes::detect(exe.path.parent().unwrap_or(root), Some(root));
     if fix.detected {
         game.online_fix = true;
         if let Some(appid) = fix.app_id {
@@ -120,12 +213,118 @@ fn game_from_folder(root: &Path, exe: ExecutableCandidate) -> Option<Game> {
             );
         }
     } else {
-        let overrides = fixes::overrides_for(exe.path.parent().unwrap_or(&root), Some(&root));
+        let overrides = fixes::overrides_for(exe.path.parent().unwrap_or(root), Some(root));
         if !overrides.is_empty() {
             game.overrides = overrides;
         }
     }
-    Some(game)
+}
+
+/// Reads executable candidates stored by an ambiguous local scan.
+pub fn candidates_from_meta(game: &Game) -> Vec<ExecutableCandidate> {
+    game.meta
+        .get(meta::EXE_CANDIDATES)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let path = PathBuf::from(item["path"].as_str()?);
+                    let kind = match item["kind"].as_str() {
+                        Some("linux") => ExecutableKind::Linux,
+                        _ => ExecutableKind::Windows,
+                    };
+                    Some(ExecutableCandidate {
+                        path,
+                        size: item["size"].as_u64().unwrap_or(0),
+                        score: item["score"].as_i64().unwrap_or(0),
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn needs_executable_choice(game: &Game) -> bool {
+    game.meta
+        .get(meta::NEEDS_EXE_CHOICE)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn candidate_to_json(candidate: &ExecutableCandidate, root: &Path) -> Value {
+    json!({
+        "path": candidate.path.display().to_string(),
+        "relative": candidate.relative_to(root),
+        "size": candidate.size,
+        "score": candidate.score,
+        "kind": candidate.kind.platform(),
+    })
+}
+
+/// Chooses a readable display name and records where it came from.
+fn display_name_for(
+    folder_name: &str,
+    best: Option<&ExecutableCandidate>,
+) -> (Option<String>, &'static str) {
+    let folder = prettify_name(folder_name);
+    let normalized_folder = executables::normalized_name(&folder);
+    let generic = normalized_folder.is_empty()
+        || normalized_folder.chars().all(|ch| ch.is_ascii_digit())
+        || GENERIC_FOLDERS.contains(&normalized_folder.as_str());
+    if !generic {
+        return (Some(folder), "folder");
+    }
+    if let Some(stem) = best.and_then(|candidate| candidate.path.file_stem())
+        && let Some(name) = humanize_executable(stem.to_string_lossy().as_ref())
+    {
+        return (Some(name), "executable");
+    }
+    (Some(folder), "folder")
+}
+
+/// Turns a technical executable stem into a readable provisional title.
+fn humanize_executable(stem: &str) -> Option<String> {
+    let lower = stem.to_ascii_lowercase();
+    if GENERIC_FOLDERS.contains(&executables::normalized_name(&lower).as_str()) {
+        return None;
+    }
+    // Split separators and simple CamelCase names ("SomeGame" -> "Some",
+    // "Game"), then drop technical tokens such as Win64 or Shipping.
+    let mut words: Vec<String> = Vec::new();
+    for part in stem.split(['_', '.', '-', ' ']) {
+        let mut word = String::new();
+        let mut previous_lower = false;
+        for ch in part.chars() {
+            if ch.is_ascii_uppercase() && previous_lower && !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            previous_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            word.push(ch);
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+    }
+    words.retain(|word| {
+        let lower = word.to_ascii_lowercase();
+        !UNINFORMATIVE_EXE_WORDS.contains(&lower.as_str())
+    });
+    let cleaned = prettify_name(&words.join(" "));
+    let normalized = cleaned
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if normalized.len() < 3
+        || GENERIC_FOLDERS.contains(&normalized.as_str())
+        || normalized.chars().all(|ch| ch.is_ascii_digit())
+    {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 /// Re-scans a single root and returns only games that were not already known.
@@ -199,5 +398,57 @@ mod tests {
         assert_eq!(report.games.len(), 1);
         assert!(report.games[0].online_fix);
         assert!(report.games[0].meta.contains_key(meta::FIX_DLLS));
+    }
+
+    #[test]
+    fn ambiguous_folder_is_imported_without_guessing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Some Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("Some Game.exe"), vec![0u8; 2_000_000]).unwrap();
+        fs::write(
+            game_dir.join("Some Game Launcher.exe"),
+            vec![0u8; 1_900_000],
+        )
+        .unwrap();
+        let report = import(std::slice::from_ref(&root));
+        let game = &report.games[0];
+        assert!(game.executable.is_none());
+        assert!(needs_executable_choice(game));
+        assert!(candidates_from_meta(game).len() >= 2);
+
+        let candidates = candidates_from_meta(game);
+        let root = game.meta_path(meta::ROOT).unwrap();
+        let mut fixed = game.clone();
+        apply_executable(&mut fixed, &root, &candidates[0]);
+        assert!(fixed.executable.is_some());
+        assert!(!needs_executable_choice(&fixed));
+        assert_eq!(fixed.launch_mode, LaunchMode::Umu);
+    }
+
+    #[test]
+    fn generic_folder_uses_readable_executable_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            game_dir.join("SomeGame-Win64-Shipping.exe"),
+            vec![0u8; 2_000_000],
+        )
+        .unwrap();
+        let report = import(std::slice::from_ref(&root));
+        assert_eq!(report.games.len(), 1);
+        // `-Win64-Shipping` is stripped; the meaningful part is used as a
+        // provisional title instead of the generic folder name.
+        assert_eq!(report.games[0].name, "Some Game");
+        assert_eq!(
+            report.games[0]
+                .meta
+                .get(meta::NAME_SOURCE)
+                .and_then(Value::as_str),
+            Some("executable")
+        );
     }
 }

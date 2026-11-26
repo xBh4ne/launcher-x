@@ -164,6 +164,62 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Name",
             It => "Nome",
         },
+        "name_desc" => match lang {
+            En => {
+                "Title shown in the library. Local games start from the folder name; if the folder is generic a readable executable name is used. Changing it never renames files."
+            }
+            It => {
+                "Titolo mostrato nella libreria. Per i giochi locali si parte dal nome della cartella; se è generico viene usato un nome leggibile dall'eseguibile. Modificarlo non rinomina alcun file."
+            }
+        },
+        "search_title" => match lang {
+            En => "Cover search title",
+            It => "Titolo per la ricerca copertine",
+        },
+        "search_title_desc" => match lang {
+            En => "Used only for online cover searches. Leave empty to follow the displayed name.",
+            It => {
+                "Usato solo per la ricerca online delle copertine. Vuoto = segue il nome visualizzato."
+            }
+        },
+        "arguments_desc" => match lang {
+            En => "Optional command-line arguments appended when the game starts.",
+            It => "Argomenti opzionali aggiunti alla riga di comando all'avvio.",
+        },
+        "detect_executables" => match lang {
+            En => "Detect…",
+            It => "Rileva…",
+        },
+        "choose_executable" => match lang {
+            En => "Choose the executable",
+            It => "Scegli l'eseguibile",
+        },
+        "use_executable" => match lang {
+            En => "Use this executable",
+            It => "Usa questo eseguibile",
+        },
+        "automatic_cover" => match lang {
+            En => "Automatic cover",
+            It => "Copertina automatica",
+        },
+        "automatic_cover_desc" => match lang {
+            En => {
+                "Replace a manually chosen cover with the best online result for the current title."
+            }
+            It => {
+                "Sostituisce una copertina scelta manualmente con il miglior risultato online per il titolo attuale."
+            }
+        },
+        "restore" => match lang {
+            En => "Restore",
+            It => "Ripristina",
+        },
+        "manual_cover_kept" => match lang {
+            En => "Manual cover kept. Use “Restore” to search again automatically.",
+            It => {
+                "Copertina manuale conservata. Usa “Ripristina” per cercarne una automaticamente."
+            }
+        },
         "executable" => match lang {
             En => "Executable",
             It => "Eseguibile",
@@ -220,9 +276,19 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Environment variables",
             It => "Variabili d'ambiente",
         },
+        "environment_variables_desc" => match lang {
+            En => "Per-game variables in KEY=value form, one per line or separated by commas.",
+            It => {
+                "Variabili del gioco nel formato CHIAVE=valore, una per riga o separate da virgole."
+            }
+        },
         "extra_winedlloverrides" => match lang {
             En => "Extra WINEDLLOVERRIDES",
             It => "WINEDLLOVERRIDES extra",
+        },
+        "overrides_desc" => match lang {
+            En => "Additional DLL overrides merged with the ones detected for online fixes.",
+            It => "Override DLL aggiuntivi uniti a quelli rilevati per le online-fix.",
         },
         "online_fix_desc" => match lang {
             En => "DLL overrides are detected again on every launch",
@@ -302,6 +368,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Search SteamGridDB",
             It => "Cerca su SteamGridDB",
         },
+        "picker_search_placeholder" => match lang {
+            En => "Search all cover sources",
+            It => "Cerca in tutte le fonti",
+        },
+        "picker_searching" => match lang {
+            En => "Searching cover sources…",
+            It => "Ricerca nelle fonti delle copertine…",
+        },
+        "picker_no_results" => match lang {
+            En => "No usable cover found. Try a different title.",
+            It => "Nessuna copertina utilizzabile. Prova un titolo diverso.",
+        },
         "static" => match lang {
             En => "Static",
             It => "Statica",
@@ -319,6 +397,36 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Scaricamento copertina…",
         },
 
+        // Cover update progress and summary.
+        "updating_covers" => match lang {
+            En => "UPDATING COVERS",
+            It => "AGGIORNAMENTO COPERTINE",
+        },
+        "cancelling_covers" => match lang {
+            En => "Cancelling after the current request…",
+            It => "Annullamento al termine della richiesta in corso…",
+        },
+        "cover_update_running" => match lang {
+            En => "A cover update is already running",
+            It => "Un aggiornamento delle copertine è già in corso",
+        },
+        "cover_update_nothing" => match lang {
+            En => "No games need a cover update",
+            It => "Nessun gioco richiede un aggiornamento delle copertine",
+        },
+        "cover_no_providers" => match lang {
+            En => "Enable at least one cover provider with valid credentials in Preferences",
+            It => "Abilita almeno una fonte di copertine con credenziali valide nelle Preferenze",
+        },
+        "close" => match lang {
+            En => "Close",
+            It => "Chiudi",
+        },
+        "retry_missing" => match lang {
+            En => "Retry missing covers",
+            It => "Riprova le copertine mancanti",
+        },
+
         // Preferences.
         "engine" => match lang {
             En => "Engine",
@@ -332,17 +440,35 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Global Proton",
             It => "Proton globale",
         },
+        "global_proton_desc" => match lang {
+            En => "Proton version used by Windows games that do not have a per-game override.",
+            It => "Versione di Proton usata dai giochi Windows senza override specifico.",
+        },
         "umu_run_path" => match lang {
             En => "umu-run executable path",
             It => "Percorso eseguibile umu-run",
+        },
+        "umu_run_path_desc" => match lang {
+            En => "Absolute path to umu-run. Leave empty to find it automatically in PATH.",
+            It => "Percorso assoluto di umu-run. Vuoto = ricerca automatica nel PATH.",
         },
         "steam_path" => match lang {
             En => "steam executable path",
             It => "Percorso eseguibile steam",
         },
+        "steam_path_desc" => match lang {
+            En => "Absolute path to the Steam client. Leave empty to use the system installation.",
+            It => "Percorso assoluto del client Steam. Vuoto = installazione di sistema.",
+        },
         "global_env" => match lang {
             En => "Global environment variables",
             It => "Variabili d'ambiente globali",
+        },
+        "global_env_desc" => match lang {
+            En => "Variables applied to every launch, in KEY=value form. Example: MANGOHUD=1",
+            It => {
+                "Variabili applicate a ogni avvio, nel formato CHIAVE=valore. Esempio: MANGOHUD=1"
+            }
         },
         "game_folders" => match lang {
             En => "Game folders",
@@ -380,17 +506,33 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Scan Steam",
             It => "Scansiona Steam",
         },
+        "scan_steam_desc" => match lang {
+            En => "Import installed Steam games. Proton runtimes and tools are ignored.",
+            It => "Importa i giochi Steam installati. Runtime e strumenti Proton vengono ignorati.",
+        },
         "scan_epic" => match lang {
             En => "Scan Epic Games",
             It => "Scansiona Epic Games",
+        },
+        "scan_epic_desc" => match lang {
+            En => "Import games installed through the official Epic Games Launcher.",
+            It => "Importa i giochi installati tramite l'Epic Games Launcher ufficiale.",
         },
         "scan_folders" => match lang {
             En => "Scan game folders",
             It => "Scansiona cartelle dei giochi",
         },
+        "scan_folders_desc" => match lang {
+            En => "Import every subfolder of the folders added below as a local game.",
+            It => "Importa ogni sottocartella delle cartelle aggiunte sotto come gioco locale.",
+        },
         "epic_games" => match lang {
             En => "Epic games",
             It => "Giochi Epic",
+        },
+        "epic_games_desc" => match lang {
+            En => "Launch through the official launcher (recommended) or directly with Proton.",
+            It => "Avvia tramite il launcher ufficiale (consigliato) o direttamente con Proton.",
         },
         "online_fix_group_desc" => match lang {
             En => "Behaviour is based on onlinefix-linux by ZzEdovec",
@@ -442,13 +584,115 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "SteamGridDB API key (local only)",
             It => "Chiave API SteamGridDB (solo locale)",
         },
+        "sgdb_key_desc" => match lang {
+            En => {
+                "Required for SteamGridDB grids and the cover picker. Create a key in your SteamGridDB account settings."
+            }
+            It => {
+                "Necessaria per le griglie SteamGridDB e per Sfoglia copertine. Crea una chiave nelle impostazioni del tuo account SteamGridDB."
+            }
+        },
+        "rawg_key_desc" => match lang {
+            En => "Enables RAWG searches. Request a free key at rawg.io/apidocs.",
+            It => "Abilita le ricerche RAWG. Richiedi una chiave gratuita su rawg.io/apidocs.",
+        },
+        "tgdb_key_desc" => match lang {
+            En => "Enables TheGamesDB searches. Create a key from your TheGamesDB account.",
+            It => "Abilita le ricerche TheGamesDB. Crea una chiave dal tuo account TheGamesDB.",
+        },
+        "moby_key_desc" => match lang {
+            En => "Enables MobyGames searches. Requires a MobyGames API subscription key.",
+            It => "Abilita le ricerche MobyGames. Richiede una chiave API MobyGames.",
+        },
+        "igdb_client_id_desc" => match lang {
+            En => "Identifies the application to IGDB. Find it in the Twitch developer console.",
+            It => {
+                "Identifica l'applicazione presso IGDB. Si trova nella console sviluppatori Twitch."
+            }
+        },
+        "igdb_client_secret_desc" => match lang {
+            En => {
+                "Private key used to authenticate with IGDB. Keep it secret; it is never written to logs."
+            }
+            It => {
+                "Chiave privata per autenticarsi con IGDB. Tienila riservata; non viene mai scritta nei log."
+            }
+        },
+        "screenscraper_devid_desc" => match lang {
+            En => "Developer ID assigned by ScreenScraper when your application is approved.",
+            It => {
+                "ID sviluppatore assegnato da ScreenScraper quando l'applicazione viene approvata."
+            }
+        },
+        "screenscraper_devpassword_desc" => match lang {
+            En => "Developer password supplied with the ScreenScraper developer ID.",
+            It => "Password sviluppatore fornita insieme all'ID sviluppatore ScreenScraper.",
+        },
+        "screenscraper_user_desc" => match lang {
+            En => "Optional ScreenScraper account name; it unlocks higher request limits.",
+            It => "Nome account ScreenScraper facoltativo; aumenta i limiti di richieste.",
+        },
+        "screenscraper_password_desc" => match lang {
+            En => "Password for the optional ScreenScraper account.",
+            It => "Password dell'account ScreenScraper facoltativo.",
+        },
+        "image_sources" => match lang {
+            En => "Cover sources",
+            It => "Fonti delle copertine",
+        },
+        "image_sources_desc" => match lang {
+            En => {
+                "Drag the handle to change priority. Only SteamGridDB, IGDB and TheGamesDB are available."
+            }
+            It => {
+                "Trascina la maniglia per cambiare priorità. Sono disponibili solo SteamGridDB, IGDB e TheGamesDB."
+            }
+        },
+        "automatic_fallback" => match lang {
+            En => "Automatic fallback",
+            It => "Fallback automatico",
+        },
+        "automatic_fallback_desc" => match lang {
+            En => "Try the next source when one has no cover or fails.",
+            It => "Passa alla fonte successiva quando una non ha la copertina o fallisce.",
+        },
+        "retry_covers_tip" => match lang {
+            En => "Retry covers without art",
+            It => "Riprova le copertine mancanti",
+        },
+        "provider_enabled" => match lang {
+            En => "Enabled",
+            It => "Abilitata",
+        },
+        "provider_disabled" => match lang {
+            En => "Disabled",
+            It => "Disabilitata",
+        },
+        "drag_to_reorder" => match lang {
+            En => "Drag to reorder",
+            It => "Trascina per riordinare",
+        },
+        "move_up" => match lang {
+            En => "Move up",
+            It => "Sposta su",
+        },
+        "move_down" => match lang {
+            En => "Move down",
+            It => "Sposta giù",
+        },
+        "test" => match lang {
+            En => "Test",
+            It => "Prova",
+        },
         "cover_size" => match lang {
             En => "Cover size",
             It => "Dimensione copertine",
         },
         "cover_size_sub" => match lang {
-            En => "Changes the size of covers in the grid and list",
-            It => "Cambia la dimensione delle copertine in griglia ed elenco",
+            En => "Changes the cover size in the grid. The list view keeps larger covers.",
+            It => {
+                "Cambia la dimensione delle copertine nella griglia. La vista elenco mantiene copertine più grandi."
+            }
         },
         "language" => match lang {
             En => "Language",

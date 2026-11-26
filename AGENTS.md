@@ -68,30 +68,45 @@ accounts, no logins, no game installation/update management.
 
 ## Behaviours to preserve when touching code
 
-- Local games: one game per **folder**, best executable auto-detected, rescan
-  adds new games and prunes vanished ones under configured roots.
+- Local games: one game per **folder**; rescans add new games and prune vanished
+  ones under configured roots. Executable detection ignores installers,
+  crash/updaters and redistributables. A clear winner is selected automatically;
+  when several plausible executables remain the game is imported without a
+  guessed executable and the UI asks the user to pick one. The choice is stored
+  in the library and reused; a rescan replaces it only if the file is gone.
+  Display names come from the folder first, then a readable executable stem for
+  generic folders (`Game`, `bin`, `Win64`, ...), and are always editable. The
+  folder, display name, independent cover search title, executable and stable
+  game id are separate. Renaming a game never renames files or changes its id,
+  and automatically updates the cover only when the current cover is automatic.
 - Online-fix: detect markers/DLLs near the executable, parse
   `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
   win. Reference behaviour comes from `onlinefix-linux`.
 - Covers: static and animated are stored separately; the UI can switch between
   them. When animated grids are missing, SteamGridDB falls back to static ones.
-  Animated WebP/APNG frames are decoded and scaled on a worker thread and
-  sent to the main loop as raw RGBA (`GdkMemoryTexture`), because GTK 4 cannot
-  render `PixbufAnimation` directly and decoding frames on the main thread
-  stalled startup. Grid tiles keep a 2:3 cover ratio and show only the game
-  name: no source badge, no wrapping, and a marquee scroll on hover when the
-  title is too long (padding is around the text only). The cover width fixes
-  the tile width so columns follow the cover size slider. A play icon fades in
-  on hover. Game lifecycle states use a full-cover tinted overlay with centered
-  text (faded in/out): blue launching with spinner, dark 50% "IN GIOCO" while
+  Animated WebP/GIF frames are decoded with gdk-pixbuf; APNG is decoded with the
+  Rust `image` crate because gdk-pixbuf builds often lack APNG support. Frames
+  are scaled on a worker thread and sent to the main loop as raw RGBA
+  (`GdkMemoryTexture`), because GTK 4 cannot render `PixbufAnimation` directly
+  and decoding frames on the main thread stalled startup. Grid tiles keep a 2:3
+  cover ratio and show only the game name: no source badge, no wrapping, and a
+  marquee scroll on hover when the title is too long (padding is around the
+  text only). The cover width fixes the tile width so columns follow the cover
+  size slider. A play icon fades in on hover. Game lifecycle states use a
+  full-cover tinted overlay with centered text (faded in/out): blue launching
+  with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
 - Game grid is the default Cartridges-style view; the compact list view uses
   a fixed 2:3 cover slot (loading/image/placeholder stack) so titles always
   start on the same column, a clear title/store hierarchy with store icon,
   grouped 36 px play/edit actions, themed cards with hover/focus states and a
-  content clamp on wide windows. A Preferences slider scales covers in both
-  views. Saving a game or downloading one cover refreshes only that tile, never
-  the whole grid.
+  content clamp on wide windows. The list uses a larger, fixed cover multiplier
+  (independent of the grid size slider) and streams animated covers through the
+  same frame worker as the grid. In the list a left click on the cover
+  or the play button launches, a right click on the cover or the pencil button
+  opens the editor; there is no row-wide click handler, so the action buttons
+  keep working. A Preferences slider scales covers only in the grid. Saving a
+  game or downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use FlowBox filter/sort on persistent tiles, so
   switching sections never destroys widgets or re-decodes covers. Covers are
@@ -99,11 +114,28 @@ accounts, no logins, no game installation/update management.
   during startup. Categories live in a collapsible sidebar with a plain globe
   icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
   click launches, right click opens the editor.
-- Covers come from configurable providers tried in priority order with automatic
-  fallback (SteamGridDB → IGDB → RAWG → LaunchBox → TheGamesDB → ScreenScraper →
-  MobyGames). Credentials stay in the private config; the source of each cover
-  is recorded in `cover_sources.json` and manually chosen covers are never
-  replaced.
+- Covers come from three configurable providers tried in priority order with
+  automatic fallback (SteamGridDB → IGDB → TheGamesDB). These are the only
+  sources exposed in Preferences; all provide portrait artwork suitable for the
+  2:3 grid. RAWG, LaunchBox, ScreenScraper and MobyGames are no longer
+  selectable and are stripped from saved settings. Credentials stay in the
+  private config; the source of each cover is recorded in `cover_sources.json`
+  along with the last outcome. Manually chosen covers are never replaced.
+  Queries progress from the exact title to normalized, subtitle/edition-trimmed,
+  franchise-prefix and Roman/Arabic variants; every result is validated with a
+  similarity score so a sequel or remaster cannot be picked by mistake. IGDB caches its Twitch token in memory.
+  Missing results use a short negative cache that explicit refresh/retry always
+  bypasses; errors are never cached as "not found". The GTK update runs on a
+  worker thread and reports processed/found/not-found/error counters, the
+  current game and source, a live progress bar, cancellation and a final summary
+  with a retry action. Diagnostics are also written to `logs/launcher-x.log`;
+  secrets are never logged. `launcher-x --check-covers "Title" --provider igdb`
+  probes the full request/selection/download path.
+  The manual cover picker queries all enabled providers in parallel, shows
+  source/resolution metadata, and loads previews incrementally through the
+  thumbnail cache. Source priority is edited by dragging the handle (or the
+  arrow buttons) in Preferences; rows are always rebuilt from a single state so
+  reordering cannot duplicate providers.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).

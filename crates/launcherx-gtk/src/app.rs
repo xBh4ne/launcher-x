@@ -7,10 +7,10 @@ use gtk::prelude::*;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -28,7 +28,7 @@ use launcherx_core::{APP_NAME, util};
 
 use crate::animated;
 use crate::dialogs;
-use crate::jobs::{self, Job};
+use crate::jobs::{self, CoverPhase, CoverProgress, CoverSummary, Job};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -82,6 +82,19 @@ struct TileHandle {
     animated: Cell<bool>,
 }
 
+/// Animated cover slot in the list view.
+struct ListCoverHandle {
+    picture: gtk::Picture,
+    stack: gtk::Stack,
+    generation: Arc<AtomicU64>,
+}
+
+/// A live animated preview inside the cover picker.
+pub struct PickerPreview {
+    pub picture: gtk::Picture,
+    pub generation: Arc<AtomicU64>,
+}
+
 pub struct AppState {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -117,12 +130,32 @@ pub struct Ui {
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
     pub menu_popover: gtk::Popover,
+    pub cover_progress: gtk::Revealer,
+    pub cover_progress_counts: gtk::Label,
+    pub cover_progress_stats: gtk::Label,
+    pub cover_progress_bar: gtk::ProgressBar,
+    pub cover_progress_current: gtk::Label,
+    pub cover_progress_source: gtk::Label,
+    pub cover_cancel_button: gtk::Button,
+    cover_running: Cell<bool>,
+    cover_cancel: RefCell<Arc<AtomicBool>>,
+    exe_prompt_queue: RefCell<Vec<String>>,
+    exe_prompt_open: Cell<bool>,
+    pub editor_cover_rows:
+        RefCell<std::collections::HashMap<String, glib::WeakRef<adw::ActionRow>>>,
+    pub picker_previews: RefCell<std::collections::HashMap<String, PickerPreview>>,
     pub tx: jobs::Sender,
     tiles: RefCell<std::collections::HashMap<String, TileHandle>>,
+    list_covers: RefCell<std::collections::HashMap<String, ListCoverHandle>>,
     rx: RefCell<Option<jobs::Receiver>>,
 }
 
-pub fn activate(application: &adw::Application, scan_on_start: bool, open_preferences: bool) {
+pub fn activate(
+    application: &adw::Application,
+    scan_on_start: bool,
+    open_preferences: bool,
+    open_picker: Option<String>,
+) {
     let started = std::time::Instant::now();
     register_icon_paths();
     let dirs = AppDirs::system();
@@ -370,6 +403,64 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         .hexpand(true)
         .vexpand(true)
         .build();
+
+    // Live cover update panel. It sits below the header and above the grid and
+    // is hidden whenever no update is running.
+    let cover_progress_counts = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption"])
+        .build();
+    let cover_progress_stats = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let cover_progress_bar = gtk::ProgressBar::builder().show_text(false).build();
+    let cover_progress_current = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption"])
+        .build();
+    let cover_progress_source = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let cover_progress_title = gtk::Label::builder()
+        .label(i18n::tr(lang, "updating_covers"))
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .css_classes(["heading"])
+        .build();
+    let cover_cancel_button = gtk::Button::builder()
+        .icon_name("process-stop-symbolic")
+        .tooltip_text(i18n::tr(lang, "cancel"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let cover_progress_header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    cover_progress_header.append(&cover_progress_title);
+    cover_progress_header.append(&cover_cancel_button);
+    let cover_progress_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(5)
+        .css_classes(["cover-progress"])
+        .build();
+    cover_progress_box.append(&cover_progress_header);
+    cover_progress_box.append(&cover_progress_counts);
+    cover_progress_box.append(&cover_progress_bar);
+    cover_progress_box.append(&cover_progress_stats);
+    cover_progress_box.append(&cover_progress_current);
+    cover_progress_box.append(&cover_progress_source);
+    let cover_progress = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(160)
+        .reveal_child(false)
+        .child(&cover_progress_box)
+        .build();
+    main_box.append(&cover_progress);
     main_box.append(&stack);
     stack.set_vexpand(true);
 
@@ -411,8 +502,22 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
         about_button,
         quit_button,
         menu_popover: popover,
+        cover_progress,
+        cover_progress_counts,
+        cover_progress_stats,
+        cover_progress_bar,
+        cover_progress_current,
+        cover_progress_source,
+        cover_cancel_button,
+        cover_running: Cell::new(false),
+        cover_cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
+        exe_prompt_queue: RefCell::new(Vec::new()),
+        exe_prompt_open: Cell::new(false),
+        editor_cover_rows: RefCell::new(std::collections::HashMap::new()),
+        picker_previews: RefCell::new(std::collections::HashMap::new()),
         tx,
         tiles: RefCell::new(std::collections::HashMap::new()),
+        list_covers: RefCell::new(std::collections::HashMap::new()),
         rx: RefCell::new(Some(rx)),
     });
 
@@ -425,8 +530,31 @@ pub fn activate(application: &adw::Application, scan_on_start: bool, open_prefer
     ui.rebuild();
     ui.window.present();
     ui.sync_desktop_entries();
+    let ui_pending = ui.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+        let pending: Vec<String> = ui_pending
+            .state
+            .borrow()
+            .library
+            .games()
+            .iter()
+            .filter(|game| launcherx_core::import::local::needs_executable_choice(game))
+            .map(|game| game.id.clone())
+            .collect();
+        ui_pending.queue_executable_prompts(pending);
+    });
     if open_preferences {
         dialogs::open_settings(ui.clone());
+    }
+    if let Some(game_id) = open_picker {
+        let ui_picker = ui.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+            let kind = match ui_picker.state.borrow().settings.cover_type {
+                CoverType::Static => launcherx_core::sgdb::GridType::Static,
+                CoverType::Animated => launcherx_core::sgdb::GridType::Animated,
+            };
+            dialogs::open_cover_picker(ui_picker.clone(), &game_id, kind, &ui_picker.window, None);
+        });
     }
 
     // Render the grid after the first frame so the window appears immediately
@@ -465,6 +593,60 @@ impl Ui {
 
     pub fn lang(&self) -> Lang {
         i18n::resolve(self.state.borrow().settings.language.as_deref())
+    }
+
+    fn update_cover_progress(&self, progress: &CoverProgress) {
+        let lang = self.lang();
+        let percent = (progress.done * 100)
+            .checked_div(progress.total)
+            .unwrap_or(0)
+            .min(100);
+        let (counts, stats, searching, source_none, downloading) = match lang {
+            Lang::It => (
+                format!(
+                    "Copertine elaborate: {}/{}  ·  Completamento: {}%",
+                    progress.done, progress.total, percent
+                ),
+                format!(
+                    "Trovate: {}  ·  Non trovate: {}  ·  Errori: {}",
+                    progress.found, progress.not_found, progress.errors
+                ),
+                "Ricerca in corso:",
+                "—",
+                "Scaricamento copertina:",
+            ),
+            Lang::En => (
+                format!(
+                    "Covers processed: {}/{}  ·  Completion: {}%",
+                    progress.done, progress.total, percent
+                ),
+                format!(
+                    "Found: {}  ·  Not found: {}  ·  Errors: {}",
+                    progress.found, progress.not_found, progress.errors
+                ),
+                "Searching for:",
+                "—",
+                "Downloading cover:",
+            ),
+        };
+        self.cover_progress_counts.set_label(&counts);
+        self.cover_progress_stats.set_label(&stats);
+        self.cover_progress_bar
+            .set_fraction((progress.done as f64 / progress.total.max(1) as f64).min(1.0));
+        let phase = match progress.phase {
+            CoverPhase::Searching => searching,
+            CoverPhase::Downloading => downloading,
+        };
+        self.cover_progress_current.set_label(&format!(
+            "{phase} {}",
+            progress.current_game.as_deref().unwrap_or("—")
+        ));
+        let source = progress.current_provider.as_deref().unwrap_or(source_none);
+        let source_label = match lang {
+            Lang::It => format!("Fonte attuale: {source}"),
+            Lang::En => format!("Current source: {source}"),
+        };
+        self.cover_progress_source.set_label(&source_label);
     }
 
     /// Recreates every tile so size and layout changes take effect.
@@ -516,6 +698,14 @@ impl Ui {
         let ui = self.clone();
         self.covers_button
             .connect_clicked(move |_| ui.refresh_covers());
+
+        let ui = self.clone();
+        self.cover_cancel_button.connect_clicked(move |button| {
+            ui.cover_cancel.borrow().store(true, Ordering::Relaxed);
+            button.set_sensitive(false);
+            ui.cover_progress_current
+                .set_label(i18n::tr(ui.lang(), "cancelling_covers"));
+        });
 
         let ui = self.clone();
         self.sidebar_toggle.connect_toggled(move |button| {
@@ -667,6 +857,9 @@ impl Ui {
             (games, state.settings.view_mode)
         };
 
+        for (_, handle) in self.list_covers.borrow_mut().drain() {
+            handle.generation.fetch_add(1, Ordering::SeqCst);
+        }
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
         }
@@ -800,6 +993,25 @@ impl Ui {
             Some(path) => self.load_cover(game_id, path, animated),
             None => self.clear_cover(game_id),
         }
+    }
+
+    /// Forces a tile to reload its cover even when the file path is unchanged.
+    /// Cover files are named by game id and kind, so picking a different cover
+    /// of the same kind overwrites the same path.
+    pub fn reload_cover_tile(self: &Rc<Self>, game_id: &str) {
+        {
+            let tiles = self.tiles.borrow();
+            if let Some(tile) = tiles.get(game_id) {
+                *tile.cover_path.borrow_mut() = None;
+                tile.animated.set(false);
+                tile.generation.fetch_add(1, Ordering::SeqCst);
+                let file: Option<&gio::File> = None;
+                tile.picture.set_file(file);
+                let texture: Option<&gtk::gdk::Texture> = None;
+                tile.picture.set_paintable(texture);
+            }
+        }
+        self.update_tile(game_id);
     }
 
     /// Loads (or reloads) the cover of one tile. Static covers are handed to
@@ -1070,6 +1282,43 @@ impl Ui {
         self.state.borrow_mut().monitors = monitors;
     }
 
+    pub fn queue_executable_prompts(self: &Rc<Self>, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.exe_prompt_queue.borrow_mut().extend(ids);
+        self.exe_prompt_queue.borrow_mut().dedup();
+        self.prompt_next_executable();
+    }
+
+    fn prompt_next_executable(self: &Rc<Self>) {
+        if self.exe_prompt_open.get() {
+            return;
+        }
+        let next = self.exe_prompt_queue.borrow_mut().first().cloned();
+        let Some(game_id) = next else {
+            return;
+        };
+        let exists = self
+            .state
+            .borrow()
+            .library
+            .game(&game_id)
+            .is_some_and(launcherx_core::import::local::needs_executable_choice);
+        if !exists {
+            self.exe_prompt_queue.borrow_mut().remove(0);
+            self.prompt_next_executable();
+            return;
+        }
+        self.exe_prompt_open.set(true);
+        let ui = self.clone();
+        dialogs::prompt_executable_choice(ui.clone(), &game_id, move || {
+            ui.exe_prompt_queue.borrow_mut().remove(0);
+            ui.exe_prompt_open.set(false);
+            ui.prompt_next_executable();
+        });
+    }
+
     pub fn start_scan(&self, prune: bool) {
         let settings = self.state.borrow().settings.clone();
         let tx = self.tx.clone();
@@ -1081,56 +1330,59 @@ impl Ui {
         });
     }
 
-    pub fn start_cover_download(&self, games: Vec<Game>) {
-        let state = self.state.borrow();
-        let dirs = state.dirs.clone();
-        let configs = state.settings.providers.clone();
-        let fallback = state.settings.cover_fallback;
-        let tx = self.tx.clone();
-        drop(state);
+    pub fn start_cover_download(self: &Rc<Self>, games: Vec<Game>, force: bool) {
+        if self.cover_running.get() {
+            self.toast(i18n::tr(self.lang(), "cover_update_running"));
+            return;
+        }
+        let (dirs, configs, fallback) = {
+            let state = self.state.borrow();
+            (
+                state.dirs.clone(),
+                state.settings.providers.clone(),
+                state.settings.cover_fallback,
+            )
+        };
+        let sources_path = launcherx_core::cover_sources::sources_file(&dirs);
+        let sources = launcherx_core::cover_sources::CoverSources::open(&sources_path);
+        let now = util::now_unix();
+        let mut seen = std::collections::HashSet::new();
+        let games: Vec<Game> = games
+            .into_iter()
+            .filter(|game| seen.insert(game.id.clone()))
+            .filter(|game| sources.should_query(&game.id, force, now))
+            .collect();
+        if games.is_empty() {
+            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            return;
+        }
+        let providers_ready = configs
+            .iter()
+            .any(|config| config.enabled && config.has_credentials());
+        if !providers_ready && games.iter().all(|game| game.cover_url.is_none()) {
+            self.toast(i18n::tr(self.lang(), "cover_no_providers"));
+            return;
+        }
 
+        let total = games.len();
+        self.cover_running.set(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cover_cancel.replace(cancel.clone());
+        self.cover_cancel_button.set_sensitive(true);
+        self.cover_progress.set_reveal_child(true);
+        self.update_cover_progress(&CoverProgress {
+            done: 0,
+            total,
+            found: 0,
+            not_found: 0,
+            errors: 0,
+            current_game: None,
+            current_provider: None,
+            phase: CoverPhase::Searching,
+        });
+        let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let sources_path = launcherx_core::cover_sources::sources_file(&dirs);
-            let sources = launcherx_core::cover_sources::CoverSources::open(&sources_path);
-            let mut first = true;
-            for game in games {
-                if game.has_valid_cover() || sources.is_manual(&game.id) {
-                    continue;
-                }
-                if !first {
-                    // Be gentle with the APIs (most providers allow ~1 req/s).
-                    std::thread::sleep(Duration::from_millis(1200));
-                }
-                first = false;
-                let result =
-                    match launcherx_core::providers::fetch_with_fallback(&game, &configs, fallback)
-                    {
-                        Some(candidate) => {
-                            launcherx_core::providers::download_candidate(&candidate, &game, &dirs)
-                                .inspect(|path| {
-                                    launcherx_core::cover_sources::record_download(
-                                        &dirs,
-                                        &game.id,
-                                        candidate.provider,
-                                        &candidate.url,
-                                        path,
-                                        &candidate.resource_id,
-                                    );
-                                })
-                                .map_err(|error| error.to_string())
-                        }
-                        None => match &game.cover_url {
-                            Some(url) => covers::download_url(url, &game, &dirs)
-                                .map_err(|error| error.to_string()),
-                            None => Err("no cover found by the enabled providers".to_string()),
-                        },
-                    };
-                let _ = tx.send(Job::Cover {
-                    game_id: game.id.clone(),
-                    path: result.as_ref().ok().cloned(),
-                    error: result.err(),
-                });
-            }
+            run_cover_update(games, dirs, configs, fallback, cancel, tx);
         });
     }
 
@@ -1265,9 +1517,36 @@ impl Ui {
                 }
                 self.rebuild();
                 self.sync_desktop_entries();
+                let pending: Vec<String> = self
+                    .state
+                    .borrow()
+                    .library
+                    .games()
+                    .iter()
+                    .filter(|game| launcherx_core::import::local::needs_executable_choice(game))
+                    .map(|game| game.id.clone())
+                    .collect();
+                self.queue_executable_prompts(pending);
             }
             Job::Message(message) => self.toast(&message),
             Job::CoverFrame(frame) => {
+                if let Some(preview) = self.picker_previews.borrow().get(&frame.game_id) {
+                    if preview.generation.load(Ordering::SeqCst) == frame.generation
+                        && let Some(texture) = animated::texture_for(frame)
+                    {
+                        preview.picture.set_paintable(Some(&texture));
+                    }
+                    return;
+                }
+                if let Some(handle) = self.list_covers.borrow().get(&frame.game_id) {
+                    if handle.generation.load(Ordering::SeqCst) == frame.generation
+                        && let Some(texture) = animated::texture_for(frame)
+                    {
+                        handle.picture.set_paintable(Some(&texture));
+                        handle.stack.set_visible_child_name("image");
+                    }
+                    return;
+                }
                 let tiles = self.tiles.borrow();
                 if let Some(tile) = tiles.get(&frame.game_id)
                     && tile.generation.load(Ordering::SeqCst) == frame.generation
@@ -1281,6 +1560,14 @@ impl Ui {
                 path,
                 error,
             } => {
+                let row_subtitle = if let Some(path) = path.as_ref() {
+                    Some(path.display().to_string())
+                } else {
+                    error.as_ref().map(|error| match self.lang() {
+                        Lang::It => format!("Errore copertina: {error}"),
+                        Lang::En => format!("Cover error: {error}"),
+                    })
+                };
                 let mut state = self.state.borrow_mut();
                 let mut updated = false;
                 if let Some(path) = path
@@ -1293,10 +1580,39 @@ impl Ui {
                     let _ = state.library.save();
                 }
                 drop(state);
+                if let Some(row) = self
+                    .editor_cover_rows
+                    .borrow()
+                    .get(&game_id)
+                    .and_then(glib::WeakRef::upgrade)
+                    && let Some(subtitle) = row_subtitle
+                {
+                    row.set_subtitle(&subtitle);
+                }
                 if let Some(error) = error {
                     tracing::warn!("cover download for {game_id} failed: {error}");
+                    let message = match self.lang() {
+                        Lang::It => format!("Impossibile scaricare la copertina: {error}"),
+                        Lang::En => format!("Could not download the cover: {error}"),
+                    };
+                    self.toast(&message);
                 }
-                self.update_tile(&game_id);
+                if updated {
+                    // The file name only depends on game id + cover kind, so a
+                    // new manual pick often writes the same path. Clear the
+                    // tile state to force GTK/the animation worker to reload
+                    // the new bytes immediately instead of after a restart.
+                    self.reload_cover_tile(&game_id);
+                } else {
+                    self.update_tile(&game_id);
+                }
+            }
+            Job::CoverProgress(progress) => self.update_cover_progress(&progress),
+            Job::CoverSummary(summary) => {
+                self.cover_running.set(false);
+                self.cover_cancel_button.set_sensitive(true);
+                self.cover_progress.set_reveal_child(false);
+                self.show_cover_summary(&summary);
             }
             Job::Launched {
                 game_id,
@@ -1337,24 +1653,118 @@ impl Ui {
         }
     }
 
-    /// Drops every stored cover path and downloads them again using the
-    /// currently selected cover type (static or animated).
+    /// Re-downloads covers for every game that is not protected by a manual
+    /// selection. Existing files stay visible until the new cover replaces
+    /// them, so refreshing does not blank the grid.
     pub fn refresh_covers(self: &Rc<Self>) {
-        let games = {
-            let mut state = self.state.borrow_mut();
-            for game in state.library.games_mut() {
-                game.cover = None;
+        let (games, manual) = {
+            let state = self.state.borrow();
+            let sources = launcherx_core::cover_sources::CoverSources::open(
+                launcherx_core::cover_sources::sources_file(&state.dirs),
+            );
+            let games = state.library.games().to_vec();
+            let manual = games
+                .iter()
+                .filter(|game| sources.is_manual(&game.id))
+                .count();
+            (games, manual)
+        };
+        if games.is_empty() {
+            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            return;
+        }
+        if manual > 0 {
+            let message = match self.lang() {
+                Lang::It => format!("{manual} copertine scelte manualmente verranno conservate"),
+                Lang::En => format!("{manual} manually chosen covers will be preserved"),
+            };
+            self.toast(&message);
+        }
+        self.start_cover_download(games, true);
+    }
+
+    fn show_cover_summary(self: &Rc<Self>, summary: &CoverSummary) {
+        let lang = self.lang();
+        let elapsed = format_duration(summary.duration, lang);
+        let mut body = String::new();
+        if summary.cancelled {
+            body.push_str(match lang {
+                Lang::It => "Operazione interrotta.\n\n",
+                Lang::En => "Operation cancelled.\n\n",
+            });
+        }
+        body.push_str(&match lang {
+            Lang::It => format!(
+                "Videogiochi elaborati: {}/{}\n\nCopertine trovate: {}\nCopertine non trovate: {}\nErrori: {}\n",
+                summary.processed, summary.total, summary.found, summary.not_found, summary.errors
+            ),
+            Lang::En => format!(
+                "Games processed: {}/{}\n\nCovers found: {}\nCovers not found: {}\nErrors: {}\n",
+                summary.processed, summary.total, summary.found, summary.not_found, summary.errors
+            ),
+        });
+        if !summary.sources.is_empty() {
+            body.push_str(match lang {
+                Lang::It => "\nFonti utilizzate:\n",
+                Lang::En => "\nSources used:\n",
+            });
+            for (source, count) in &summary.sources {
+                body.push_str(&format!("{source}: {count}\n"));
             }
-            let _ = state.library.save();
-            state.library.games().to_vec()
+        }
+        body.push_str(&match lang {
+            Lang::It => format!("\nDurata: {elapsed}"),
+            Lang::En => format!("\nDuration: {elapsed}"),
+        });
+        if !summary.missing.is_empty() {
+            body.push_str(match lang {
+                Lang::It => "\n\nSenza copertina:\n",
+                Lang::En => "\n\nWithout a cover:\n",
+            });
+            for (_, title) in summary.missing.iter().take(25) {
+                body.push_str(&format!("• {title}\n"));
+            }
+            if summary.missing.len() > 25 {
+                body.push_str(&match lang {
+                    Lang::It => format!("… e altri {}\n", summary.missing.len() - 25),
+                    Lang::En => format!("… and {} more\n", summary.missing.len() - 25),
+                });
+            }
+        }
+        let title = if summary.cancelled {
+            match lang {
+                Lang::It => "Aggiornamento copertine interrotto",
+                Lang::En => "Cover update cancelled",
+            }
+        } else {
+            match lang {
+                Lang::It => "Aggiornamento copertine completato",
+                Lang::En => "Cover update completed",
+            }
         };
-        let message = match self.lang() {
-            Lang::It => format!("Aggiornamento di {} copertine…", games.len()),
-            Lang::En => format!("Refreshing {} covers…", games.len()),
-        };
-        self.toast(&message);
-        self.rebuild();
-        self.start_cover_download(games);
+        let dialog = adw::AlertDialog::new(Some(title), Some(&body));
+        dialog.add_response("close", i18n::tr(lang, "close"));
+        if !summary.missing.is_empty() {
+            dialog.add_response("retry", i18n::tr(lang, "retry_missing"));
+            dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+        }
+        let ui = self.clone();
+        let missing_ids: Vec<String> = summary.missing.iter().map(|(id, _)| id.clone()).collect();
+        dialog.connect_response(None, move |dialog, response| {
+            dialog.close();
+            if response != "retry" {
+                return;
+            }
+            let games: Vec<Game> = {
+                let state = ui.state.borrow();
+                missing_ids
+                    .iter()
+                    .filter_map(|id| state.library.game(id).cloned())
+                    .collect()
+            };
+            ui.start_cover_download(games, true);
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn add_library_folder(self: &Rc<Self>) {
@@ -1396,6 +1806,253 @@ impl Ui {
 
 fn child_game_id(child: &gtk::FlowBoxChild) -> String {
     child.widget_name().to_string()
+}
+
+struct CoverTally {
+    done: usize,
+    total: usize,
+    found: usize,
+    not_found: usize,
+    errors: usize,
+}
+
+fn emit_cover_progress(
+    tx: &jobs::Sender,
+    tally: &CoverTally,
+    current_game: Option<&str>,
+    current_provider: Option<&str>,
+    phase: CoverPhase,
+) {
+    let _ = tx.send(Job::CoverProgress(CoverProgress {
+        done: tally.done,
+        total: tally.total,
+        found: tally.found,
+        not_found: tally.not_found,
+        errors: tally.errors,
+        current_game: current_game.map(str::to_string),
+        current_provider: current_provider.map(str::to_string),
+        phase,
+    }));
+}
+
+fn run_cover_update(
+    games: Vec<Game>,
+    dirs: AppDirs,
+    configs: Vec<launcherx_core::providers::ProviderConfig>,
+    fallback: bool,
+    cancel: Arc<AtomicBool>,
+    tx: jobs::Sender,
+) {
+    use launcherx_core::cover_sources::{self, CoverOutcome};
+    use launcherx_core::providers::{self, ProviderEvent};
+
+    let started = std::time::Instant::now();
+    let total = games.len();
+    let mut tally = CoverTally {
+        done: 0,
+        total,
+        found: 0,
+        not_found: 0,
+        errors: 0,
+    };
+    let mut sources_used: BTreeMap<String, usize> = BTreeMap::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
+    let mut cancelled = false;
+    let providers_ready = configs
+        .iter()
+        .any(|config| config.enabled && config.has_credentials());
+    if !providers_ready {
+        tracing::warn!("cover update started without any usable provider");
+    }
+
+    emit_cover_progress(&tx, &tally, None, None, CoverPhase::Searching);
+
+    for game in games {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        // The user may have picked a manual cover while a previous game was
+        // being processed. Never overwrite it.
+        let manual_now = || {
+            cover_sources::CoverSources::open(cover_sources::sources_file(&dirs))
+                .is_manual(&game.id)
+        };
+        if manual_now() {
+            tally.done += 1;
+            emit_cover_progress(&tx, &tally, Some(&game.name), None, CoverPhase::Searching);
+            continue;
+        }
+        let mut active_provider: Option<String> = None;
+        emit_cover_progress(&tx, &tally, Some(&game.name), None, CoverPhase::Searching);
+        let search_game = providers::cover_search_game(&game);
+        let result =
+            providers::fetch_with_fallback(&search_game, &configs, fallback, &cancel, |event| {
+                if let ProviderEvent::Started(kind) = event {
+                    active_provider = Some(kind.label().to_string());
+                    emit_cover_progress(
+                        &tx,
+                        &tally,
+                        Some(&game.name),
+                        active_provider.as_deref(),
+                        CoverPhase::Searching,
+                    );
+                }
+            });
+
+        // Stop before starting another download: cancellation must not launch
+        // new work just because the previous request had already completed.
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+
+        let mut got_cover = false;
+        if let Some(candidate) = result.candidate.as_ref() {
+            if manual_now() {
+                // A manual cover was chosen during the search: keep it.
+                got_cover = true;
+            } else {
+                emit_cover_progress(
+                    &tx,
+                    &tally,
+                    Some(&game.name),
+                    Some(candidate.provider.label()),
+                    CoverPhase::Downloading,
+                );
+                match providers::download_candidate(candidate, &game, &dirs) {
+                    Ok(path) => {
+                        tally.found += 1;
+                        got_cover = true;
+                        *sources_used
+                            .entry(candidate.provider.label().to_string())
+                            .or_default() += 1;
+                        cover_sources::record_download(
+                            &dirs,
+                            &game.id,
+                            candidate.provider,
+                            &candidate.url,
+                            &path,
+                            &candidate.resource_id,
+                        );
+                        let _ = tx.send(Job::Cover {
+                            game_id: game.id.clone(),
+                            path: Some(path),
+                            error: None,
+                        });
+                    }
+                    Err(error) => {
+                        tally.errors += 1;
+                        cover_sources::record_outcome(&dirs, &game.id, CoverOutcome::Error);
+                        tracing::warn!(
+                            "cover download failed game={:?} provider={} reason={}",
+                            game.name,
+                            candidate.provider,
+                            error
+                        );
+                        let _ = tx.send(Job::Cover {
+                            game_id: game.id.clone(),
+                            path: None,
+                            error: Some(error.to_string()),
+                        });
+                    }
+                }
+            }
+        } else if let Some(url) = game.cover_url.as_ref() {
+            // Epic catalog art is a direct URL and does not belong to a
+            // provider; it is the last automatic fallback.
+            match covers::download_url(url, &game, &dirs) {
+                Ok(path) => {
+                    tally.found += 1;
+                    got_cover = true;
+                    *sources_used.entry("Epic Games".to_string()).or_default() += 1;
+                    let _ = tx.send(Job::Cover {
+                        game_id: game.id.clone(),
+                        path: Some(path),
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    tally.errors += 1;
+                    cover_sources::record_outcome(&dirs, &game.id, CoverOutcome::Error);
+                    tracing::warn!(
+                        "catalog cover download failed game={:?} reason={}",
+                        game.name,
+                        error
+                    );
+                    let _ = tx.send(Job::Cover {
+                        game_id: game.id.clone(),
+                        path: None,
+                        error: Some(error.to_string()),
+                    });
+                }
+            }
+        } else if !providers_ready {
+            // No enabled provider has credentials: this is a configuration
+            // error, not a "no cover exists" result.
+            tally.errors += 1;
+            cover_sources::record_outcome(&dirs, &game.id, CoverOutcome::Error);
+        } else if result.has_errors() {
+            // Do not turn a failed request into a quiet "not found".
+            tally.errors += 1;
+            cover_sources::record_outcome(&dirs, &game.id, CoverOutcome::Error);
+        } else {
+            tally.not_found += 1;
+            cover_sources::record_outcome(&dirs, &game.id, CoverOutcome::NotFound);
+        }
+
+        if !got_cover {
+            missing.push((game.id.clone(), game.name.clone()));
+        }
+        tally.done += 1;
+        emit_cover_progress(
+            &tx,
+            &tally,
+            Some(&game.name),
+            active_provider.as_deref(),
+            CoverPhase::Searching,
+        );
+
+        // Be gentle with public APIs (MobyGames allows one request per second)
+        // without ever blocking the GTK main loop.
+        if tally.done < total && !cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(350));
+        }
+    }
+
+    let _ = tx.send(Job::CoverSummary(CoverSummary {
+        total,
+        processed: tally.done,
+        found: tally.found,
+        not_found: tally.not_found,
+        errors: tally.errors,
+        sources: sources_used,
+        missing,
+        duration: started.elapsed(),
+        cancelled,
+    }));
+}
+
+fn format_duration(duration: Duration, lang: Lang) -> String {
+    let seconds = duration.as_secs();
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    match lang {
+        Lang::It => {
+            if minutes > 0 {
+                format!("{minutes} minuti e {seconds} secondi")
+            } else {
+                format!("{seconds} secondi")
+            }
+        }
+        Lang::En => {
+            if minutes > 0 {
+                format!("{minutes}m {seconds}s")
+            } else {
+                format!("{seconds}s")
+            }
+        }
+    }
 }
 
 fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
@@ -1658,9 +2315,9 @@ fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
 
 fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     let lang = ui.lang();
-    let (tw, th) = list_thumb_dims(ui);
+    let (tw, th) = list_thumb_dims();
     let row = gtk::ListBoxRow::builder()
-        .activatable(true)
+        .activatable(false)
         .css_classes(["game-row"])
         .build();
     row.set_widget_name(&game.id);
@@ -1730,7 +2387,77 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
     cover_slot.set_child(Some(&cover_stack));
     box_.append(&cover_slot);
 
-    match cover_path_for(dirs, game, false) {
+    // The list view has no row-wide click handler: only the cover and the
+    // explicit action buttons react. This lets the play/edit buttons work and
+    // prevents a click on "edit" from launching the game.
+    cover_slot.set_cursor_from_name(Some("pointer"));
+    let cover_controller = gtk::EventControllerLegacy::new();
+    cover_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let cover_ui = ui.clone();
+    let cover_id = game.id.clone();
+    cover_controller.connect_event(move |_, event| {
+        if event.event_type() == gtk::gdk::EventType::ButtonPress
+            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
+        {
+            match button.button() {
+                1 => {
+                    tracing::info!("list cover left-click: launching {cover_id}");
+                    cover_ui.launch_game(&cover_id);
+                    return glib::Propagation::Stop;
+                }
+                3 => {
+                    tracing::info!("list cover right-click: editing {cover_id}");
+                    dialogs::open_editor(cover_ui.clone(), &cover_id);
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    cover_slot.add_controller(cover_controller);
+
+    let animated_setting = ui.state.borrow().settings.cover_type == CoverType::Animated;
+    let desired = cover_path_for(dirs, game, animated_setting);
+    let animated = animated_setting
+        && desired
+            .as_ref()
+            .is_some_and(|path| animated::is_animated_path(path));
+    match desired {
+        Some(path) if animated => {
+            cover_stack.set_visible_child_name("loading");
+            let generation = Arc::new(AtomicU64::new(0));
+            let my_generation = animated::invalidate(&generation);
+            let key = format!("list:{}", game.id);
+            ui.list_covers.borrow_mut().insert(
+                key.clone(),
+                ListCoverHandle {
+                    picture: picture.clone(),
+                    stack: cover_stack.clone(),
+                    generation: generation.clone(),
+                },
+            );
+            animated::spawn_with_fps_limit(
+                key,
+                path,
+                generation,
+                my_generation,
+                ui.tx.clone(),
+                tw,
+                th,
+                4,
+            );
+            // If decoding fails, never leave the row on an endless spinner.
+            let stack_weak = cover_stack.downgrade();
+            let pic_weak = picture.downgrade();
+            glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                if let (Some(stack), Some(pic)) = (stack_weak.upgrade(), pic_weak.upgrade())
+                    && pic.paintable().is_none()
+                {
+                    stack.set_visible_child_name("placeholder");
+                }
+            });
+        }
         Some(path) => {
             cover_stack.set_visible_child_name("loading");
             // Connect BEFORE set_file: for cached files the paintable can be set
@@ -1843,32 +2570,6 @@ fn make_row(ui: &Rc<Ui>, game: &Game, dirs: &AppDirs) -> gtk::ListBoxRow {
         .build();
     clamp.set_unit(adw::LengthUnit::Px);
     row.set_child(Some(&clamp));
-
-    let controller = gtk::EventControllerLegacy::new();
-    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let press_ui = ui.clone();
-    let press_id = game.id.clone();
-    controller.connect_event(move |_, event| {
-        if event.event_type() == gtk::gdk::EventType::ButtonPress
-            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
-        {
-            match button.button() {
-                1 => {
-                    tracing::info!("tile left-click: launching {press_id}");
-                    press_ui.launch_game(&press_id);
-                    return glib::Propagation::Stop;
-                }
-                3 => {
-                    tracing::info!("tile right-click: editing {press_id}");
-                    dialogs::open_editor(press_ui.clone(), &press_id);
-                    return glib::Propagation::Stop;
-                }
-                _ => {}
-            }
-        }
-        glib::Propagation::Proceed
-    });
-    row.add_controller(controller);
     row
 }
 
@@ -1881,10 +2582,17 @@ fn cover_dims(ui: &Ui) -> (i32, i32) {
     )
 }
 
-/// Thumbnail dimensions in the list view, scaled by the user preference.
-fn list_thumb_dims(ui: &Ui) -> (i32, i32) {
-    let scale = ui.state.borrow().settings.cover_scale.clamp(0.6, 1.6);
-    ((56.0 * scale).round() as i32, (84.0 * scale).round() as i32)
+/// Thumbnail dimensions in the list view.
+///
+/// The list has its own fixed multiplier and deliberately ignores the grid
+/// cover-size preference: list covers stay large and readable even when the
+/// user shrinks the grid.
+fn list_thumb_dims() -> (i32, i32) {
+    const LIST_COVER_MULTIPLIER: f64 = 2.0;
+    (
+        (56.0 * LIST_COVER_MULTIPLIER).round() as i32,
+        (84.0 * LIST_COVER_MULTIPLIER).round() as i32,
+    )
 }
 
 /// Symbolic/icon name for a game source (used in the list view chip).
@@ -1920,6 +2628,20 @@ fn icon_name(preferred: &str, fallback: &str) -> String {
 /// the other type so a game always shows something.
 fn cover_path_for(dirs: &AppDirs, game: &Game, animated: bool) -> Option<PathBuf> {
     let prefix = format!("{}-", util::slugify(&game.id));
+    let wanted = if animated { "animated" } else { "static" };
+    let has_kind = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains(&format!("-{wanted}.")))
+    };
+    // Prefer the path stored in the library: it is the cover the user last
+    // downloaded or picked. Directory order must not decide between two files.
+    if let Some(path) = &game.cover
+        && path.is_file()
+        && has_kind(path)
+    {
+        return Some(path.clone());
+    }
     let Ok(entries) = std::fs::read_dir(dirs.covers_dir()) else {
         return game.cover.clone().filter(|path| path.is_file());
     };
@@ -1937,9 +2659,13 @@ fn cover_path_for(dirs: &AppDirs, game: &Game, animated: bool) -> Option<PathBuf
         }
     }
     if animated {
-        animated_cover.or(static_cover)
+        animated_cover
+            .or(static_cover)
+            .or_else(|| game.cover.clone().filter(|path| path.is_file()))
     } else {
-        static_cover.or(animated_cover)
+        static_cover
+            .or(animated_cover)
+            .or_else(|| game.cover.clone().filter(|path| path.is_file()))
     }
 }
 

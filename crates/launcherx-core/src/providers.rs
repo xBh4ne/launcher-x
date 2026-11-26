@@ -5,15 +5,24 @@
 //! Each provider is enabled/configured through [`ProviderConfig`] and returns
 //! a [`CoverCandidate`] (a direct image URL). The caller downloads the image
 //! into the local cover cache and records the source in `cover_sources.json`.
+//!
+//! Every request is logged with the provider, game, query, endpoint, HTTP
+//! status, duration, result count and the chosen identifiers. Secrets (client
+//! secret, access token, API keys) are never part of a log message.
 
-use std::time::Duration;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
+use crate::cover_search::{MATCH_THRESHOLD, match_score, normalize, search_variants};
 use crate::covers;
 use crate::model::Game;
-use crate::sgdb::{GridType, SgdbClient};
+use crate::sgdb::{GridType, SgdbClient, SgdbError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +83,12 @@ impl ProviderConfig {
     pub fn new(kind: ProviderKind) -> Self {
         Self {
             kind,
-            enabled: kind == ProviderKind::SteamGridDb,
+            // The three portrait sources that give the best quality/coverage
+            // for a 2:3 grid. The others remain available but disabled.
+            enabled: matches!(
+                kind,
+                ProviderKind::SteamGridDb | ProviderKind::Igdb | ProviderKind::TheGamesDb
+            ),
             api_key: String::new(),
             client_id: String::new(),
             client_secret: String::new(),
@@ -92,8 +106,11 @@ impl ProviderConfig {
             ProviderKind::Igdb => {
                 !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
             }
+            // ScreenScraper always requires the developer credentials assigned
+            // by the ScreenScraper team (`devid`/`devpassword`). The optional
+            // user account is stored in username/password.
             ProviderKind::ScreenScraper => {
-                !self.username.trim().is_empty() && !self.password.trim().is_empty()
+                !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
             }
             ProviderKind::LaunchBox => true,
         }
@@ -106,19 +123,59 @@ impl Default for ProviderConfig {
     }
 }
 
+/// Providers exposed by the application. The other integrations remain in the
+/// codebase as optional internals, but are not selectable and are removed from
+/// saved settings.
+pub const SUPPORTED_PROVIDERS: [ProviderKind; 3] = [
+    ProviderKind::SteamGridDb,
+    ProviderKind::Igdb,
+    ProviderKind::TheGamesDb,
+];
+
+/// A provider that can appear in Preferences and in the fallback chain.
+pub fn is_supported(kind: ProviderKind) -> bool {
+    SUPPORTED_PROVIDERS.contains(&kind)
+}
+
 pub fn default_configs() -> Vec<ProviderConfig> {
-    [
-        ProviderKind::SteamGridDb,
-        ProviderKind::Igdb,
-        ProviderKind::Rawg,
-        ProviderKind::LaunchBox,
-        ProviderKind::TheGamesDb,
-        ProviderKind::ScreenScraper,
-        ProviderKind::MobyGames,
-    ]
-    .into_iter()
-    .map(ProviderConfig::new)
-    .collect()
+    SUPPORTED_PROVIDERS
+        .into_iter()
+        .map(ProviderConfig::new)
+        .collect()
+}
+
+/// Returns a copy of the game whose `name` is the effective cover search title.
+/// The returned copy is only used for provider queries; ids and local paths
+/// always stay on the original game.
+pub fn cover_search_game(game: &Game) -> Game {
+    let mut search = game.clone();
+    search.name = game.search_title().to_string();
+    search
+}
+
+/// Moves one configured provider to the position of another.
+///
+/// The vector length and the set of provider kinds are invariant: the source
+/// is removed before being inserted, so repeated drags can never duplicate an
+/// entry. Returns `true` when the order changed.
+pub fn reorder_provider(
+    providers: &mut Vec<ProviderConfig>,
+    source: ProviderKind,
+    target: ProviderKind,
+) -> bool {
+    if source == target {
+        return false;
+    }
+    let Some(from) = providers.iter().position(|item| item.kind == source) else {
+        return false;
+    };
+    let Some(to) = providers.iter().position(|item| item.kind == target) else {
+        return false;
+    };
+    let item = providers.remove(from);
+    // Dropping downwards inserts after the target; upwards inserts before it.
+    providers.insert(to.min(providers.len()), item);
+    true
 }
 
 /// A cover image found by a provider, before downloading it.
@@ -136,54 +193,275 @@ pub struct CoverCandidate {
 pub enum ProviderError {
     #[error("{0} is not configured")]
     NotConfigured(ProviderKind),
-    #[error("no cover found")]
+    #[error("no matching game found")]
     NotFound,
-    #[error("request failed: {0}")]
-    Request(String),
+    #[error("matching game has no cover")]
+    NoCover,
+    #[error("authentication failed (HTTP {status})")]
+    Auth { status: u16 },
+    #[error("rate limit reached (HTTP {status})")]
+    RateLimited { status: u16 },
+    #[error("request timed out")]
+    Timeout,
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("HTTP {status}: {message}")]
+    Http { status: u16, message: String },
     #[error("invalid response: {0}")]
     InvalidResponse(String),
+    #[error("invalid image URL: {0}")]
+    ImageUrl(String),
+    #[error("image download failed: {0}")]
+    Download(String),
+    #[error("could not save cover: {0}")]
+    Save(String),
+}
+
+impl ProviderError {
+    /// Missing data is not a failure: the game simply has no cover there.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, ProviderError::NotFound | ProviderError::NoCover)
+    }
+
+    pub fn category(&self) -> &'static str {
+        match self {
+            ProviderError::NotConfigured(_) => "not-configured",
+            ProviderError::NotFound => "not-found",
+            ProviderError::NoCover => "no-cover",
+            ProviderError::Auth { .. } => "authentication",
+            ProviderError::RateLimited { .. } => "rate-limit",
+            ProviderError::Timeout => "timeout",
+            ProviderError::Network(_) => "network",
+            ProviderError::Http { .. } => "http",
+            ProviderError::InvalidResponse(_) => "invalid-response",
+            ProviderError::ImageUrl(_) => "invalid-image-url",
+            ProviderError::Download(_) => "download",
+            ProviderError::Save(_) => "save",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    Found,
+    NotFound,
+    NoCover,
+    Failed,
+}
+
+impl AttemptOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            AttemptOutcome::Found => "found",
+            AttemptOutcome::NotFound => "not-found",
+            AttemptOutcome::NoCover => "no-cover",
+            AttemptOutcome::Failed => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderAttempt {
+    pub provider: ProviderKind,
+    pub outcome: AttemptOutcome,
+    pub message: Option<String>,
+    pub elapsed_ms: u128,
+    pub queries: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CoverSearchResult {
+    pub candidate: Option<CoverCandidate>,
+    pub attempts: Vec<ProviderAttempt>,
+}
+
+impl CoverSearchResult {
+    pub fn has_errors(&self) -> bool {
+        self.attempts
+            .iter()
+            .any(|attempt| attempt.outcome == AttemptOutcome::Failed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderEvent {
+    Started(ProviderKind),
+    Finished(ProviderKind),
 }
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(format!("LauncherX/{}", crate::VERSION))
         .timeout_global(Some(Duration::from_secs(20)))
+        // Status codes are handled explicitly so their JSON error bodies can be
+        // logged and classified (401, 429, 5xx, ...).
+        .http_status_as_error(false)
         .build()
         .new_agent()
 }
 
-/// Normalized name similarity (0..1). Used to avoid matching similarly named
-/// games to the wrong cover.
+/// Normalized name similarity (0..1). Kept as a public helper for callers and
+/// tests; provider matching uses the more tolerant [`match_score`].
 pub fn name_score(a: &str, b: &str) -> f64 {
-    let norm = |s: &str| -> String {
-        s.to_ascii_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let a = norm(a);
-    let b = norm(b);
-    if a == b {
-        return 1.0;
-    }
-    let words: Vec<&str> = a.split(' ').filter(|w| w.len() > 1).collect();
-    if words.is_empty() {
-        return 0.0;
-    }
-    let other: Vec<&str> = b.split(' ').filter(|word| !word.is_empty()).collect();
-    let hits = words.iter().filter(|word| b.contains(**word)).count();
-    hits as f64 / words.len().max(other.len()) as f64
+    match_score(a, b)
 }
 
-fn body_json(body: &mut ureq::Body) -> Result<serde_json::Value, ProviderError> {
-    let bytes = body
+struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+    content_type: String,
+    elapsed: Duration,
+}
+
+impl HttpResponse {
+    fn ensure_success(&self) -> Result<(), ProviderError> {
+        if (200..300).contains(&self.status) {
+            Ok(())
+        } else {
+            Err(http_error(self.status, &body_snippet(&self.body)))
+        }
+    }
+
+    fn json(&self) -> Result<Value, ProviderError> {
+        serde_json::from_slice(&self.body)
+            .map_err(|error| ProviderError::InvalidResponse(error.to_string()))
+    }
+}
+
+fn body_snippet(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim();
+    let mut snippet: String = text.chars().take(200).collect();
+    if text.chars().count() > 200 {
+        snippet.push('…');
+    }
+    snippet
+}
+
+fn http_error(status: u16, message: &str) -> ProviderError {
+    if status == 400 && message.to_ascii_lowercase().contains("invalid client") {
+        return ProviderError::Auth { status };
+    }
+    match status {
+        401 | 403 => ProviderError::Auth { status },
+        429 => ProviderError::RateLimited { status },
+        _ => ProviderError::Http {
+            status,
+            message: message.to_string(),
+        },
+    }
+}
+
+fn classify_ureq(error: ureq::Error) -> ProviderError {
+    match error {
+        ureq::Error::StatusCode(status) => http_error(status, ""),
+        ureq::Error::Timeout(_) => ProviderError::Timeout,
+        ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            ProviderError::Timeout
+        }
+        other => ProviderError::Network(other.to_string()),
+    }
+}
+
+fn get(
+    provider: ProviderKind,
+    endpoint: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<HttpResponse, ProviderError> {
+    let started = Instant::now();
+    tracing::debug!("{provider}: GET {endpoint}");
+    let mut request = agent().get(url).header("Accept", "application/json");
+    for (key, value) in headers {
+        request = request.header(*key, *value);
+    }
+    let mut response = request.call().map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| ProviderError::InvalidResponse(error.to_string()))
+        .map_err(|error| ProviderError::Network(error.to_string()))?;
+    tracing::debug!(
+        "{provider}: response GET {endpoint} status={status} ms={} bytes={} content_type={content_type}",
+        started.elapsed().as_millis(),
+        body.len()
+    );
+    Ok(HttpResponse {
+        status,
+        body,
+        content_type,
+        elapsed: started.elapsed(),
+    })
+}
+
+fn post(
+    provider: ProviderKind,
+    endpoint: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<HttpResponse, ProviderError> {
+    let started = Instant::now();
+    tracing::debug!("{provider}: POST {endpoint}");
+    let mut request = agent()
+        .post(url)
+        .header("Accept", "application/json")
+        .header("Content-Type", "text/plain");
+    for (key, value) in headers {
+        request = request.header(*key, *value);
+    }
+    let mut response = request.send(body).map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|error| ProviderError::Network(error.to_string()))?;
+    tracing::debug!(
+        "{provider}: response POST {endpoint} status={status} ms={} bytes={} content_type={content_type}",
+        started.elapsed().as_millis(),
+        body.len()
+    );
+    Ok(HttpResponse {
+        status,
+        body,
+        content_type,
+        elapsed: started.elapsed(),
+    })
+}
+
+fn map_sgdb(error: SgdbError) -> ProviderError {
+    match error {
+        SgdbError::NoApiKey => ProviderError::NotConfigured(ProviderKind::SteamGridDb),
+        SgdbError::Api { status, message } => http_error(status, &message),
+        SgdbError::Request(message) => {
+            if message.to_lowercase().contains("timed out") {
+                ProviderError::Timeout
+            } else {
+                ProviderError::Network(message)
+            }
+        }
+        SgdbError::InvalidResponse(message) => ProviderError::InvalidResponse(message),
+    }
+}
+
+fn url_escape(value: &str) -> String {
+    crate::util::url_escape(value)
 }
 
 /// Queries a single provider. Never blocks the UI: call from a worker thread.
@@ -191,11 +469,12 @@ pub fn fetch(
     kind: ProviderKind,
     game: &Game,
     cfg: &ProviderConfig,
-) -> Result<Option<CoverCandidate>, ProviderError> {
-    if !cfg.enabled || !cfg.has_credentials() {
+) -> Result<CoverCandidate, ProviderError> {
+    if !cfg.has_credentials() {
         return Err(ProviderError::NotConfigured(kind));
     }
-    match kind {
+    let started = Instant::now();
+    let result = match kind {
         ProviderKind::SteamGridDb => fetch_sgdb(game, cfg),
         ProviderKind::Igdb => fetch_igdb(game, cfg),
         ProviderKind::Rawg => fetch_rawg(game, cfg),
@@ -203,403 +482,1160 @@ pub fn fetch(
         ProviderKind::TheGamesDb => fetch_thegamesdb(game, cfg),
         ProviderKind::ScreenScraper => fetch_screenscraper(game, cfg),
         ProviderKind::MobyGames => fetch_mobygames(game, cfg),
+    };
+    match &result {
+        Ok(candidate) => tracing::info!(
+            "cover provider={} game={:?} outcome=found title={:?} resource={} url={} elapsed_ms={}",
+            kind,
+            game.name,
+            candidate.title,
+            candidate.resource_id,
+            candidate.url,
+            started.elapsed().as_millis()
+        ),
+        Err(error) => tracing::info!(
+            "cover provider={} game={:?} outcome={} reason={} elapsed_ms={}",
+            kind,
+            game.name,
+            error.category(),
+            error,
+            started.elapsed().as_millis()
+        ),
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// SteamGridDB
+// ---------------------------------------------------------------------------
+
+fn fetch_sgdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    let client = SgdbClient::new(cfg.api_key.trim());
+    let mut last_missing = ProviderError::NotFound;
+    for variant in search_variants(&game.name).into_iter().take(5) {
+        let matches = client.search(&variant).map_err(map_sgdb)?;
+        tracing::debug!(
+            "SteamGridDB: search game={:?} query={:?} results={}",
+            game.name,
+            variant,
+            matches.len()
+        );
+        let best = matches
+            .iter()
+            .filter_map(|item| {
+                let score = match_score(&game.name, &item.name);
+                (score >= MATCH_THRESHOLD).then_some((score, item))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, best)) = best else {
+            continue;
+        };
+        let grids = client.grids(best.id, GridType::Static).map_err(map_sgdb)?;
+        tracing::debug!(
+            "SteamGridDB: game id={} title={:?} grids={}",
+            best.id,
+            best.name,
+            grids.len()
+        );
+        let grid = grids
+            .iter()
+            .filter(|grid| grid.height > grid.width && !grid.url.is_empty())
+            .max_by_key(|grid| (grid.width as u64) * (grid.height as u64))
+            .or_else(|| grids.iter().find(|grid| !grid.url.is_empty()));
+        let Some(grid) = grid else {
+            last_missing = ProviderError::NoCover;
+            continue;
+        };
+        return Ok(CoverCandidate {
+            url: grid.url.clone(),
+            provider: ProviderKind::SteamGridDb,
+            resource_id: grid.id.to_string(),
+            title: best.name.clone(),
+            width: grid.width,
+            height: grid.height,
+        });
+    }
+    Err(last_missing)
+}
+
+// ---------------------------------------------------------------------------
+// IGDB
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct CachedToken {
+    client_id: String,
+    access: String,
+    expires_at: Instant,
+}
+
+static IGDB_TOKEN: OnceLock<Mutex<Option<CachedToken>>> = OnceLock::new();
+
+fn igdb_token(cfg: &ProviderConfig) -> Result<String, ProviderError> {
+    let client_id = cfg.client_id.trim().to_string();
+    let cache = IGDB_TOKEN.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(token) = guard.as_ref()
+            && token.client_id == client_id
+            && token.expires_at > Instant::now() + Duration::from_secs(60)
+        {
+            return Ok(token.access.clone());
+        }
+    }
+
+    // The token endpoint expects query parameters. The client secret is part of
+    // the request but is never logged.
+    let mut response = agent()
+        .post("https://id.twitch.tv/oauth2/token")
+        .query("client_id", &client_id)
+        .query("client_secret", cfg.client_secret.trim())
+        .query("grant_type", "client_credentials")
+        .send_empty()
+        .map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    response
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .reader()
+        .read_to_end(&mut body)
+        .map_err(|error| ProviderError::Network(error.to_string()))?;
+    if !(200..300).contains(&status) {
+        let error = http_error(status, &body_snippet(&body));
+        tracing::warn!(
+            "IGDB: token request failed status={} category={}",
+            status,
+            error.category()
+        );
+        return Err(error);
+    }
+    let data: Value = serde_json::from_slice(&body)
+        .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
+    let access = data["access_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| ProviderError::InvalidResponse("missing access_token".into()))?
+        .to_string();
+    let expires_in = data["expires_in"].as_u64().unwrap_or(3600);
+    tracing::info!("IGDB: access token acquired (expires_in={expires_in}s)");
+    {
+        let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+        *guard = Some(CachedToken {
+            client_id,
+            access: access.clone(),
+            expires_at: Instant::now() + Duration::from_secs(expires_in),
+        });
+    }
+    Ok(access)
+}
+
+fn invalidate_igdb_token() {
+    if let Some(cache) = IGDB_TOKEN.get() {
+        let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+        *guard = None;
     }
 }
 
-fn fetch_sgdb(game: &Game, cfg: &ProviderConfig) -> Result<Option<CoverCandidate>, ProviderError> {
-    let client = SgdbClient::new(cfg.api_key.trim());
-    let matches = client
-        .search(&game.name)
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let best = matches
-        .iter()
-        .max_by(|a, b| {
-            name_score(&game.name, &a.name)
-                .partial_cmp(&name_score(&game.name, &b.name))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .filter(|item| name_score(&game.name, &item.name) >= 0.5)
-        .ok_or(ProviderError::NotFound)?;
-    let grids = client
-        .grids(best.id, GridType::Static)
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let grid = grids.first().ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url: grid.url.clone(),
-        provider: ProviderKind::SteamGridDb,
-        resource_id: grid.id.to_string(),
-        title: best.name.clone(),
-        width: grid.width,
-        height: grid.height,
-    }))
+fn escape_igdb(value: &str) -> String {
+    value
+        .replace(['"', '\\', '\n', '\r'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-fn fetch_igdb(game: &Game, cfg: &ProviderConfig) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
-    let token_url = format!(
-        "https://id.twitch.tv/oauth2/token?client_id={}&client_secret={}&grant_type=client_credentials",
-        cfg.client_id.trim(),
-        cfg.client_secret.trim()
-    );
-    let mut token_response = http
-        .post(&token_url)
-        .send_empty()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let token: serde_json::Value = body_json(token_response.body_mut())?;
-    let access = token["access_token"]
-        .as_str()
-        .ok_or_else(|| ProviderError::InvalidResponse("missing access_token".into()))?;
+fn igdb_post_json(
+    cfg: &ProviderConfig,
+    body: &str,
+    queries: &mut usize,
+) -> Result<Vec<Value>, ProviderError> {
+    let headers = |token: &str| {
+        vec![
+            ("Client-ID", cfg.client_id.trim().to_string()),
+            ("Authorization", format!("Bearer {token}")),
+        ]
+    };
+    let mut token = igdb_token(cfg)?;
+    let mut attempt = 0;
+    loop {
+        *queries += 1;
+        let header_values = headers(&token);
+        let header_refs: Vec<(&str, &str)> = header_values
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        let response = post(
+            ProviderKind::Igdb,
+            "api.igdb.com/v4/games",
+            "https://api.igdb.com/v4/games",
+            &header_refs,
+            body,
+        )?;
+        if response.status == 401 && attempt == 0 {
+            tracing::info!("IGDB: token rejected, refreshing once");
+            invalidate_igdb_token();
+            token = igdb_token(cfg)?;
+            attempt += 1;
+            continue;
+        }
+        response.ensure_success()?;
+        tracing::debug!(
+            "IGDB: response status={} ms={} bytes={} content_type={}",
+            response.status,
+            response.elapsed.as_millis(),
+            response.body.len(),
+            response.content_type
+        );
+        let data = response.json()?;
+        return data
+            .as_array()
+            .cloned()
+            .ok_or_else(|| ProviderError::InvalidResponse("expected an array".into()));
+    }
+}
 
-    let query = format!(
-        "search \"{}\"; fields name,cover.image_id,cover.width,cover.height; where version_parent = null; limit 8;",
-        game.name.replace('"', "")
-    );
-    let mut response = http
-        .post("https://api.igdb.com/v4/games")
-        .header("Client-ID", cfg.client_id.trim())
-        .header("Authorization", format!("Bearer {access}"))
-        .header("Accept", "application/json")
-        .send(query)
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let results = data
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("games".into()))?;
-    let best = results
-        .iter()
-        .filter_map(|item| {
-            let title = item["name"].as_str()?;
-            let image = item["cover"]["image_id"].as_str()?;
-            let score = name_score(&game.name, title);
-            if score < 0.5 {
-                return None;
-            }
-            Some((
-                score,
-                title.to_string(),
-                image.to_string(),
-                item["cover"]["width"].as_u64().unwrap_or(0) as u32,
-                item["cover"]["height"].as_u64().unwrap_or(0) as u32,
-            ))
+#[derive(Debug)]
+struct IgdbMatch {
+    score: f64,
+    title: String,
+    image_id: String,
+    width: u32,
+    height: u32,
+    release: i64,
+    windows: bool,
+}
+
+fn igdb_year(item: &Value) -> i64 {
+    item["first_release_date"].as_i64().unwrap_or(i64::MAX)
+}
+
+fn igdb_windows(item: &Value) -> bool {
+    item["platforms"].as_array().is_some_and(|platforms| {
+        platforms.iter().any(|platform| {
+            platform["name"].as_str().is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name.contains("windows") || name == "pc" || name.contains("linux")
+            })
         })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (_, title, image, width, height) = best.ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url: format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{image}.jpg"),
+    })
+}
+
+fn igdb_best(results: &[Value], requested: &str) -> Option<IgdbMatch> {
+    let mut primary_best: Option<IgdbMatch> = None;
+    let mut alternative_best: Option<IgdbMatch> = None;
+    for item in results {
+        let Some(title) = item["name"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(image_id) = item["cover"]["image_id"].as_str() else {
+            continue;
+        };
+        if image_id.is_empty() {
+            continue;
+        }
+        let base = IgdbMatch {
+            score: 0.0,
+            title,
+            image_id: image_id.to_string(),
+            width: item["cover"]["width"].as_u64().unwrap_or(0) as u32,
+            height: item["cover"]["height"].as_u64().unwrap_or(0) as u32,
+            release: igdb_year(item),
+            windows: igdb_windows(item),
+        };
+        let primary = match_score(requested, &base.title);
+        if primary >= MATCH_THRESHOLD {
+            let candidate = IgdbMatch {
+                score: primary,
+                ..base
+            };
+            if primary_best
+                .as_ref()
+                .is_none_or(|current| igdb_better(&candidate, current))
+            {
+                primary_best = Some(candidate);
+            }
+            continue;
+        }
+        // Alternative names often alias the original title on remasters and
+        // re-releases. They are only considered when the primary title is not
+        // a confident match, and only if no primary title matched at all.
+        let mut alt_score = 0.0_f64;
+        if let Some(alternatives) = item["alternative_names"].as_array() {
+            for alternative in alternatives {
+                if let Some(name) = alternative["name"].as_str() {
+                    alt_score = alt_score.max(match_score(requested, name));
+                }
+            }
+        }
+        if alt_score >= MATCH_THRESHOLD {
+            let candidate = IgdbMatch {
+                score: alt_score,
+                ..base
+            };
+            if alternative_best
+                .as_ref()
+                .is_none_or(|current| igdb_better(&candidate, current))
+            {
+                alternative_best = Some(candidate);
+            }
+        }
+    }
+    primary_best.or(alternative_best)
+}
+
+fn igdb_better(a: &IgdbMatch, b: &IgdbMatch) -> bool {
+    if (a.score - b.score).abs() > f64::EPSILON {
+        return a.score > b.score;
+    }
+    if a.windows != b.windows {
+        return a.windows;
+    }
+    // Unqualified titles prefer the original release over a later remaster.
+    a.release < b.release
+}
+
+fn igdb_candidate(found: IgdbMatch) -> CoverCandidate {
+    CoverCandidate {
+        url: format!(
+            "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/{}.jpg",
+            found.image_id
+        ),
         provider: ProviderKind::Igdb,
-        resource_id: image,
-        title,
-        width,
-        height,
-    }))
+        resource_id: found.image_id,
+        title: found.title,
+        width: found.width,
+        height: found.height,
+    }
 }
 
-fn fetch_rawg(game: &Game, cfg: &ProviderConfig) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
-    let url = format!(
-        "https://api.rawg.io/api/games?key={}&search={}&search_precise=true&page_size=8",
-        cfg.api_key.trim(),
-        crate::util::url_escape(&game.name)
-    );
-    let mut response = http
-        .get(&url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let results = data["results"]
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("results".into()))?;
-    let best = results
-        .iter()
-        .filter_map(|item| {
-            let title = item["name"].as_str()?;
-            let image = item["background_image"].as_str()?;
-            let score = name_score(&game.name, title);
-            if score < 0.5 {
-                return None;
+fn fetch_igdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    let fields = "name,alternative_names.name,cover.image_id,cover.width,cover.height,first_release_date,platforms.name,version_parent";
+    let variants = search_variants(&game.name);
+    let mut saw_no_cover = false;
+    let mut queries = 0usize;
+    let mut best: Option<IgdbMatch> = None;
+
+    for variant in variants.iter().take(5) {
+        let body = format!(
+            "search \"{}\"; fields {fields}; where version_parent = null; limit 12;",
+            escape_igdb(variant)
+        );
+        let results = igdb_post_json(cfg, &body, &mut queries)?;
+        tracing::info!(
+            "IGDB: search game={:?} query={:?} results={}",
+            game.name,
+            variant,
+            results.len()
+        );
+        if results.is_empty() {
+            continue;
+        }
+        if let Some(found) = igdb_best(&results, &game.name) {
+            // A near-exact title is safe to use immediately. Weaker matches are
+            // kept while the remaining variants run, so a remaster cannot win
+            // over the original with the same score.
+            if found.score >= 0.97 {
+                return Ok(igdb_candidate(found));
             }
-            Some((
-                score,
-                title.to_string(),
-                image.to_string(),
-                item["id"].to_string(),
-            ))
-        })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (_, title, url, id) = best.ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url,
-        provider: ProviderKind::Rawg,
-        resource_id: id,
-        title,
-        width: 1280,
-        height: 720,
-    }))
+            if best
+                .as_ref()
+                .is_none_or(|current| igdb_better(&found, current))
+            {
+                best = Some(found);
+            }
+        }
+        if results.iter().any(|item| {
+            let title = item["name"].as_str().unwrap_or_default();
+            match_score(&game.name, title) >= MATCH_THRESHOLD
+                && item["cover"]["image_id"].as_str().is_none()
+        }) {
+            saw_no_cover = true;
+        }
+        if queries >= 5 {
+            break;
+        }
+    }
+
+    if let Some(found) = best {
+        return Ok(igdb_candidate(found));
+    }
+
+    // IGDB's `search` clause sometimes misses titles that are only indexed as
+    // alternative names (for example "The Finals"). A wildcard query on both
+    // columns is used as a last resort.
+    let needle = escape_igdb(&normalize(&game.name));
+    if !needle.is_empty() {
+        let body = format!(
+            "fields {fields}; where name ~ *\"{needle}\"* | alternative_names.name ~ *\"{needle}\"*; limit 20;"
+        );
+        let results = igdb_post_json(cfg, &body, &mut queries)?;
+        tracing::info!(
+            "IGDB: wildcard game={:?} query={:?} results={}",
+            game.name,
+            needle,
+            results.len()
+        );
+        if let Some(found) = igdb_best(&results, &game.name) {
+            return Ok(igdb_candidate(found));
+        }
+    }
+
+    if saw_no_cover {
+        Err(ProviderError::NoCover)
+    } else {
+        Err(ProviderError::NotFound)
+    }
 }
 
-fn fetch_launchbox(game: &Game) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
-    let url = format!(
-        "https://gamesdb.launchbox-app.com/games/search?game={}",
-        crate::util::url_escape(&game.name)
-    );
-    let mut response = http
-        .get(&url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let results = data
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("array".into()))?;
-    let best = results
-        .iter()
-        .filter_map(|item| {
-            let title = item["Name"].as_str()?;
-            let image = item["ImagePath"].as_str()?;
-            let score = name_score(&game.name, title);
-            if score < 0.5 || image.is_empty() {
-                return None;
-            }
-            Some((
-                score,
-                title.to_string(),
-                image.to_string(),
-                item["ID"].to_string(),
-            ))
-        })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (_, title, url, id) = best.ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url,
-        provider: ProviderKind::LaunchBox,
-        resource_id: id,
-        title,
-        width: 0,
-        height: 0,
-    }))
+// ---------------------------------------------------------------------------
+// RAWG
+// ---------------------------------------------------------------------------
+
+fn fetch_rawg(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    let mut last_missing = ProviderError::NotFound;
+    for variant in search_variants(&game.name).into_iter().take(5) {
+        let url = format!(
+            "https://api.rawg.io/api/games?key={}&search={}&search_precise=true&page_size=10",
+            cfg.api_key.trim(),
+            url_escape(&variant)
+        );
+        let response = get(ProviderKind::Rawg, "api.rawg.io/api/games", &url, &[])?;
+        response.ensure_success()?;
+        let data = response.json()?;
+        let results = data["results"]
+            .as_array()
+            .ok_or_else(|| ProviderError::InvalidResponse("missing results array".into()))?;
+        tracing::info!(
+            "RAWG: search game={:?} query={:?} results={} status={} ms={}",
+            game.name,
+            variant,
+            results.len(),
+            response.status,
+            response.elapsed.as_millis()
+        );
+        let best = results
+            .iter()
+            .filter_map(|item| {
+                let title = item["name"].as_str()?;
+                let image = item["background_image"].as_str()?;
+                // RAWG uses screenshots as `background_image` when a game has
+                // no real cover; those must never become a cover.
+                if image.is_empty() || image.contains("/screenshots/") {
+                    return None;
+                }
+                let score = match_score(&game.name, title);
+                (score >= MATCH_THRESHOLD).then_some((
+                    score,
+                    title.to_string(),
+                    image.to_string(),
+                    item["id"].to_string(),
+                ))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((_, title, url, id)) = best {
+            tracing::debug!("RAWG: selected title={:?} id={} image={}", title, id, url);
+            return Ok(CoverCandidate {
+                url,
+                provider: ProviderKind::Rawg,
+                resource_id: id,
+                title,
+                width: 0,
+                height: 0,
+            });
+        }
+        last_missing = ProviderError::NotFound;
+    }
+    Err(last_missing)
 }
 
-fn fetch_thegamesdb(
-    game: &Game,
-    cfg: &ProviderConfig,
-) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
-    let url = format!(
-        "https://api.thegamesdb.net/v1/Games/ByGameName?apikey={}&name={}",
-        cfg.api_key.trim(),
-        crate::util::url_escape(&game.name)
-    );
-    let mut response = http
-        .get(&url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let games = data["data"]["games"]
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("games".into()))?;
-    let best = games
-        .iter()
-        .filter_map(|item| {
-            let title = item["game_name"].as_str()?;
-            let score = name_score(&game.name, title);
-            if score < 0.5 {
-                return None;
-            }
-            Some((score, item["id"].as_u64().unwrap_or(0)))
-        })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (_, id) = best.ok_or(ProviderError::NotFound)?;
+// ---------------------------------------------------------------------------
+// LaunchBox Games Database
+// ---------------------------------------------------------------------------
 
-    let art_url = format!(
-        "https://api.thegamesdb.net/v1/Games/Images?apikey={}&game_id={}&types=boxart",
-        cfg.api_key.trim(),
-        id
-    );
-    let mut art_response = http
-        .get(&art_url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let art = body_json(art_response.body_mut())?;
-    let base = art["data"]["base_url"]["boxart"]["original"]
+fn launchbox_front(detail: &Value) -> Option<(String, u32, u32)> {
+    let images = detail["gameImages"].as_array()?;
+    let mut best: Option<(u8, &Value)> = None;
+    for image in images {
+        let key = image["imageTypeKey"].as_u64().unwrap_or(0);
+        let name = image["imageTypeName"].as_str().unwrap_or_default();
+        if key != 11 && !name.starts_with("Box - Front") {
+            continue;
+        }
+        let region = image["regionName"].as_str().unwrap_or_default();
+        let rank = match region {
+            "North America" => 0,
+            "Europe" => 1,
+            "World" => 2,
+            _ => 3,
+        };
+        if best.as_ref().is_none_or(|(current, _)| rank < *current) {
+            best = Some((rank, image));
+        }
+    }
+    let (_, image) = best?;
+    let file = image["fullGameImageFileName"]
         .as_str()
-        .unwrap_or("https://cdn.thegamesdb.net/images/original/boxart/");
-    let image = art["data"]["images"]
-        .as_array()
-        .and_then(|images| {
-            images
-                .iter()
-                .find(|img| img["side"].as_str() == Some("front"))
-                .or_else(|| images.first())
-        })
-        .and_then(|img| img["filename"].as_str())
-        .ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url: format!("{base}{image}"),
-        provider: ProviderKind::TheGamesDb,
-        resource_id: id.to_string(),
-        title: game.name.clone(),
-        width: 0,
-        height: 0,
-    }))
+        .filter(|name| !name.is_empty())
+        .or_else(|| image["imageFileName"].as_str())?;
+    Some((
+        file.to_string(),
+        image["fullGameImageWidth"].as_u64().unwrap_or(0) as u32,
+        image["fullGameImageHeight"].as_u64().unwrap_or(0) as u32,
+    ))
 }
 
-fn fetch_mobygames(
-    game: &Game,
-    cfg: &ProviderConfig,
-) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
-    let url = format!(
-        "https://api.mobygames.com/v1/games?api_key={}&title={}&limit=8",
-        cfg.api_key.trim(),
-        crate::util::url_escape(&game.name)
-    );
-    let mut response = http
-        .get(&url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let games = data["games"]
-        .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("games".into()))?;
-    let best = games
-        .iter()
-        .filter_map(|item| {
-            let title = item["title"].as_str()?;
-            let score = name_score(&game.name, title);
-            if score < 0.5 {
-                return None;
+fn fetch_launchbox(game: &Game) -> Result<CoverCandidate, ProviderError> {
+    let mut last_missing = ProviderError::NotFound;
+    for variant in search_variants(&game.name).into_iter().take(4) {
+        let url = format!(
+            "https://gamesdb-api.launchbox-app.com/api/search?title={}",
+            url_escape(&variant)
+        );
+        let response = get(
+            ProviderKind::LaunchBox,
+            "gamesdb-api.launchbox-app.com/api/search",
+            &url,
+            &[],
+        )?;
+        response.ensure_success()?;
+        let data = response.json()?;
+        let results = data["data"]
+            .as_array()
+            .ok_or_else(|| ProviderError::InvalidResponse("missing data array".into()))?;
+        tracing::info!(
+            "LaunchBox: search game={:?} query={:?} results={} status={} ms={}",
+            game.name,
+            variant,
+            results.len(),
+            response.status,
+            response.elapsed.as_millis()
+        );
+        let best = results
+            .iter()
+            .filter_map(|item| {
+                let title = item["name"].as_str()?;
+                let key = item["gameKey"].as_u64()?;
+                let score = match_score(&game.name, title);
+                (score >= MATCH_THRESHOLD).then_some((score, title.to_string(), key))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, title, key)) = best else {
+            continue;
+        };
+        let detail_url = format!("https://gamesdb-api.launchbox-app.com/api/games/details/{key}");
+        let detail_response = get(
+            ProviderKind::LaunchBox,
+            "gamesdb-api.launchbox-app.com/api/games/details",
+            &detail_url,
+            &[],
+        )?;
+        detail_response.ensure_success()?;
+        let detail = detail_response.json()?;
+        let Some((file, width, height)) = launchbox_front(&detail) else {
+            last_missing = ProviderError::NoCover;
+            continue;
+        };
+        tracing::debug!(
+            "LaunchBox: selected gameKey={} title={:?} image={}",
+            key,
+            title,
+            file
+        );
+        return Ok(CoverCandidate {
+            url: format!("https://images.launchbox-app.com/{file}"),
+            provider: ProviderKind::LaunchBox,
+            resource_id: key.to_string(),
+            title,
+            width,
+            height,
+        });
+    }
+    Err(last_missing)
+}
+
+// ---------------------------------------------------------------------------
+// TheGamesDB
+// ---------------------------------------------------------------------------
+
+fn tgdb_images(images: &Value) -> Vec<&Value> {
+    match images {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(map) => map
+            .values()
+            .filter_map(Value::as_array)
+            .flat_map(|items| items.iter())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn tgdb_base_url(data: &Value) -> String {
+    data["base_url"]["original"]
+        .as_str()
+        .or_else(|| data["base_url"]["boxart"]["original"].as_str())
+        .unwrap_or("https://cdn.thegamesdb.net/images/original/")
+        .to_string()
+}
+
+fn fetch_thegamesdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    for variant in search_variants(&game.name).into_iter().take(4) {
+        let url = format!(
+            "https://api.thegamesdb.net/v1/Games/ByGameName?apikey={}&name={}",
+            cfg.api_key.trim(),
+            url_escape(&variant)
+        );
+        let response = get(
+            ProviderKind::TheGamesDb,
+            "api.thegamesdb.net/v1/Games/ByGameName",
+            &url,
+            &[],
+        )?;
+        response.ensure_success()?;
+        let data = response.json()?;
+        let games = data["data"]["games"]
+            .as_array()
+            .ok_or_else(|| ProviderError::InvalidResponse("missing games array".into()))?;
+        tracing::info!(
+            "TheGamesDB: search game={:?} query={:?} results={} status={} ms={}",
+            game.name,
+            variant,
+            games.len(),
+            response.status,
+            response.elapsed.as_millis()
+        );
+        let best = games
+            .iter()
+            .filter_map(|item| {
+                // The API exposes `game_title`; older examples used
+                // `game_name`. Both are accepted for compatibility.
+                let title = item["game_title"]
+                    .as_str()
+                    .or_else(|| item["game_name"].as_str())?;
+                let id = item["id"].as_u64()?;
+                let score = match_score(&game.name, title);
+                if score < MATCH_THRESHOLD {
+                    return None;
+                }
+                let pc = item["platform"].as_u64() == Some(1);
+                Some((score, pc, title.to_string(), id))
+            })
+            .max_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+        let Some((_, _, title, id)) = best else {
+            continue;
+        };
+
+        let art_url = format!(
+            "https://api.thegamesdb.net/v1/Games/Images?apikey={}&games_id={}&types=boxart",
+            cfg.api_key.trim(),
+            id
+        );
+        let art_response = get(
+            ProviderKind::TheGamesDb,
+            "api.thegamesdb.net/v1/Games/Images",
+            &art_url,
+            &[],
+        )?;
+        art_response.ensure_success()?;
+        let art = art_response.json()?;
+        let base = tgdb_base_url(&art["data"]);
+        let images = tgdb_images(&art["data"]["images"]);
+        let image = images
+            .iter()
+            .find(|image| {
+                image["type"].as_str() == Some("boxart") && image["side"].as_str() == Some("front")
+            })
+            .or_else(|| {
+                images
+                    .iter()
+                    .find(|image| image["type"].as_str() == Some("boxart"))
+            })
+            .and_then(|image| image["filename"].as_str())
+            .ok_or(ProviderError::NoCover)?;
+        tracing::debug!(
+            "TheGamesDB: selected id={} title={:?} image={}",
+            id,
+            title,
+            image
+        );
+        return Ok(CoverCandidate {
+            url: format!(
+                "{}{}",
+                base.trim_end_matches('/').to_string() + "/",
+                image.trim_start_matches('/')
+            ),
+            provider: ProviderKind::TheGamesDb,
+            resource_id: id.to_string(),
+            title,
+            width: 0,
+            height: 0,
+        });
+    }
+    Err(ProviderError::NotFound)
+}
+
+// ---------------------------------------------------------------------------
+// MobyGames
+// ---------------------------------------------------------------------------
+
+fn moby_title(item: &Value, requested: &str) -> (f64, String) {
+    let mut best = item["title"]
+        .as_str()
+        .map(|title| (match_score(requested, title), title.to_string()))
+        .unwrap_or((0.0, String::new()));
+    if best.0 < MATCH_THRESHOLD
+        && let Some(alternatives) = item["alternate_titles"].as_array()
+    {
+        for alternative in alternatives {
+            if let Some(title) = alternative["title"].as_str() {
+                let score = match_score(requested, title);
+                if score > best.0 {
+                    best = (score, title.to_string());
+                }
             }
-            let covers = item.get("cover_group")?.get("cover")?.as_array()?;
-            let image = covers.first()?.get("image")?.as_str()?.to_string();
-            Some((score, title.to_string(), image, item["game_id"].to_string()))
-        })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let (_, title, image, id) = best.ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url: image,
-        provider: ProviderKind::MobyGames,
-        resource_id: id,
-        title,
-        width: 0,
-        height: 0,
-    }))
+        }
+    }
+    best
 }
 
-fn fetch_screenscraper(
-    game: &Game,
-    cfg: &ProviderConfig,
-) -> Result<Option<CoverCandidate>, ProviderError> {
-    let http = agent();
+fn moby_cover(item: &Value) -> Option<(String, u32, u32)> {
+    let image = item["sample_cover"]["image"].as_str()?;
+    (!image.is_empty()).then(|| {
+        (
+            image.replace("http://", "https://"),
+            item["sample_cover"]["width"].as_u64().unwrap_or(0) as u32,
+            item["sample_cover"]["height"].as_u64().unwrap_or(0) as u32,
+        )
+    })
+}
+
+fn moby_platform_cover(
+    http: &ureq::Agent,
+    game_id: u64,
+    platform_id: u64,
+    api_key: &str,
+    queries: &mut usize,
+) -> Result<Option<(String, u32, u32)>, ProviderError> {
     let url = format!(
-        "https://www.screenscraper.fr/api2/jeuInfos.php?devid=launcherx&devpassword={}&softname=launcherx&output=json&ssid={}&sspassword={}&systemeid=1&jeu={}",
-        crate::util::url_escape(cfg.password.trim()),
-        crate::util::url_escape(cfg.username.trim()),
-        crate::util::url_escape(cfg.password.trim()),
-        crate::util::url_escape(&game.name)
+        "https://api.mobygames.com/v1/games/{game_id}/platforms/{platform_id}/covers?api_key={}",
+        url_escape(api_key)
     );
-    let mut response = http
-        .get(&url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let data = body_json(response.body_mut())?;
-    let medias = data["data"]["medias"]
+    *queries += 1;
+    let mut response = http.get(&url).call().map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    response
+        .body_mut()
+        .with_config()
+        .limit(8 * 1024 * 1024)
+        .reader()
+        .read_to_end(&mut body)
+        .map_err(|error| ProviderError::Network(error.to_string()))?;
+    if !(200..300).contains(&status) {
+        return Err(http_error(status, &body_snippet(&body)));
+    }
+    let data: Value = serde_json::from_slice(&body)
+        .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
+    let cover = data["cover_groups"]
         .as_array()
-        .ok_or_else(|| ProviderError::InvalidResponse("medias".into()))?;
-    let image = medias
-        .iter()
-        .find(|media| media["type"].as_str() == Some("box-2D"))
-        .and_then(|media| media["url"].as_str())
-        .ok_or(ProviderError::NotFound)?;
-    Ok(Some(CoverCandidate {
-        url: image.to_string(),
-        provider: ProviderKind::ScreenScraper,
-        resource_id: game.id.clone(),
-        title: game.name.clone(),
-        width: 0,
-        height: 0,
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["covers"].as_array().into_iter().flatten())
+        .find(|cover| cover["scan_of"].as_str() == Some("Front Cover"))
+        .or_else(|| {
+            data["cover_groups"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|group| group["covers"].as_array().into_iter().flatten())
+                .next()
+        });
+    Ok(cover.and_then(|cover| {
+        cover["image"].as_str().map(|image| {
+            (
+                image.replace("http://", "https://"),
+                cover["width"].as_u64().unwrap_or(0) as u32,
+                cover["height"].as_u64().unwrap_or(0) as u32,
+            )
+        })
     }))
 }
 
-/// Tries providers in order, stopping at the first usable cover.
+fn fetch_mobygames(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    let http = agent();
+    let mut last_missing = ProviderError::NotFound;
+    for variant in search_variants(&game.name).into_iter().take(4) {
+        let url = format!(
+            "https://api.mobygames.com/v1/games?api_key={}&title={}&limit=10&format=normal",
+            url_escape(cfg.api_key.trim()),
+            url_escape(&variant)
+        );
+        let mut response = http.get(&url).call().map_err(classify_ureq)?;
+        let status = response.status().as_u16();
+        let mut body = Vec::new();
+        response
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .reader()
+            .read_to_end(&mut body)
+            .map_err(|error| ProviderError::Network(error.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(http_error(status, &body_snippet(&body)));
+        }
+        let data: Value = serde_json::from_slice(&body)
+            .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
+        let games = data["games"]
+            .as_array()
+            .ok_or_else(|| ProviderError::InvalidResponse("missing games array".into()))?;
+        tracing::info!(
+            "MobyGames: search game={:?} query={:?} results={} status={}",
+            game.name,
+            variant,
+            games.len(),
+            status
+        );
+        let best = games
+            .iter()
+            .filter_map(|item| {
+                let (score, title) = moby_title(item, &game.name);
+                if score < MATCH_THRESHOLD {
+                    return None;
+                }
+                Some((score, title, item))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, title, item)) = best else {
+            continue;
+        };
+        let id = item["game_id"].as_u64().unwrap_or(0);
+        if let Some((image, width, height)) = moby_cover(item) {
+            tracing::debug!("MobyGames: selected game_id={} title={:?}", id, title);
+            return Ok(CoverCandidate {
+                url: image,
+                provider: ProviderKind::MobyGames,
+                resource_id: id.to_string(),
+                title,
+                width,
+                height,
+            });
+        }
+        // `/games` only carries a sample cover. Ask the platform covers
+        // endpoint when the sample is missing (for example for Windows-only
+        // entries).
+        let platform = item["platforms"]
+            .as_array()
+            .and_then(|platforms| {
+                platforms
+                    .iter()
+                    .find(|platform| {
+                        platform["platform_name"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("Windows"))
+                    })
+                    .or_else(|| platforms.first())
+            })
+            .and_then(|platform| platform["platform_id"].as_u64());
+        let mut queries = 1;
+        if let Some(platform_id) = platform
+            && let Some((image, width, height)) =
+                moby_platform_cover(&http, id, platform_id, cfg.api_key.trim(), &mut queries)?
+        {
+            tracing::debug!(
+                "MobyGames: selected game_id={} platform={} title={:?}",
+                id,
+                platform_id,
+                title
+            );
+            return Ok(CoverCandidate {
+                url: image,
+                provider: ProviderKind::MobyGames,
+                resource_id: id.to_string(),
+                title,
+                width,
+                height,
+            });
+        }
+        last_missing = ProviderError::NoCover;
+    }
+    Err(last_missing)
+}
+
+// ---------------------------------------------------------------------------
+// ScreenScraper
+// ---------------------------------------------------------------------------
+
+fn screenscraper_names(item: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(name) = item["nom"].as_str() {
+        names.push(name.to_string());
+    }
+    if let Some(noms) = item["noms"].as_object() {
+        for key in ["nom_ss", "nom_wor", "nom_eu", "nom_us", "nom_jp"] {
+            if let Some(name) = noms.get(key).and_then(Value::as_str) {
+                names.push(name.to_string());
+            }
+        }
+        names.extend(noms.values().filter_map(Value::as_str).map(str::to_string));
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn screenscraper_cover(item: &Value) -> Option<(String, u32, u32)> {
+    let medias = item["medias"].as_array()?;
+    let media = medias.iter().find(|media| {
+        media["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("box-2D"))
+    })?;
+    let url = media["url"].as_str()?;
+    let url = if url.starts_with("//") {
+        format!("https:{url}")
+    } else if url.starts_with('/') {
+        format!("https://www.screenscraper.fr{url}")
+    } else {
+        url.to_string()
+    };
+    Some((
+        url,
+        media["width"].as_u64().unwrap_or(0) as u32,
+        media["height"].as_u64().unwrap_or(0) as u32,
+    ))
+}
+
+fn screenscraper_credentials(
+    cfg: &ProviderConfig,
+) -> Result<(String, String, String), ProviderError> {
+    let devid = cfg.client_id.trim();
+    let devpassword = cfg.client_secret.trim();
+    if devid.is_empty() || devpassword.is_empty() {
+        return Err(ProviderError::NotConfigured(ProviderKind::ScreenScraper));
+    }
+    let mut user = String::new();
+    if !cfg.username.trim().is_empty() && !cfg.password.trim().is_empty() {
+        user = format!(
+            "&ssid={}&sspassword={}",
+            url_escape(cfg.username.trim()),
+            url_escape(cfg.password.trim())
+        );
+    }
+    Ok((devid.to_string(), devpassword.to_string(), user))
+}
+
+fn fetch_screenscraper(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+    let (devid, devpassword, user) = screenscraper_credentials(cfg)?;
+    let mut last_missing = ProviderError::NotFound;
+    for variant in search_variants(&game.name).into_iter().take(3) {
+        let url = format!(
+            "https://api.screenscraper.fr/api2/jeuRecherche.php?devid={}&devpassword={}&softname=launcher-x&output=json&recherche={}&systemeid=138{}",
+            url_escape(&devid),
+            url_escape(&devpassword),
+            url_escape(&variant),
+            user
+        );
+        let response = get(
+            ProviderKind::ScreenScraper,
+            "api.screenscraper.fr/api2/jeuRecherche.php",
+            &url,
+            &[],
+        )?;
+        response.ensure_success()?;
+        let data = response.json()?;
+        let games = data
+            .pointer("/response/jeux")
+            .or_else(|| data.get("jeux"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| ProviderError::InvalidResponse("missing jeux array".into()))?;
+        tracing::info!(
+            "ScreenScraper: search game={:?} query={:?} results={} status={} ms={}",
+            game.name,
+            variant,
+            games.len(),
+            response.status,
+            response.elapsed.as_millis()
+        );
+        let best = games
+            .iter()
+            .filter_map(|item| {
+                let id = item["id"].as_u64()?;
+                let mut score = 0.0_f64;
+                for name in screenscraper_names(item) {
+                    score = score.max(match_score(&game.name, &name));
+                }
+                (score >= MATCH_THRESHOLD).then_some((score, id, item))
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((_, id, item)) = best else {
+            continue;
+        };
+        let title = screenscraper_names(item)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| game.name.clone());
+        if let Some((image, width, height)) = screenscraper_cover(item) {
+            tracing::debug!("ScreenScraper: selected id={} title={:?}", id, title);
+            return Ok(CoverCandidate {
+                url: image,
+                provider: ProviderKind::ScreenScraper,
+                resource_id: id.to_string(),
+                title,
+                width,
+                height,
+            });
+        }
+        let info_url = format!(
+            "https://api.screenscraper.fr/api2/jeuInfos.php?devid={}&devpassword={}&softname=launcher-x&output=json&gameid={}&systemeid=138{}",
+            url_escape(&devid),
+            url_escape(&devpassword),
+            id,
+            user
+        );
+        let info_response = get(
+            ProviderKind::ScreenScraper,
+            "api.screenscraper.fr/api2/jeuInfos.php",
+            &info_url,
+            &[],
+        )?;
+        info_response.ensure_success()?;
+        let info = info_response.json()?;
+        let jeu = info
+            .pointer("/response/jeu")
+            .or_else(|| info.get("jeu"))
+            .ok_or_else(|| ProviderError::InvalidResponse("missing jeu object".into()))?;
+        let Some((image, width, height)) = screenscraper_cover(jeu) else {
+            last_missing = ProviderError::NoCover;
+            continue;
+        };
+        tracing::debug!("ScreenScraper: selected gameid={} title={:?}", id, title);
+        return Ok(CoverCandidate {
+            url: image,
+            provider: ProviderKind::ScreenScraper,
+            resource_id: id.to_string(),
+            title,
+            width,
+            height,
+        });
+    }
+    Err(last_missing)
+}
+
+// ---------------------------------------------------------------------------
+// Fallback, diagnostics and downloads
+// ---------------------------------------------------------------------------
+
+/// Tries providers in configured order, stopping at the first usable cover.
+///
+/// The observer receives an event before and after every provider so the UI can
+/// show the source currently being queried. Cancellation is checked before each
+/// provider and before each download; in-flight HTTP requests finish normally.
 pub fn fetch_with_fallback(
     game: &Game,
     configs: &[ProviderConfig],
     fallback: bool,
-) -> Option<CoverCandidate> {
+    cancel: &AtomicBool,
+    mut observer: impl FnMut(ProviderEvent),
+) -> CoverSearchResult {
+    let mut result = CoverSearchResult::default();
     for cfg in configs {
-        if !cfg.enabled || !cfg.has_credentials() {
-            continue;
-        }
-        match fetch(cfg.kind, game, cfg) {
-            Ok(Some(candidate)) => return Some(candidate),
-            Ok(None) => {}
-            Err(error) => tracing::warn!("{}: {error}", cfg.kind.label()),
-        }
-        if !fallback {
+        if cancel.load(Ordering::Relaxed) {
             break;
         }
+        if !cfg.enabled || !cfg.has_credentials() {
+            if cfg.enabled && !cfg.has_credentials() {
+                tracing::debug!(
+                    "cover provider={} game={:?} skipped: not configured",
+                    cfg.kind,
+                    game.name
+                );
+            }
+            continue;
+        }
+        observer(ProviderEvent::Started(cfg.kind));
+        let started = Instant::now();
+        let fetched = fetch(cfg.kind, game, cfg);
+        let elapsed_ms = started.elapsed().as_millis();
+        let attempt = match &fetched {
+            Ok(_) => ProviderAttempt {
+                provider: cfg.kind,
+                outcome: AttemptOutcome::Found,
+                message: None,
+                elapsed_ms,
+                queries: 1,
+            },
+            Err(error) if error.is_missing() => ProviderAttempt {
+                provider: cfg.kind,
+                outcome: if matches!(error, ProviderError::NoCover) {
+                    AttemptOutcome::NoCover
+                } else {
+                    AttemptOutcome::NotFound
+                },
+                message: Some(error.to_string()),
+                elapsed_ms,
+                queries: 1,
+            },
+            Err(error) => ProviderAttempt {
+                provider: cfg.kind,
+                outcome: AttemptOutcome::Failed,
+                message: Some(error.to_string()),
+                elapsed_ms,
+                queries: 1,
+            },
+        };
+        tracing::info!(
+            "cover search game={:?} provider={} outcome={} elapsed_ms={}",
+            game.name,
+            cfg.kind,
+            attempt.outcome.label(),
+            elapsed_ms
+        );
+        result.attempts.push(attempt);
+        observer(ProviderEvent::Finished(cfg.kind));
+        match fetched {
+            Ok(candidate) => {
+                result.candidate = Some(candidate);
+                return result;
+            }
+            Err(_) if !fallback => break,
+            Err(_) => {}
+        }
     }
-    None
+    result
 }
 
-/// Verifies that a provider is reachable (used by the "test connection" UI).
-pub fn test_connection(cfg: &ProviderConfig) -> Result<(), ProviderError> {
+/// Performs a real query (not just a token check) on the configured provider.
+pub fn test_connection(cfg: &ProviderConfig) -> Result<String, ProviderError> {
     if !cfg.has_credentials() {
         return Err(ProviderError::NotConfigured(cfg.kind));
     }
-    match cfg.kind {
-        ProviderKind::Igdb => {
-            let token_url = format!(
-                "https://id.twitch.tv/oauth2/token?client_id={}&client_secret={}&grant_type=client_credentials",
-                cfg.client_id.trim(),
-                cfg.client_secret.trim()
-            );
-            let mut response = agent()
-                .post(&token_url)
-                .send_empty()
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            body_json(response.body_mut())?;
-            Ok(())
-        }
-        ProviderKind::LaunchBox => {
-            let mut response = agent()
-                .get("https://gamesdb.launchbox-app.com/games/search?game=test")
-                .call()
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            body_json(response.body_mut())?;
-            Ok(())
-        }
-        _ => {
-            let probe = match cfg.kind {
-                ProviderKind::Rawg => format!(
-                    "https://api.rawg.io/api/games?key={}&page_size=1",
-                    cfg.api_key.trim()
-                ),
-                ProviderKind::SteamGridDb => {
-                    "https://www.steamgriddb.com/api/v2/search/autocomplete/test".to_string()
-                }
-                ProviderKind::TheGamesDb => format!(
-                    "https://api.thegamesdb.net/v1/Games/ByGameName?apikey={}&name=test",
-                    cfg.api_key.trim()
-                ),
-                ProviderKind::MobyGames => format!(
-                    "https://api.mobygames.com/v1/games?api_key={}&limit=1",
-                    cfg.api_key.trim()
-                ),
-                ProviderKind::ScreenScraper => {
-                    "https://www.screenscraper.fr/api2/jeuInfos.php?devid=launcherx&devpassword=&softname=launcherx&output=json&ssid=&sspassword=&systemeid=1&jeu=test"
-                        .to_string()
-                }
-                ProviderKind::Igdb | ProviderKind::LaunchBox => unreachable!(),
-            };
-            let mut response = agent()
-                .get(&probe)
-                .call()
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            body_json(response.body_mut())?;
-            Ok(())
-        }
+    let game = Game::new(
+        "probe:cover",
+        "Halo",
+        crate::model::Source::Local,
+        crate::model::LaunchMode::Native,
+    );
+    match fetch(cfg.kind, &game, cfg) {
+        Ok(candidate) => Ok(format!(
+            "OK — found {:?} ({} · {})",
+            candidate.title, candidate.provider, candidate.resource_id
+        )),
+        Err(error) if error.is_missing() => Ok(format!(
+            "OK — endpoint and credentials work, no cover for the probe title ({})",
+            error.category()
+        )),
+        Err(error) => Err(error),
     }
+}
+
+fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    crate::covers::sniff_image_extension(bytes)
 }
 
 /// Downloads a candidate to the local cover cache. Reuses `covers::save_cover`
@@ -609,39 +1645,71 @@ pub fn download_candidate(
     game: &Game,
     dirs: &crate::paths::AppDirs,
 ) -> Result<std::path::PathBuf, ProviderError> {
-    let http = agent();
-    let mut response = http
-        .get(&candidate.url)
-        .call()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    if response.status().as_u16() >= 400 {
-        return Err(ProviderError::Request(format!(
-            "HTTP {}",
-            response.status().as_u16()
-        )));
+    if !candidate.url.starts_with("https://") && !candidate.url.starts_with("http://") {
+        return Err(ProviderError::ImageUrl(candidate.url.clone()));
     }
+    let started = Instant::now();
+    let mut response = agent()
+        .get(&candidate.url)
+        .header("Accept", "image/*")
+        .call()
+        .map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
     let bytes = response
         .body_mut()
         .with_config()
         .limit(80 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|error| ProviderError::Request(error.to_string()))?;
-    let ext = if candidate.url.to_ascii_lowercase().contains("webp") {
-        "webp"
-    } else if candidate.url.to_ascii_lowercase().contains("png") {
-        "png"
-    } else {
-        "jpg"
-    };
-    covers::save_cover(
+        .map_err(|error| ProviderError::Download(error.to_string()))?;
+    if !(200..300).contains(&status) {
+        tracing::warn!(
+            "cover download provider={} game={:?} status={} content_type={}",
+            candidate.provider,
+            game.name,
+            status,
+            content_type
+        );
+        return Err(http_error(status, &body_snippet(&bytes)));
+    }
+    if bytes.len() < 512 {
+        return Err(ProviderError::InvalidResponse(format!(
+            "image too small ({} bytes, content-type={content_type})",
+            bytes.len()
+        )));
+    }
+    let extension = sniff_image(&bytes).ok_or_else(|| {
+        ProviderError::InvalidResponse(format!(
+            "response is not an image (content-type={content_type}, {} bytes)",
+            bytes.len()
+        ))
+    })?;
+    let path = covers::save_cover(
         &dirs.covers_dir(),
         &game.id,
         GridType::Static,
         &candidate.url,
-        &format!("image/{ext}"),
+        &format!("image/{extension}"),
         &bytes,
     )
-    .map_err(|error| ProviderError::Request(error.to_string()))
+    .map_err(|error| ProviderError::Save(error.to_string()))?;
+    tracing::info!(
+        "cover downloaded provider={} game={:?} title={:?} resource={} bytes={} content_type={} path={} elapsed_ms={}",
+        candidate.provider,
+        game.name,
+        candidate.title,
+        candidate.resource_id,
+        bytes.len(),
+        content_type,
+        path.display(),
+        started.elapsed().as_millis()
+    );
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -651,10 +1719,89 @@ mod tests {
     #[test]
     fn default_order_starts_with_sgdb() {
         let configs = default_configs();
-        assert_eq!(configs.len(), 7);
+        assert_eq!(configs.len(), 3);
         assert_eq!(configs[0].kind, ProviderKind::SteamGridDb);
         assert_eq!(configs[1].kind, ProviderKind::Igdb);
-        assert_eq!(configs[2].kind, ProviderKind::Rawg);
+        assert_eq!(configs[2].kind, ProviderKind::TheGamesDb);
+        assert!(configs.iter().all(|config| config.enabled));
+    }
+
+    #[test]
+    fn cover_search_uses_independent_title() {
+        let mut game = Game::new(
+            "local:1",
+            "Display Name",
+            crate::model::Source::Local,
+            crate::model::LaunchMode::Native,
+        );
+        assert_eq!(cover_search_game(&game).name, "Display Name");
+        game.meta.insert(
+            crate::model::meta::SEARCH_TITLE.into(),
+            serde_json::Value::String("Alternate Search".into()),
+        );
+        assert_eq!(cover_search_game(&game).name, "Alternate Search");
+        assert_eq!(game.name, "Display Name");
+    }
+
+    #[test]
+    fn reordering_never_duplicates_providers() {
+        let mut configs = default_configs();
+        assert!(reorder_provider(
+            &mut configs,
+            ProviderKind::Igdb,
+            ProviderKind::TheGamesDb
+        ));
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.last().unwrap().kind, ProviderKind::Igdb);
+
+        assert!(reorder_provider(
+            &mut configs,
+            ProviderKind::Igdb,
+            ProviderKind::SteamGridDb
+        ));
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.first().unwrap().kind, ProviderKind::Igdb);
+
+        for _ in 0..10 {
+            assert!(reorder_provider(
+                &mut configs,
+                ProviderKind::TheGamesDb,
+                ProviderKind::Igdb
+            ));
+            assert!(reorder_provider(
+                &mut configs,
+                ProviderKind::Igdb,
+                ProviderKind::TheGamesDb
+            ));
+        }
+        let mut kinds: Vec<_> = configs.iter().map(|config| config.kind).collect();
+        kinds.sort_by_key(|kind| format!("{kind:?}"));
+        kinds.dedup();
+        assert_eq!(kinds.len(), 3);
+        assert_eq!(configs.len(), 3);
+    }
+
+    #[test]
+    fn igdb_prefers_original_over_remaster_with_alt_name() {
+        let results = serde_json::json!([
+            {
+                "name": "Assassin's Creed Black Flag Resynced",
+                "alternative_names": [{"name": "Assassin's Creed Black Flag"}],
+                "cover": {"image_id": "new", "width": 600, "height": 800},
+                "first_release_date": 1783555200_i64,
+                "platforms": [{"name": "PC (Microsoft Windows)"}]
+            },
+            {
+                "name": "Assassin's Creed IV Black Flag",
+                "cover": {"image_id": "old", "width": 1320, "height": 1760},
+                "first_release_date": 1383004800_i64,
+                "platforms": [{"name": "PC (Microsoft Windows)"}]
+            }
+        ]);
+        let results = results.as_array().unwrap();
+        let found = igdb_best(results, "Assassin's Creed Black Flag").unwrap();
+        assert_eq!(found.title, "Assassin's Creed IV Black Flag");
+        assert_eq!(found.image_id, "old");
     }
 
     #[test]
@@ -662,5 +1809,70 @@ mod tests {
         assert!(name_score("Rocket League", "Rocket League") > 0.9);
         assert!(name_score("Rocket League", "Rocket League 2") < 0.9);
         assert!(name_score("Assassin's Creed", "Assassin's Creed Odyssey") < 0.9);
+    }
+
+    #[test]
+    fn parses_thegamesdb_image_object() {
+        let images = serde_json::json!({
+            "65101": [
+                {"type": "screenshot", "side": null, "filename": "screenshot/65101-1.jpg"},
+                {"type": "boxart", "side": "front", "filename": "boxart/front/65101-1.jpg"}
+            ]
+        });
+        let flat = tgdb_images(&images);
+        assert_eq!(flat.len(), 2);
+        assert_eq!(flat[1]["filename"], "boxart/front/65101-1.jpg");
+    }
+
+    #[test]
+    fn parses_launchbox_front_cover() {
+        let detail = serde_json::json!({
+            "gameImages": [
+                {"imageTypeKey": 11, "imageTypeName": "Box - Front Thumb", "regionName": "North America", "imageFileName": "thumb.jpg", "fullGameImageFileName": "front.jpg", "fullGameImageWidth": 1000, "fullGameImageHeight": 1400},
+                {"imageTypeKey": 14, "imageTypeName": "Fanart - Background Thumb", "regionName": null, "imageFileName": "fanart.jpg"}
+            ]
+        });
+        assert_eq!(
+            launchbox_front(&detail),
+            Some(("front.jpg".into(), 1000, 1400))
+        );
+    }
+
+    #[test]
+    fn parses_mobygames_sample_cover() {
+        let game = serde_json::json!({
+            "title": "Elden Ring",
+            "sample_cover": {"image": "http://cdn.example/cover.jpg", "width": 800, "height": 1000}
+        });
+        assert_eq!(
+            moby_cover(&game),
+            Some(("https://cdn.example/cover.jpg".into(), 800, 1000))
+        );
+    }
+
+    #[test]
+    fn parses_screenscraper_boxart() {
+        let game = serde_json::json!({
+            "medias": [
+                {"type": "screenshot", "url": "https://example/shot.jpg"},
+                {"type": "box-2D", "url": "https://example/box.jpg", "width": 500, "height": 700}
+            ]
+        });
+        assert_eq!(
+            screenscraper_cover(&game),
+            Some(("https://example/box.jpg".into(), 500, 700))
+        );
+    }
+
+    #[test]
+    fn sniffs_common_image_signatures() {
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0x00]), Some("jpg"));
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nxxxx"), Some("png"));
+        assert_eq!(sniff_image(b"GIF89axxxx"), Some("gif"));
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        assert_eq!(sniff_image(&webp), Some("webp"));
+        assert_eq!(sniff_image(b"<html>error</html>"), None);
     }
 }

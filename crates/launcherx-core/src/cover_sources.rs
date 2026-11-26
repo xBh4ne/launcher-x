@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Persistent metadata about where each cover came from.
+//! Persistent metadata about where each cover came from and whether the last
+//! automatic lookup succeeded.
+//!
+//! Missing results are remembered for a limited time so repeated automatic
+//! passes do not hammer the providers, but an explicit refresh always bypasses
+//! the negative cache. Errors are never cached: they must be retried.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +15,23 @@ use serde::{Deserialize, Serialize};
 use crate::fsutil::write_atomic;
 use crate::providers::ProviderKind;
 use crate::util::now_unix;
+
+/// How long a "not found" result is reused by automatic passes.
+pub const NEGATIVE_TTL_SECS: i64 = 6 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverOutcome {
+    /// No lookup was recorded yet.
+    #[default]
+    Unknown,
+    /// A cover was downloaded and stored.
+    Found,
+    /// Providers answered correctly but none had a usable cover.
+    NotFound,
+    /// At least one provider or download failed (authentication, network...).
+    Error,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoverSource {
@@ -22,6 +44,11 @@ pub struct CoverSource {
     /// A manually chosen cover is never replaced by automatic downloads.
     #[serde(default)]
     pub manual: bool,
+    #[serde(default)]
+    pub outcome: CoverOutcome,
+    /// Unix time of the last automatic attempt (found or not).
+    #[serde(default)]
+    pub last_attempt: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,9 +93,142 @@ impl CoverSources {
         write_atomic(&self.path, &bytes, false)
     }
 
+    /// A manual selection only protects a file that still exists. A stale
+    /// manual entry (user deleted the image) must not block new downloads.
     pub fn is_manual(&self, game_id: &str) -> bool {
-        self.get(game_id).is_some_and(|entry| entry.manual)
+        self.get(game_id)
+            .is_some_and(|entry| entry.manual && entry.local_path.is_file())
     }
+
+    /// State used by the UI and by automatic passes.
+    pub fn state(&self, game_id: &str, now: i64) -> CoverState {
+        let Some(entry) = self.get(game_id) else {
+            return CoverState::NeverTried;
+        };
+        if entry.manual {
+            if entry.local_path.is_file() {
+                return CoverState::Manual;
+            }
+            return CoverState::NeverTried;
+        }
+        match entry.outcome {
+            CoverOutcome::Found if entry.local_path.is_file() => CoverState::Valid,
+            CoverOutcome::Found => CoverState::Missing,
+            CoverOutcome::NotFound => {
+                if now.saturating_sub(entry.last_attempt) < NEGATIVE_TTL_SECS {
+                    CoverState::RecentlyNotFound
+                } else {
+                    CoverState::Missing
+                }
+            }
+            CoverOutcome::Error => CoverState::Missing,
+            CoverOutcome::Unknown => CoverState::NeverTried,
+        }
+    }
+
+    /// Whether an automatic pass should query this game.
+    ///
+    /// `force` is set by explicit "refresh/retry" commands and always bypasses
+    /// both the negative cache and an existing automatic cover.
+    pub fn should_query(&self, game_id: &str, force: bool, now: i64) -> bool {
+        if force {
+            return !self.is_manual(game_id);
+        }
+        match self.state(game_id, now) {
+            CoverState::Valid | CoverState::Manual => false,
+            CoverState::RecentlyNotFound => false,
+            CoverState::NeverTried | CoverState::Missing => true,
+        }
+    }
+
+    pub fn record_found(
+        &mut self,
+        game_id: &str,
+        provider: ProviderKind,
+        original_url: &str,
+        local_path: &Path,
+        resource_id: &str,
+    ) {
+        if self.is_manual(game_id) {
+            return;
+        }
+        let now = now_unix();
+        self.record(CoverSource {
+            game_id: game_id.to_string(),
+            provider,
+            original_url: original_url.to_string(),
+            local_path: local_path.to_path_buf(),
+            fetched_at: now,
+            resource_id: resource_id.to_string(),
+            manual: false,
+            outcome: CoverOutcome::Found,
+            last_attempt: now,
+        });
+    }
+
+    pub fn record_missing(&mut self, game_id: &str, outcome: CoverOutcome) {
+        if self.is_manual(game_id) {
+            return;
+        }
+        let now = now_unix();
+        let existing = self.get(game_id).cloned();
+        self.record(CoverSource {
+            game_id: game_id.to_string(),
+            provider: existing
+                .as_ref()
+                .map(|entry| entry.provider)
+                .unwrap_or_default(),
+            original_url: existing
+                .as_ref()
+                .map(|entry| entry.original_url.clone())
+                .unwrap_or_default(),
+            local_path: existing
+                .as_ref()
+                .map(|entry| entry.local_path.clone())
+                .unwrap_or_default(),
+            fetched_at: existing.as_ref().map(|entry| entry.fetched_at).unwrap_or(0),
+            resource_id: existing
+                .as_ref()
+                .map(|entry| entry.resource_id.clone())
+                .unwrap_or_default(),
+            manual: false,
+            outcome,
+            last_attempt: now,
+        });
+    }
+
+    pub fn record_manual(&mut self, game_id: &str, local_path: &Path) {
+        self.record_manual_from(game_id, ProviderKind::SteamGridDb, local_path);
+    }
+
+    pub fn record_manual_from(&mut self, game_id: &str, provider: ProviderKind, local_path: &Path) {
+        let now = now_unix();
+        self.record(CoverSource {
+            game_id: game_id.to_string(),
+            provider,
+            original_url: String::new(),
+            local_path: local_path.to_path_buf(),
+            fetched_at: now,
+            resource_id: String::new(),
+            manual: true,
+            outcome: CoverOutcome::Found,
+            last_attempt: now,
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverState {
+    /// A valid file is present and belongs to the last automatic download.
+    Valid,
+    /// The file recorded for this game is missing.
+    Missing,
+    /// The last automatic lookup found nothing recently.
+    RecentlyNotFound,
+    /// No lookup has ever been recorded.
+    NeverTried,
+    /// The user picked this cover; it must never be replaced automatically.
+    Manual,
 }
 
 pub fn sources_file(dirs: &crate::paths::AppDirs) -> PathBuf {
@@ -84,31 +244,75 @@ pub fn record_download(
     resource_id: &str,
 ) {
     let mut sources = CoverSources::open(sources_file(dirs));
-    if sources.is_manual(game_id) {
-        return;
-    }
-    sources.record(CoverSource {
-        game_id: game_id.to_string(),
-        provider,
-        original_url: original_url.to_string(),
-        local_path: local_path.to_path_buf(),
-        fetched_at: now_unix(),
-        resource_id: resource_id.to_string(),
-        manual: false,
-    });
+    sources.record_found(game_id, provider, original_url, local_path, resource_id);
+    let _ = sources.save();
+}
+
+pub fn record_outcome(dirs: &crate::paths::AppDirs, game_id: &str, outcome: CoverOutcome) {
+    let mut sources = CoverSources::open(sources_file(dirs));
+    sources.record_missing(game_id, outcome);
     let _ = sources.save();
 }
 
 pub fn record_manual(dirs: &crate::paths::AppDirs, game_id: &str, local_path: &Path) {
+    record_manual_from(dirs, game_id, ProviderKind::SteamGridDb, local_path);
+}
+
+pub fn record_manual_from(
+    dirs: &crate::paths::AppDirs,
+    game_id: &str,
+    provider: ProviderKind,
+    local_path: &Path,
+) {
     let mut sources = CoverSources::open(sources_file(dirs));
-    sources.record(CoverSource {
-        game_id: game_id.to_string(),
-        provider: ProviderKind::SteamGridDb,
-        original_url: String::new(),
-        local_path: local_path.to_path_buf(),
-        fetched_at: now_unix(),
-        resource_id: String::new(),
-        manual: true,
-    });
+    sources.record_manual_from(game_id, provider, local_path);
     let _ = sources.save();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_sources() -> (tempfile::TempDir, CoverSources) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cover_sources.json");
+        (dir, CoverSources::open(path))
+    }
+
+    #[test]
+    fn manual_cover_requires_an_existing_file() {
+        let (dir, mut sources) = temp_sources();
+        let cover = dir.path().join("cover.jpg");
+        std::fs::write(&cover, b"x").unwrap();
+        sources.record_manual("game:1", &cover);
+        assert!(sources.is_manual("game:1"));
+        assert_eq!(sources.state("game:1", now_unix()), CoverState::Manual);
+
+        std::fs::remove_file(&cover).unwrap();
+        assert!(!sources.is_manual("game:1"));
+        assert!(sources.should_query("game:1", false, now_unix()));
+    }
+
+    #[test]
+    fn negative_cache_expires_and_force_bypasses_it() {
+        let (_dir, mut sources) = temp_sources();
+        sources.record_missing("game:1", CoverOutcome::NotFound);
+        let now = now_unix();
+        assert_eq!(sources.state("game:1", now), CoverState::RecentlyNotFound);
+        assert!(!sources.should_query("game:1", false, now));
+        assert!(sources.should_query("game:1", true, now));
+        assert_eq!(
+            sources.state("game:1", now + NEGATIVE_TTL_SECS + 1),
+            CoverState::Missing
+        );
+        assert!(sources.should_query("game:1", false, now + NEGATIVE_TTL_SECS + 1));
+    }
+
+    #[test]
+    fn errors_are_not_cached() {
+        let (_dir, mut sources) = temp_sources();
+        sources.record_missing("game:1", CoverOutcome::Error);
+        assert_eq!(sources.state("game:1", now_unix()), CoverState::Missing);
+        assert!(sources.should_query("game:1", false, now_unix()));
+    }
 }

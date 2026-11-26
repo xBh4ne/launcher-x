@@ -2,25 +2,29 @@
 
 //! Game editor, cover picker and preferences dialogs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 
 use launcherx_core::covers;
+use launcherx_core::executables::{self, ExecutableCandidate, ExecutableKind, ExecutableSelection};
 use launcherx_core::i18n::{self, Lang};
+use launcherx_core::import::local as local_import;
 use launcherx_core::launch::LaunchPlan;
 use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::ProtonInstallation;
-use launcherx_core::providers::{ProviderConfig, ProviderKind};
+use launcherx_core::providers::{self, CoverCandidate, ProviderConfig, ProviderKind};
 use launcherx_core::settings::{self, CoverType, EpicLaunchMode};
 use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
 use launcherx_core::util;
 
+use crate::animated;
 use crate::app::Ui;
 use crate::jobs::Job;
 
@@ -31,8 +35,25 @@ fn persist(ui: &Ui) {
     }
 }
 
-fn entry_row(title: &str, text: &str) -> adw::EntryRow {
-    adw::EntryRow::builder().title(title).text(text).build()
+/// Whether a name/search-title edit should start a new automatic cover search.
+fn cover_refresh_due(name_changed: bool, search_changed: bool, independent_search: bool) -> bool {
+    search_changed || (name_changed && !independent_search)
+}
+
+/// A preferences row with a visible description and an editable value.
+fn described_entry(title: &str, description: &str, text: &str) -> (adw::ActionRow, gtk::Entry) {
+    let entry = gtk::Entry::builder()
+        .text(text)
+        .hexpand(true)
+        .width_request(260)
+        .valign(gtk::Align::Center)
+        .build();
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(description)
+        .build();
+    row.add_suffix(&entry);
+    (row, entry)
 }
 
 fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -85,8 +106,206 @@ fn file_chooser(ui: Rc<Ui>, title: &str, folder: bool, callback: impl Fn(PathBuf
 }
 
 // ---------------------------------------------------------------------------
-// Game editor
+// Executable selection
 // ---------------------------------------------------------------------------
+
+pub fn prompt_executable_choice(ui: Rc<Ui>, game_id: &str, on_done: impl Fn() + 'static) {
+    let (game, root, lang) = {
+        let state = ui.state.borrow();
+        let Some(game) = state.library.game(game_id).cloned() else {
+            return;
+        };
+        let root = game.meta_path(meta::ROOT).or_else(|| game.location());
+        let lang = i18n::resolve(state.settings.language.as_deref());
+        (game, root, lang)
+    };
+    let mut candidates = local_import::candidates_from_meta(&game);
+    if candidates.is_empty()
+        && let Some(root) = root.as_ref()
+    {
+        candidates = executables::find_executables(root);
+    }
+    if candidates.len() <= 1 {
+        if let Some(candidate) = candidates.pop() {
+            apply_executable_to_library(&ui, game_id, &candidate, root.as_deref());
+        }
+        on_done();
+        return;
+    }
+    let ui_for_select = ui.clone();
+    let id = game_id.to_string();
+    let root_for_select = root.clone();
+    let on_done = Rc::new(on_done);
+    let on_closed = on_done.clone();
+    open_executable_dialog(
+        ui.clone(),
+        &game.name,
+        root.as_deref(),
+        candidates,
+        lang,
+        move |candidate| {
+            apply_executable_to_library(
+                &ui_for_select,
+                &id,
+                &candidate,
+                root_for_select.as_deref(),
+            );
+        },
+        move || on_closed(),
+    );
+}
+
+fn apply_executable_to_library(
+    ui: &Rc<Ui>,
+    game_id: &str,
+    candidate: &ExecutableCandidate,
+    root: Option<&std::path::Path>,
+) {
+    let mut state = ui.state.borrow_mut();
+    let Some(game) = state.library.game_mut(game_id) else {
+        return;
+    };
+    let root = root
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| game.meta_path(meta::ROOT))
+        .or_else(|| candidate.path.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_default();
+    local_import::apply_executable(game, &root, candidate);
+    let _ = state.library.save();
+    drop(state);
+    ui.update_tile(game_id);
+    let message = match ui.lang() {
+        Lang::It => format!("Eseguibile impostato: {}", candidate.display_name()),
+        Lang::En => format!("Executable set: {}", candidate.display_name()),
+    };
+    ui.toast(&message);
+}
+
+fn open_executable_dialog(
+    ui: Rc<Ui>,
+    game_name: &str,
+    root: Option<&std::path::Path>,
+    candidates: Vec<ExecutableCandidate>,
+    lang: Lang,
+    on_selected: impl Fn(ExecutableCandidate) + 'static,
+    on_closed: impl Fn() + 'static,
+) {
+    let dialog = adw::Dialog::builder()
+        .title(i18n::tr(lang, "choose_executable"))
+        .content_width(640)
+        .content_height(520)
+        .build();
+    let header = adw::HeaderBar::new();
+    let cancel = gtk::Button::with_label(i18n::tr(lang, "cancel"));
+    header.pack_start(&cancel);
+    let confirm = gtk::Button::with_label(i18n::tr(lang, "use_executable"));
+    confirm.add_css_class("suggested-action");
+    confirm.set_sensitive(false);
+    header.pack_end(&confirm);
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let explanation = gtk::Label::builder()
+        .label(match lang {
+            Lang::It => format!(
+                "Per \"{game_name}\" sono stati trovati più eseguibili plausibili. Scegli quello che avvia il gioco. La scelta verrà salvata."
+            ),
+            Lang::En => format!(
+                "Several plausible executables were found for \"{game_name}\". Choose the one that starts the game. The choice will be saved."
+            ),
+        })
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .build();
+    content.append(&explanation);
+
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["boxed-list"])
+        .vexpand(true)
+        .build();
+    let selected: Rc<RefCell<Option<ExecutableCandidate>>> = Rc::new(RefCell::new(None));
+    let candidate_map: Rc<HashMap<String, ExecutableCandidate>> = Rc::new(
+        candidates
+            .iter()
+            .map(|candidate| (candidate.path.display().to_string(), candidate.clone()))
+            .collect(),
+    );
+    for candidate in candidates {
+        let subtitle = format!(
+            "{} · {} · {}",
+            candidate.relative_to(root.unwrap_or_else(|| std::path::Path::new(""))),
+            human_size(candidate.size),
+            candidate.kind.label()
+        );
+        let row = adw::ActionRow::builder()
+            .title(candidate.display_name())
+            .subtitle(subtitle)
+            .activatable(true)
+            .build();
+        let icon = gtk::Image::from_icon_name("application-x-executable-symbolic");
+        row.add_prefix(&icon);
+        row.set_widget_name(&candidate.path.display().to_string());
+        list.append(&row);
+    }
+    content.append(&list);
+    {
+        let selected = selected.clone();
+        let confirm = confirm.clone();
+        let candidate_map = candidate_map.clone();
+        list.connect_row_selected(move |_, row| {
+            if let Some(row) = row {
+                let path = row.widget_name().to_string();
+                *selected.borrow_mut() = candidate_map.get(&path).cloned();
+                confirm.set_sensitive(selected.borrow().is_some());
+            }
+        });
+    }
+
+    let toolbar = adw::ToolbarView::builder().build();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&content));
+    dialog.set_child(Some(&toolbar));
+
+    let dialog_for_confirm = dialog.clone();
+    let on_selected = Rc::new(on_selected);
+    {
+        let selected = selected.clone();
+        let on_selected = on_selected.clone();
+        confirm.connect_clicked(move |_| {
+            if let Some(candidate) = selected.borrow().clone() {
+                on_selected(candidate);
+                dialog_for_confirm.close();
+            }
+        });
+    }
+    let dialog_for_cancel = dialog.clone();
+    cancel.connect_clicked(move |_| {
+        dialog_for_cancel.close();
+    });
+    let on_closed = Rc::new(on_closed);
+    dialog.connect_closed(move |_| on_closed());
+    dialog.present(Some(&ui.window));
+}
+
+fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const KB: f64 = 1024.0;
+    if bytes as f64 >= MB {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes as f64 >= KB {
+        format!("{:.0} KB", bytes as f64 / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 type EditorSave = Rc<dyn Fn()>;
 
@@ -111,8 +330,19 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
         .build();
-    let name_row = entry_row(i18n::tr(lang, "name"), &game.name);
+    let (name_row, name_entry) = described_entry(
+        i18n::tr(lang, "name"),
+        i18n::tr(lang, "name_desc"),
+        &game.name,
+    );
     general.add(&name_row);
+
+    let (search_title_row, search_title_entry) = described_entry(
+        i18n::tr(lang, "search_title"),
+        i18n::tr(lang, "search_title_desc"),
+        game.meta_str(meta::SEARCH_TITLE).unwrap_or(""),
+    );
+    general.add(&search_title_row);
 
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
     let exe_row = action_row(
@@ -149,7 +379,11 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     general.add(&exe_row);
 
-    let args_row = entry_row(i18n::tr(lang, "arguments"), &game.arguments);
+    let (args_row, args_entry) = described_entry(
+        i18n::tr(lang, "arguments"),
+        i18n::tr(lang, "arguments_desc"),
+        &game.arguments,
+    );
     general.add(&args_row);
 
     let workdir_value = Rc::new(RefCell::new(game.working_dir.clone()));
@@ -195,6 +429,79 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         .unwrap_or(2) as u32;
     let mode_combo = combo_row(i18n::tr(lang, "launch_with"), &labels, mode_index);
     general.add(&mode_combo);
+
+    // Re-detect candidate executables inside the game folder.
+    let exe_detect = path_button(i18n::tr(lang, "detect_executables"));
+    exe_row.add_suffix(&exe_detect);
+    let root_for_detect = game.meta_path(meta::ROOT).or_else(|| game.location());
+    let apply_detected: Rc<dyn Fn(ExecutableCandidate)> = Rc::new({
+        let ui = ui.clone();
+        let game_id = game_id.to_string();
+        let exe_row = exe_row.downgrade();
+        let exe_value = exe_value.clone();
+        let mode_combo = mode_combo.clone();
+        let holder = save_holder.clone();
+        let root = root_for_detect.clone();
+        move |candidate: ExecutableCandidate| {
+            if let Some(row) = exe_row.upgrade() {
+                row.set_subtitle(&candidate.path.display().to_string());
+            }
+            *exe_value.borrow_mut() = Some(candidate.path.clone());
+            let mode = match candidate.kind {
+                ExecutableKind::Windows => 2,
+                ExecutableKind::Linux => 3,
+            };
+            mode_combo.set_selected(mode);
+            if let Some(root) = root.as_ref() {
+                let mut state = ui.state.borrow_mut();
+                if let Some(game) = state.library.game_mut(&game_id) {
+                    local_import::apply_executable(game, root, &candidate);
+                    let _ = state.library.save();
+                }
+            }
+            if let Some(save) = holder.borrow().as_ref() {
+                save();
+            }
+            ui.update_tile(&game_id);
+        }
+    });
+    {
+        let apply_detected = apply_detected.clone();
+        let ui = ui.clone();
+        let game_name = game.name.clone();
+        let root = root_for_detect.clone();
+        exe_detect.connect_clicked(move |_| {
+            let Some(root) = root.as_ref() else {
+                ui.toast(match lang {
+                    Lang::It => "Cartella del gioco non disponibile",
+                    Lang::En => "Game folder is not available",
+                });
+                return;
+            };
+            let selection = executables::select_executable(root);
+            match selection {
+                ExecutableSelection::Unique(candidate) => apply_detected(candidate),
+                ExecutableSelection::Ambiguous(candidates) => {
+                    let apply = apply_detected.clone();
+                    open_executable_dialog(
+                        ui.clone(),
+                        &game_name,
+                        Some(root),
+                        candidates,
+                        lang,
+                        move |candidate| apply(candidate),
+                        || {},
+                    );
+                }
+                ExecutableSelection::None => {
+                    ui.toast(match lang {
+                        Lang::It => "Nessun eseguibile trovato nella cartella",
+                        Lang::En => "No executable found in the folder",
+                    });
+                }
+            }
+        });
+    }
 
     let preview = LaunchPlan::build(&game, &ui.state.borrow().settings, &dirs)
         .map(|plan| plan.command_line())
@@ -249,12 +556,17 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     proton_group.add(&prefix_row);
 
-    let env_row = entry_row(
+    let (env_row, env_entry) = described_entry(
         i18n::tr(lang, "environment_variables"),
+        i18n::tr(lang, "environment_variables_desc"),
         &settings::env_to_text(&game.env),
     );
     proton_group.add(&env_row);
-    let overrides_row = entry_row(i18n::tr(lang, "extra_winedlloverrides"), &game.overrides);
+    let (overrides_row, overrides_entry) = described_entry(
+        i18n::tr(lang, "extra_winedlloverrides"),
+        i18n::tr(lang, "overrides_desc"),
+        &game.overrides,
+    );
     proton_group.add(&overrides_row);
     page.add(&proton_group);
 
@@ -324,6 +636,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         );
         match sources.get(&game.id) {
             Some(source) if source.manual => format!("{base} · manual"),
+            Some(source)
+                if game.cover.is_none()
+                    && source.outcome == launcherx_core::cover_sources::CoverOutcome::NotFound =>
+            {
+                format!("{base} · not found")
+            }
+            Some(source)
+                if game.cover.is_none()
+                    && source.outcome == launcherx_core::cover_sources::CoverOutcome::Error =>
+            {
+                format!("{base} · last lookup failed")
+            }
             Some(source) => format!("{base} · {}", source.provider.label()),
             None => base,
         }
@@ -349,6 +673,30 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         );
     });
     cover_group.add(&cover_row);
+    ui.editor_cover_rows
+        .borrow_mut()
+        .insert(game.id.clone(), cover_row.downgrade());
+    let automatic_row = action_row(
+        i18n::tr(lang, "automatic_cover"),
+        i18n::tr(lang, "automatic_cover_desc"),
+    );
+    let automatic_button = path_button(i18n::tr(lang, "restore"));
+    automatic_row.add_suffix(&automatic_button);
+    {
+        let ui = ui.clone();
+        let id = game.id.clone();
+        automatic_button.connect_clicked(move |_| {
+            let sources_file = launcherx_core::cover_sources::sources_file(&ui.state.borrow().dirs);
+            let mut sources = launcherx_core::cover_sources::CoverSources::open(&sources_file);
+            sources.remove(&id);
+            let _ = sources.save();
+            let game = ui.state.borrow().library.game(&id).cloned();
+            if let Some(game) = game {
+                ui.start_cover_download(vec![game], true);
+            }
+        });
+    }
+    cover_group.add(&automatic_row);
     page.add(&cover_group);
 
     let actions = adw::PreferencesGroup::builder()
@@ -430,15 +778,26 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     actions.add(&delete_row);
     page.add(&actions);
     dialog.add(&page);
+    let ui_close = ui.clone();
+    let editor_id = game_id.to_string();
+    dialog.connect_closed(move |_| {
+        ui_close.editor_cover_rows.borrow_mut().remove(&editor_id);
+        persist(&ui_close);
+    });
 
     // Autosave: persist as soon as a field is applied or a switch toggled.
+    let last_name = Rc::new(RefCell::new(game.name.clone()));
+    let last_search_title = Rc::new(RefCell::new(
+        game.meta_str(meta::SEARCH_TITLE).unwrap_or("").to_string(),
+    ));
     let save: EditorSave = Rc::new({
         let ui = ui.clone();
         let game_id = game_id.to_string();
-        let name_row = name_row.clone();
-        let args_row = args_row.clone();
-        let env_row = env_row.clone();
-        let overrides_row = overrides_row.clone();
+        let name_entry = name_entry.clone();
+        let search_title_entry = search_title_entry.clone();
+        let args_entry = args_entry.clone();
+        let env_entry = env_entry.clone();
+        let overrides_entry = overrides_entry.clone();
         let mode_combo = mode_combo.clone();
         let proton_combo = proton_combo.clone();
         let installed = installed.clone();
@@ -446,8 +805,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let workdir_value = workdir_value.clone();
         let prefix_value = prefix_value.clone();
         let fix_switch = fix_switch.clone();
+        let last_name = last_name.clone();
+        let last_search_title = last_search_title.clone();
         move || {
-            let env = match settings::parse_env_text(&env_row.text()) {
+            let env = match settings::parse_env_text(&env_entry.text()) {
                 Ok(env) => env,
                 Err(error) => {
                     let message =
@@ -459,7 +820,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                     return;
                 }
             };
-            let name = name_row.text().to_string();
+            let name = name_entry.text().trim().to_string();
+            let search_title = search_title_entry.text().trim().to_string();
+            let name_changed = !name.is_empty() && name != *last_name.borrow();
+            let search_changed = search_title != *last_search_title.borrow();
             let mode = modes[mode_combo.selected() as usize];
             let proton_selected = proton_combo.selected() as usize;
             let proton_path = proton_selected
@@ -468,14 +832,26 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 .cloned();
             let mut state = ui.state.borrow_mut();
             if let Some(game) = state.library.game_mut(&game_id) {
-                if !name.trim().is_empty() {
-                    game.name = name;
+                if !name.is_empty() {
+                    game.name = name.clone();
                 }
-                if game.meta_path(meta::ROOT).is_some() {
+                if name_changed {
                     game.meta
                         .insert(meta::CUSTOM_NAME.into(), serde_json::Value::Bool(true));
+                    game.meta.insert(
+                        meta::NAME_SOURCE.into(),
+                        serde_json::Value::String("user".into()),
+                    );
                 }
-                game.arguments = args_row.text().to_string();
+                if search_title.is_empty() {
+                    game.meta.remove(meta::SEARCH_TITLE);
+                } else {
+                    game.meta.insert(
+                        meta::SEARCH_TITLE.into(),
+                        serde_json::Value::String(search_title.clone()),
+                    );
+                }
+                game.arguments = args_entry.text().to_string();
                 game.launch_mode = mode;
                 game.meta
                     .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
@@ -484,25 +860,49 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 game.proton = proton_path;
                 game.prefix = prefix_value.borrow().clone();
                 game.env = env;
-                game.overrides = overrides_row.text().to_string();
+                game.overrides = overrides_entry.text().to_string();
                 game.online_fix = fix_switch.is_active();
                 game.meta
                     .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
                 let _ = state.library.save();
             }
             drop(state);
+            *last_name.borrow_mut() = name;
+            *last_search_title.borrow_mut() = search_title.clone();
             ui.update_tile(&game_id);
+
+            let due = cover_refresh_due(name_changed, search_changed, !search_title.is_empty());
+            if due {
+                let game = ui.state.borrow().library.game(&game_id).cloned();
+                let Some(game) = game else {
+                    return;
+                };
+                let sources = launcherx_core::cover_sources::CoverSources::open(
+                    launcherx_core::cover_sources::sources_file(&ui.state.borrow().dirs),
+                );
+                if sources.is_manual(&game_id) {
+                    ui.toast(i18n::tr(ui.lang(), "manual_cover_kept"));
+                } else {
+                    ui.start_cover_download(vec![game], true);
+                }
+            }
         }
     });
     *save_holder.borrow_mut() = Some(save.clone());
 
-    for row in [&name_row, &args_row, &env_row, &overrides_row] {
+    for entry in [
+        &name_entry,
+        &search_title_entry,
+        &args_entry,
+        &env_entry,
+        &overrides_entry,
+    ] {
         let save_apply = save.clone();
-        row.connect_apply(move |_| save_apply());
+        entry.connect_activate(move |_| save_apply());
         let focus = gtk::EventControllerFocus::new();
         let save_focus = save.clone();
         focus.connect_leave(move |_| save_focus());
-        row.add_controller(focus);
+        entry.add_controller(focus);
     }
     {
         let save = save.clone();
@@ -524,41 +924,91 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 // Cover picker
 // ---------------------------------------------------------------------------
 
-type ThumbMessage = (u32, Vec<u8>, String);
-type CoverImages = Rc<RefCell<HashMap<u32, gtk::Picture>>>;
+#[derive(Clone)]
+enum PickerPick {
+    Sgdb {
+        grid: Grid,
+        kind: GridType,
+        api_key: String,
+    },
+    Candidate(CoverCandidate),
+}
+
+#[derive(Clone)]
+struct PickerItem {
+    key: String,
+    title: String,
+    provider: String,
+    detail: String,
+    animate_url: Option<String>,
+    pick: PickerPick,
+}
+
+enum PickerMessage {
+    Item {
+        generation: u64,
+        item: Box<PickerItem>,
+    },
+    Preview {
+        generation: u64,
+        key: String,
+        path: PathBuf,
+    },
+    Animated {
+        generation: u64,
+        key: String,
+        path: PathBuf,
+    },
+    Error {
+        generation: u64,
+        provider: String,
+        message: String,
+    },
+    Done {
+        generation: u64,
+    },
+}
 
 pub fn open_cover_picker(
     ui: Rc<Ui>,
     game_id: &str,
     initial_kind: GridType,
-    parent: &adw::PreferencesDialog,
+    parent: &impl IsA<gtk::Widget>,
     cover_row: Option<glib::WeakRef<adw::ActionRow>>,
 ) {
-    let state = ui.state.borrow();
-    let Some(game) = state.library.game(game_id).cloned() else {
-        return;
+    let (game, dirs, lang) = {
+        let state = ui.state.borrow();
+        let Some(game) = state.library.game(game_id).cloned() else {
+            return;
+        };
+        (
+            game,
+            state.dirs.clone(),
+            i18n::resolve(state.settings.language.as_deref()),
+        )
     };
-    let key = state.settings.sgdb_key();
-    let dirs = state.dirs.clone();
-    let lang = i18n::resolve(state.settings.language.as_deref());
-    drop(state);
-
-    let Some(key) = key else {
-        ui.toast(i18n::tr(lang, "set_api_key_first"));
+    let providers_enabled = ui
+        .state
+        .borrow()
+        .settings
+        .providers
+        .iter()
+        .any(|config| config.enabled && config.has_credentials());
+    if !providers_enabled {
+        ui.toast(i18n::tr(lang, "cover_no_providers"));
         return;
-    };
-    let client = Arc::new(SgdbClient::new(key));
+    }
 
     let dialog = adw::Dialog::builder()
         .title(i18n::tr(lang, "choose_a_cover"))
-        .content_width(760)
-        .content_height(620)
+        .content_width(820)
+        .content_height(660)
         .build();
     let header = adw::HeaderBar::new();
     let search = gtk::SearchEntry::builder()
-        .placeholder_text(i18n::tr(lang, "search_steamgriddb"))
-        .text(&game.name)
-        .width_request(280)
+        .placeholder_text(i18n::tr(lang, "picker_search_placeholder"))
+        .text(game.search_title())
+        .width_request(320)
         .build();
     header.set_title_widget(Some(&search));
     let kind_group = adw::ToggleGroup::builder().build();
@@ -578,189 +1028,609 @@ pub fn open_cover_picker(
     }));
     header.pack_start(&kind_group);
 
+    let status = gtk::Label::builder()
+        .xalign(0.0)
+        .margin_top(8)
+        .margin_start(16)
+        .margin_end(16)
+        .css_classes(["caption", "dim-label"])
+        .build();
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
         .homogeneous(true)
         .min_children_per_line(2)
-        .max_children_per_line(5)
-        .column_spacing(10)
-        .row_spacing(10)
+        .max_children_per_line(4)
+        .column_spacing(12)
+        .row_spacing(12)
         .margin_top(12)
         .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
+        .margin_start(16)
+        .margin_end(16)
+        .selection_mode(gtk::SelectionMode::None)
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .child(&flow)
         .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    content.append(&status);
+    content.append(&scrolled);
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&scrolled));
+    toolbar.set_content(Some(&content));
     dialog.set_child(Some(&toolbar));
 
-    let (grid_tx, grid_rx) = std::sync::mpsc::channel::<Vec<Grid>>();
-    let (thumb_tx, thumb_rx) = std::sync::mpsc::channel::<ThumbMessage>();
-    let grid_rx = Rc::new(RefCell::new(grid_rx));
-    let thumb_rx = Rc::new(RefCell::new(thumb_rx));
-    let images: CoverImages = Rc::new(RefCell::new(HashMap::new()));
+    let (tx, rx) = std::sync::mpsc::channel::<PickerMessage>();
+    let rx = Rc::new(RefCell::new(rx));
+    let images: Rc<RefCell<HashMap<String, gtk::Picture>>> = Rc::new(RefCell::new(HashMap::new()));
+    let generation = Rc::new(Cell::new(0u64));
+    let result_count = Rc::new(Cell::new(0usize));
+    let dialog_weak = dialog.downgrade();
+    let game_id_owned = game_id.to_string();
+    let cover_row_click = cover_row.clone();
+    let dirs_for_cards = dirs.clone();
 
-    {
-        let search_for_signal = search.clone();
-        let kind_group_for_signal = kind_group.clone();
-        let client = client.clone();
-        let grid_tx = grid_tx.clone();
-        let thumb_tx = thumb_tx.clone();
-        let load = move || {
-            let name = search.text().to_string();
+    let trigger: Rc<dyn Fn()> = Rc::new({
+        let ui = ui.clone();
+        let game = game.clone();
+        let search = search.clone();
+        let kind_group = kind_group.clone();
+        let tx = tx.clone();
+        let generation = generation.clone();
+        let flow = flow.clone();
+        let images = images.clone();
+        let status = status.clone();
+        let result_count = result_count.clone();
+        move || {
+            let query = search.text().trim().to_string();
+            if query.is_empty() {
+                flow.remove_all();
+                images.borrow_mut().clear();
+                clear_picker_previews(&ui);
+                status.set_label(i18n::tr(ui.lang(), "picker_no_results"));
+                return;
+            }
             let kind = if kind_group.active_name().as_deref() == Some("animated") {
                 GridType::Animated
             } else {
                 GridType::Static
             };
-            let client = client.clone();
-            let tx = grid_tx.clone();
-            let thumbs = thumb_tx.clone();
-            std::thread::spawn(move || {
-                match client.search(&name).and_then(|games| {
-                    let best = games
-                        .iter()
-                        .find(|item| util::slugify(&item.name) == util::slugify(&name))
-                        .or_else(|| games.first())
-                        .ok_or(launcherx_core::sgdb::SgdbError::NoApiKey)?;
-                    client.grids(best.id, kind)
-                }) {
-                    Ok(grids) => {
-                        for (index, grid) in grids.iter().take(24).enumerate() {
-                            if grid.thumb.is_empty() {
-                                continue;
-                            }
-                            if let Ok(bytes) = client.download(&grid.thumb) {
-                                let ext = covers::extension_from(&grid.thumb, &grid.mime);
-                                let _ = thumbs.send((index as u32, bytes, ext));
-                            }
-                        }
-                        let _ = tx.send(grids);
-                    }
-                    Err(error) => tracing::warn!("cover search failed: {error}"),
-                }
-            });
-        };
-        search_for_signal.connect_search_changed({
-            let load = load.clone();
-            move |_| load()
-        });
-        kind_group_for_signal.connect_active_name_notify({
-            let load = load.clone();
-            move |_| load()
-        });
-        load();
-    }
+            let next = generation.get() + 1;
+            generation.set(next);
+            result_count.set(0);
+            flow.remove_all();
+            images.borrow_mut().clear();
+            clear_picker_previews(&ui);
+            status.set_label(i18n::tr(ui.lang(), "picker_searching"));
+            let configs = ui.state.borrow().settings.providers.clone();
+            spawn_picker_search(
+                game.clone(),
+                query,
+                kind,
+                configs,
+                tx.clone(),
+                next,
+                dirs_for_cards.clone(),
+            );
+        }
+    });
 
-    let dialog_weak = dialog.downgrade();
+    let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    search.connect_search_changed({
+        let trigger = trigger.clone();
+        let debounce = debounce.clone();
+        move |_| {
+            if let Some(id) = debounce.borrow_mut().take() {
+                id.remove();
+            }
+            let trigger = trigger.clone();
+            let debounce_inner = debounce.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(320), move || {
+                    *debounce_inner.borrow_mut() = None;
+                    trigger();
+                });
+            *debounce.borrow_mut() = Some(id);
+        }
+    });
+    kind_group.connect_active_name_notify({
+        let trigger = trigger.clone();
+        move |_| trigger()
+    });
+    trigger();
+
     let flow_weak = flow.downgrade();
     let images_weak = images.clone();
-    let ui_for_click = ui.clone();
-    let game_id_click = game_id.to_string();
-    let dirs_click = dirs.clone();
-    let client_click = client.clone();
-    let thumb_rx_weak = thumb_rx.clone();
-    let grid_rx_weak = grid_rx.clone();
-    let cover_row_click = cover_row.clone();
-    let thumb_dir = dirs.cache_thumbs_dir();
-    let thumb_source = glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
-        let Some(dialog) = dialog_weak.upgrade() else {
+    let generation_weak = generation.clone();
+    let result_count_weak = result_count.clone();
+    let status_weak = status.downgrade();
+    let ui_for_cards = ui.clone();
+    let dialog_for_cards = dialog_weak.clone();
+    let id_for_cards = game_id_owned.clone();
+    let dirs_for_click = dirs.clone();
+    let cover_row_for_cards = cover_row_click.clone();
+    let rx_weak = rx.clone();
+    let poll = glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        let Some(_dialog) = dialog_for_cards.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let _ = &dialog;
-        let mut got_grids = false;
-        while let Ok(grids) = grid_rx_weak.borrow_mut().try_recv() {
-            got_grids = true;
-            if let Some(flow) = flow_weak.upgrade() {
-                flow.remove_all();
-                images_weak.borrow_mut().clear();
-                for (index, grid) in grids.into_iter().take(24).enumerate() {
-                    let image = gtk::Picture::builder()
-                        .content_fit(gtk::ContentFit::Cover)
-                        .width_request(120)
-                        .height_request(180)
-                        .css_classes(["cover-preview"])
-                        .build();
-                    images_weak.borrow_mut().insert(index as u32, image.clone());
-
-                    let button = gtk::Button::builder()
-                        .css_classes(["card"])
-                        .tooltip_text(&grid.mime)
-                        .build();
-                    button.set_child(Some(&image));
-                    let ui = ui_for_click.clone();
-                    let id = game_id_click.clone();
-                    let dirs = dirs_click.clone();
-                    let client = client_click.clone();
-                    let grid = grid.clone();
-                    let dialog = dialog_weak.upgrade().unwrap();
-                    let cover_row = cover_row_click.clone();
-                    button.connect_clicked(move |_| {
-                        let kind = if grid.mime.contains("webp") || grid.mime.contains("gif") {
-                            GridType::Animated
-                        } else {
-                            GridType::Static
-                        };
-                        let tx = ui.tx.clone();
-                        let id = id.clone();
-                        let dirs = dirs.clone();
-                        let client = client.clone();
-                        let grid = grid.clone();
-                        let dialog = dialog.clone();
-                        let cover_row = cover_row.clone();
-                        let game = game_for_download(&ui, &id);
-                        std::thread::spawn(move || {
-                            let result = covers::download_grid(&client, &game, &grid, kind, &dirs)
-                                .map_err(|error| error.to_string());
-                            if let Ok(path) = &result {
-                                launcherx_core::cover_sources::record_manual(&dirs, &id, path);
-                            }
-                            let _ = tx.send(Job::Cover {
-                                game_id: id,
-                                path: result.as_ref().ok().cloned(),
-                                error: result.err(),
-                            });
+        let mut messages = Vec::new();
+        if let Ok(rx) = rx_weak.try_borrow() {
+            while let Ok(message) = rx.try_recv() {
+                messages.push(message);
+            }
+        }
+        for message in messages {
+            match message {
+                PickerMessage::Item { generation, item } if generation == generation_weak.get() => {
+                    let item = *item;
+                    if images_weak.borrow().contains_key(&item.key) {
+                        continue;
+                    }
+                    let Some(flow) = flow_weak.upgrade() else {
+                        continue;
+                    };
+                    build_picker_card(
+                        &ui_for_cards,
+                        &id_for_cards,
+                        &dirs_for_click,
+                        &dialog_for_cards,
+                        &cover_row_for_cards,
+                        &images_weak,
+                        &flow,
+                        item,
+                        lang,
+                    );
+                    let count = result_count_weak.get() + 1;
+                    result_count_weak.set(count);
+                    if let Some(status) = status_weak.upgrade() {
+                        status.set_label(&match lang {
+                            Lang::It => format!("{count} copertine trovate"),
+                            Lang::En => format!("{count} covers found"),
                         });
-                        let _ = dialog.close();
-                        if let Some(row) = cover_row.and_then(|row| row.upgrade()) {
-                            row.set_subtitle(i18n::tr(ui.lang(), "downloading_cover"));
-                        }
-                    });
-                    flow.append(&button);
+                    }
                 }
-            }
-        }
-        while let Ok((index, bytes, ext)) = thumb_rx_weak.borrow_mut().try_recv() {
-            if let Some(image) = images_weak.borrow().get(&index) {
-                let _ = std::fs::create_dir_all(&thumb_dir);
-                let path = thumb_dir.join(format!("thumb-{index}.{ext}"));
-                if std::fs::write(&path, &bytes).is_ok() {
-                    image.set_file(Some(&gio::File::for_path(&path)));
+                PickerMessage::Preview {
+                    generation,
+                    key,
+                    path,
+                } if generation == generation_weak.get() => {
+                    if let Some(picture) = images_weak.borrow().get(&key) {
+                        picture.set_file(Some(&gio::File::for_path(&path)));
+                    }
                 }
+                PickerMessage::Animated {
+                    generation,
+                    key,
+                    path,
+                } if generation == generation_weak.get() => {
+                    let id = format!("picker:{key}");
+                    if let Some(preview) = ui_for_cards.picker_previews.borrow().get(&id) {
+                        let my_generation = animated::invalidate(&preview.generation);
+                        animated::spawn_with_fps_limit(
+                            id,
+                            path,
+                            preview.generation.clone(),
+                            my_generation,
+                            ui_for_cards.tx.clone(),
+                            160,
+                            240,
+                            4,
+                        );
+                    }
+                }
+                PickerMessage::Error {
+                    generation,
+                    provider,
+                    message,
+                } if generation == generation_weak.get() => {
+                    tracing::warn!("cover picker {provider}: {message}");
+                    if let Some(status) = status_weak.upgrade() {
+                        status.set_label(&format!("{provider}: {message}"));
+                    }
+                }
+                PickerMessage::Done { generation }
+                    if generation == generation_weak.get() && result_count_weak.get() == 0 =>
+                {
+                    if let Some(status) = status_weak.upgrade() {
+                        status.set_label(i18n::tr(lang, "picker_no_results"));
+                    }
+                }
+                _ => {}
             }
-        }
-        if got_grids {
-            // Re-render for any thumbnails that arrived before the grid list.
         }
         glib::ControlFlow::Continue
     });
-    let _ = thumb_source;
+    let _ = poll;
 
+    let ui_closed = ui.clone();
+    dialog.connect_closed(move |_| clear_picker_previews(&ui_closed));
     dialog.present(Some(parent));
 }
 
-fn game_for_download(ui: &Rc<Ui>, game_id: &str) -> Game {
-    ui.state
-        .borrow()
-        .library
-        .game(game_id)
-        .cloned()
-        .expect("game disappeared while downloading a cover")
+fn clear_picker_previews(ui: &Rc<Ui>) {
+    let mut previews = ui.picker_previews.borrow_mut();
+    for (_, preview) in previews.drain() {
+        preview.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn spawn_picker_search(
+    game: Game,
+    query: String,
+    kind: GridType,
+    configs: Vec<ProviderConfig>,
+    tx: std::sync::mpsc::Sender<PickerMessage>,
+    generation: u64,
+    dirs: AppDirs,
+) {
+    let tasks: Vec<ProviderConfig> = configs
+        .into_iter()
+        .filter(|config| config.enabled && config.has_credentials())
+        // Static providers cannot return animated art. In the Animate tab they
+        // would only add static covers, so keep the list strict.
+        .filter(|config| kind != GridType::Animated || config.kind == ProviderKind::SteamGridDb)
+        .collect();
+    if tasks.is_empty() {
+        let _ = tx.send(PickerMessage::Done { generation });
+        return;
+    }
+    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(tasks.len()));
+    let mut search_game = game;
+    search_game.name = query.clone();
+    for config in tasks {
+        let tx = tx.clone();
+        let pending = pending.clone();
+        let search_game = search_game.clone();
+        let dirs = dirs.clone();
+        let query = query.clone();
+        std::thread::spawn(move || {
+            match config.kind {
+                ProviderKind::SteamGridDb => {
+                    let client = SgdbClient::new(config.api_key.trim());
+                    let found = client
+                        .search(&query)
+                        .map_err(|error| error.to_string())
+                        .and_then(|matches| {
+                            let best = matches
+                                .iter()
+                                .filter_map(|item| {
+                                    let score = launcherx_core::cover_search::match_score(
+                                        &query, &item.name,
+                                    );
+                                    (score >= launcherx_core::cover_search::MATCH_THRESHOLD)
+                                        .then_some((score, item))
+                                })
+                                .max_by(|a, b| {
+                                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                                .map(|(_, item)| item)
+                                .ok_or_else(|| "no matching game".to_string())?;
+                            client
+                                .grids(best.id, kind)
+                                .map(|grids| (best.name.clone(), grids))
+                                .map_err(|error| error.to_string())
+                        });
+                    match found {
+                        Ok((title, grids)) => {
+                            let mut previews = Vec::new();
+                            let mut animations = Vec::new();
+                            let animated_tab = kind == GridType::Animated;
+                            for (index, grid) in grids.into_iter().take(30).enumerate() {
+                                let url_lower = grid.url.to_ascii_lowercase();
+                                let decodable_animation = url_lower.ends_with(".webp")
+                                    || url_lower.ends_with(".gif")
+                                    || url_lower.ends_with(".png");
+                                let animate_url = if animated_tab
+                                    && index < 6
+                                    && !grid.url.is_empty()
+                                    && decodable_animation
+                                {
+                                    Some(grid.url.clone())
+                                } else {
+                                    None
+                                };
+                                // Never show static artwork in the Animate tab.
+                                if animated_tab && animate_url.is_none() {
+                                    continue;
+                                }
+                                let preview_url = if !animated_tab
+                                    && !grid.thumb.is_empty()
+                                    && !grid.thumb.to_ascii_lowercase().ends_with(".webm")
+                                {
+                                    grid.thumb.clone()
+                                } else {
+                                    String::new()
+                                };
+                                let key = if grid.url.is_empty() {
+                                    preview_url.clone()
+                                } else {
+                                    grid.url.clone()
+                                };
+                                let detail = format!(
+                                    "{}×{}{}",
+                                    grid.width,
+                                    grid.height,
+                                    if grid.mime.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", grid.mime)
+                                    }
+                                );
+                                let item = PickerItem {
+                                    key: key.clone(),
+                                    title: title.clone(),
+                                    provider: ProviderKind::SteamGridDb.label().to_string(),
+                                    detail,
+                                    animate_url: animate_url.clone(),
+                                    pick: PickerPick::Sgdb {
+                                        grid,
+                                        kind,
+                                        api_key: config.api_key.clone(),
+                                    },
+                                };
+                                let _ = tx.send(PickerMessage::Item {
+                                    generation,
+                                    item: Box::new(item),
+                                });
+                                if !preview_url.is_empty() {
+                                    previews.push((key.clone(), preview_url));
+                                }
+                                if let Some(url) = animate_url {
+                                    animations.push((key, url));
+                                }
+                            }
+                            // Four static previews at a time keep the grid
+                            // responsive without opening dozens of connections.
+                            for chunk in previews.chunks(4) {
+                                std::thread::scope(|scope| {
+                                    for (key, url) in chunk {
+                                        let tx = tx.clone();
+                                        let key = key.clone();
+                                        let url = url.clone();
+                                        let dirs = dirs.clone();
+                                        scope.spawn(move || {
+                                            match covers::cache_thumbnail(&dirs, &url) {
+                                                Ok(path) => {
+                                                    let _ = tx.send(PickerMessage::Preview {
+                                                        generation,
+                                                        key,
+                                                        path,
+                                                    });
+                                                }
+                                                Err(error) => {
+                                                    tracing::warn!(
+                                                        "cover preview {url} failed: {error}"
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                            // Animated previews are larger; load only the first
+                            // few and replace the static poster when ready.
+                            for (key, url) in animations {
+                                match covers::cache_thumbnail(&dirs, &url) {
+                                    Ok(path) => {
+                                        let _ = tx.send(PickerMessage::Animated {
+                                            generation,
+                                            key,
+                                            path,
+                                        });
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            "animated cover preview {url} failed: {error}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Err(message) => {
+                            let _ = tx.send(PickerMessage::Error {
+                                generation,
+                                provider: ProviderKind::SteamGridDb.label().to_string(),
+                                message,
+                            });
+                        }
+                    }
+                }
+                kind => match providers::fetch(kind, &search_game, &config) {
+                    Ok(candidate) => {
+                        let key = candidate.url.clone();
+                        let detail = if candidate.width > 0 && candidate.height > 0 {
+                            format!("{}×{}", candidate.width, candidate.height)
+                        } else {
+                            String::new()
+                        };
+                        let item = PickerItem {
+                            key: key.clone(),
+                            title: candidate.title.clone(),
+                            provider: kind.label().to_string(),
+                            detail,
+                            animate_url: None,
+                            pick: PickerPick::Candidate(candidate),
+                        };
+                        let _ = tx.send(PickerMessage::Item {
+                            generation,
+                            item: Box::new(item),
+                        });
+                        match covers::cache_thumbnail(&dirs, &key) {
+                            Ok(path) => {
+                                let _ = tx.send(PickerMessage::Preview {
+                                    generation,
+                                    key,
+                                    path,
+                                });
+                            }
+                            Err(error) => {
+                                tracing::warn!("cover preview {key} failed: {error}");
+                            }
+                        }
+                    }
+                    Err(error) if error.is_missing() => {}
+                    Err(error) => {
+                        let _ = tx.send(PickerMessage::Error {
+                            generation,
+                            provider: kind.label().to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                },
+            }
+            if pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                let _ = tx.send(PickerMessage::Done { generation });
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_picker_card(
+    ui: &Rc<Ui>,
+    game_id: &str,
+    dirs: &AppDirs,
+    dialog: &glib::WeakRef<adw::Dialog>,
+    cover_row: &Option<glib::WeakRef<adw::ActionRow>>,
+    images: &Rc<RefCell<HashMap<String, gtk::Picture>>>,
+    flow: &gtk::FlowBox,
+    item: PickerItem,
+    lang: Lang,
+) {
+    let overlay = gtk::Overlay::builder()
+        .width_request(170)
+        .height_request(240)
+        .build();
+    let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    placeholder.set_pixel_size(44);
+    placeholder.add_css_class("dim-label");
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .width_request(160)
+        .height_request(240)
+        .valign(gtk::Align::Start)
+        .css_classes(["picker-preview"])
+        .build();
+    overlay.set_child(Some(&placeholder));
+    overlay.add_overlay(&picture);
+    if item.animate_url.is_some() {
+        ui.picker_previews.borrow_mut().insert(
+            format!("picker:{}", item.key),
+            crate::app::PickerPreview {
+                picture: picture.clone(),
+                generation: Arc::new(AtomicU64::new(0)),
+            },
+        );
+    }
+    images.borrow_mut().insert(item.key.clone(), picture);
+
+    let button = gtk::Button::builder()
+        .css_classes(["card", "picker-card"])
+        .tooltip_text(&item.provider)
+        .valign(gtk::Align::Start)
+        .build();
+    button.set_child(Some(&overlay));
+    let title = gtk::Label::builder()
+        .label(&item.title)
+        .wrap(true)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .css_classes(["caption"])
+        .build();
+    let meta = gtk::Label::builder()
+        .label(if item.detail.is_empty() {
+            item.provider.clone()
+        } else {
+            format!("{} · {}", item.provider, item.detail)
+        })
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .width_request(180)
+        .valign(gtk::Align::Start)
+        .build();
+    card.append(&button);
+    card.append(&title);
+    card.append(&meta);
+
+    let ui = ui.clone();
+    let id = game_id.to_string();
+    let dirs = dirs.clone();
+    let dialog = dialog.clone();
+    let cover_row = cover_row.clone();
+    let pick = item.pick.clone();
+    button.connect_clicked(move |_| {
+        let selected_kind = match &pick {
+            PickerPick::Sgdb { kind, .. } => *kind,
+            PickerPick::Candidate(_) => GridType::Static,
+        };
+        {
+            let mut state = ui.state.borrow_mut();
+            state.settings.cover_type = match selected_kind {
+                GridType::Animated => CoverType::Animated,
+                GridType::Static => CoverType::Static,
+            };
+            let _ = settings::save_settings(&state.dirs.settings_file(), &state.settings);
+        }
+        let tx = ui.tx.clone();
+        let id = id.clone();
+        let dirs = dirs.clone();
+        let dialog = dialog.upgrade();
+        let cover_row = cover_row.clone();
+        let Some(game) = game_for_download(&ui, &id) else {
+            return;
+        };
+        let pick = pick.clone();
+        std::thread::spawn(move || {
+            let (result, provider) = match pick {
+                PickerPick::Sgdb {
+                    grid,
+                    kind,
+                    api_key,
+                } => (
+                    covers::download_grid(&SgdbClient::new(api_key), &game, &grid, kind, &dirs)
+                        .map_err(|error| error.to_string()),
+                    ProviderKind::SteamGridDb,
+                ),
+                PickerPick::Candidate(candidate) => {
+                    let provider = candidate.provider;
+                    (
+                        providers::download_candidate(&candidate, &game, &dirs)
+                            .map_err(|error| error.to_string()),
+                        provider,
+                    )
+                }
+            };
+            if let Ok(path) = &result {
+                launcherx_core::cover_sources::record_manual_from(&dirs, &id, provider, path);
+            }
+            let _ = tx.send(Job::Cover {
+                game_id: id,
+                path: result.as_ref().ok().cloned(),
+                error: result.err(),
+            });
+        });
+        if let Some(dialog) = dialog {
+            dialog.close();
+        }
+        if let Some(row) = cover_row.and_then(|row| row.upgrade()) {
+            row.set_subtitle(i18n::tr(lang, "downloading_cover"));
+        }
+    });
+    flow.append(&card);
+}
+
+fn game_for_download(ui: &Rc<Ui>, game_id: &str) -> Option<Game> {
+    ui.state.borrow().library.game(game_id).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -798,6 +1668,7 @@ pub fn open_settings(ui: Rc<Ui>) {
         .map(|index| index as u32 + 1)
         .unwrap_or(0);
     let proton_combo = combo_row(i18n::tr(lang, "global_proton"), &options, selected);
+    proton_combo.set_subtitle(i18n::tr(lang, "global_proton_desc"));
     proton_combo.connect_selected_notify({
         let ui = ui.clone();
         move |row| {
@@ -811,8 +1682,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     });
     engine.add(&proton_combo);
 
-    let umu_row = entry_row(
+    let (umu_row, umu_entry) = described_entry(
         i18n::tr(lang, "umu_run_path"),
+        i18n::tr(lang, "umu_run_path_desc"),
         settings
             .umu_run
             .as_ref()
@@ -822,9 +1694,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     );
     {
         let ui = ui.clone();
-        umu_row.connect_changed(move |row| {
-            let text = row.text().to_string();
-            ui.state.borrow_mut().settings.umu_run = if text.is_empty() {
+        umu_entry.connect_changed(move |entry| {
+            let text = entry.text().to_string();
+            ui.state.borrow_mut().settings.umu_run = if text.trim().is_empty() {
                 None
             } else {
                 Some(PathBuf::from(text))
@@ -833,8 +1705,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     engine.add(&umu_row);
 
-    let steam_row = entry_row(
+    let (steam_row, steam_entry) = described_entry(
         i18n::tr(lang, "steam_path"),
+        i18n::tr(lang, "steam_path_desc"),
         settings
             .steam_binary
             .as_ref()
@@ -844,9 +1717,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     );
     {
         let ui = ui.clone();
-        steam_row.connect_changed(move |row| {
-            let text = row.text().to_string();
-            ui.state.borrow_mut().settings.steam_binary = if text.is_empty() {
+        steam_entry.connect_changed(move |entry| {
+            let text = entry.text().to_string();
+            ui.state.borrow_mut().settings.steam_binary = if text.trim().is_empty() {
                 None
             } else {
                 Some(PathBuf::from(text))
@@ -855,15 +1728,16 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     engine.add(&steam_row);
 
-    let env_row = entry_row(
+    let (env_row, env_entry) = described_entry(
         i18n::tr(lang, "global_env"),
+        i18n::tr(lang, "global_env_desc"),
         &settings::env_to_text(&settings.global_env),
     );
     {
         let ui = ui.clone();
-        env_row.connect_changed(move |row| {
+        env_entry.connect_changed(move |entry| {
             // Ignore incomplete input while the user is still typing.
-            if let Ok(env) = settings::parse_env_text(&row.text()) {
+            if let Ok(env) = settings::parse_env_text(&entry.text()) {
                 ui.state.borrow_mut().settings.global_env = env;
                 persist(&ui);
             }
@@ -969,10 +1843,22 @@ pub fn open_settings(ui: Rc<Ui>) {
     let sources = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "sources"))
         .build();
-    for (title, key) in [
-        (i18n::tr(lang, "scan_steam"), 0),
-        (i18n::tr(lang, "scan_epic"), 1),
-        (i18n::tr(lang, "scan_folders"), 2),
+    for (title, subtitle, key) in [
+        (
+            i18n::tr(lang, "scan_steam"),
+            i18n::tr(lang, "scan_steam_desc"),
+            0,
+        ),
+        (
+            i18n::tr(lang, "scan_epic"),
+            i18n::tr(lang, "scan_epic_desc"),
+            1,
+        ),
+        (
+            i18n::tr(lang, "scan_folders"),
+            i18n::tr(lang, "scan_folders_desc"),
+            2,
+        ),
     ] {
         let active = match key {
             0 => settings.scan_steam,
@@ -981,6 +1867,7 @@ pub fn open_settings(ui: Rc<Ui>) {
         };
         let switch = adw::SwitchRow::builder()
             .title(title)
+            .subtitle(subtitle)
             .active(active)
             .build();
         let ui = ui.clone();
@@ -1006,6 +1893,7 @@ pub fn open_settings(ui: Rc<Ui>) {
             .position(|mode| *mode == settings.epic_launch_mode)
             .unwrap_or(0) as u32,
     );
+    epic_combo.set_subtitle(i18n::tr(lang, "epic_games_desc"));
     {
         let ui = ui.clone();
         epic_combo.connect_selected_notify(move |row| {
@@ -1092,17 +1980,26 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&animated_switch);
 
-    let key_row = entry_row(i18n::tr(lang, "sgdb_key"), &settings.sgdb_api_key);
-    key_row.set_input_purpose(gtk::InputPurpose::Password);
-    {
-        let ui = ui.clone();
-        key_row.connect_changed(move |row| {
-            ui.state.borrow_mut().settings.sgdb_api_key = row.text().to_string();
-        });
-    }
-    cover_group.add(&key_row);
-
-    // Cover size slider.
+    // Cover size slider on its own full-width row: a suffix widget would be
+    // squeezed to its natural width by the action row.
+    let size_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let size_title = gtk::Label::builder()
+        .label(i18n::tr(lang, "cover_size"))
+        .xalign(0.0)
+        .build();
+    let size_subtitle = gtk::Label::builder()
+        .label(i18n::tr(lang, "cover_size_sub"))
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["caption", "dim-label"])
+        .build();
     let size_scale = gtk::Scale::builder()
         .orientation(gtk::Orientation::Horizontal)
         .adjustment(&gtk::Adjustment::new(
@@ -1114,7 +2011,10 @@ pub fn open_settings(ui: Rc<Ui>) {
             0.0,
         ))
         .draw_value(true)
+        .value_pos(gtk::PositionType::Right)
         .round_digits(1)
+        .hexpand(true)
+        .width_request(320)
         .build();
     {
         let ui = ui.clone();
@@ -1124,22 +2024,20 @@ pub fn open_settings(ui: Rc<Ui>) {
             ui.rebuild_tiles();
         });
     }
-    let size_row = adw::ActionRow::builder()
-        .title(i18n::tr(lang, "cover_size"))
-        .subtitle(i18n::tr(lang, "cover_size_sub"))
-        .build();
-    size_row.add_suffix(&size_scale);
-    cover_group.add(&size_row);
+    size_box.append(&size_title);
+    size_box.append(&size_subtitle);
+    size_box.append(&size_scale);
+    cover_group.add(&size_box);
     page.add(&cover_group);
 
     // Image sources / fallback chain.
     let sources_group = adw::PreferencesGroup::builder()
-        .title("Image sources")
-        .description("Providers are tried in order when a cover is missing")
+        .title(i18n::tr(lang, "image_sources"))
+        .description(i18n::tr(lang, "image_sources_desc"))
         .build();
     let fallback_row = adw::SwitchRow::builder()
-        .title("Automatic fallback")
-        .subtitle("Try the next provider when one has no cover")
+        .title(i18n::tr(lang, "automatic_fallback"))
+        .subtitle(i18n::tr(lang, "automatic_fallback_desc"))
         .active(settings.cover_fallback)
         .build();
     {
@@ -1153,7 +2051,7 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     let retry = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Retry covers without art")
+        .tooltip_text(i18n::tr(lang, "retry_covers_tip"))
         .valign(gtk::Align::Center)
         .build();
     {
@@ -1168,7 +2066,7 @@ pub fn open_settings(ui: Rc<Ui>) {
                 .filter(|game| !game.has_valid_cover())
                 .cloned()
                 .collect();
-            ui.start_cover_download(games);
+            ui.start_cover_download(games, true);
             ui.toast("Retrying covers…");
         });
     }
@@ -1293,23 +2191,30 @@ fn move_provider(ui: &Rc<Ui>, from: usize, direction: isize) {
     }
 }
 
+fn provider_kind_from_label(label: &str) -> Option<ProviderKind> {
+    launcherx_core::providers::SUPPORTED_PROVIDERS
+        .into_iter()
+        .find(|kind| kind.label() == label)
+}
+
 fn provider_entry(
     expander: &adw::ExpanderRow,
     title: &str,
+    description: &str,
     value: &str,
     kind: ProviderKind,
     field: ProviderField,
     ui: &Rc<Ui>,
 ) {
-    let row = adw::EntryRow::builder().title(title).text(value).build();
+    let (row, entry) = described_entry(title, description, value);
     if matches!(
         field,
         ProviderField::ApiKey | ProviderField::ClientSecret | ProviderField::Password
     ) {
-        row.set_input_purpose(gtk::InputPurpose::Password);
+        entry.set_input_purpose(gtk::InputPurpose::Password);
     }
     let ui = ui.clone();
-    row.connect_changed(move |entry| {
+    entry.connect_changed(move |entry| {
         let mut state = ui.state.borrow_mut();
         if let Some(cfg) = state
             .settings
@@ -1332,25 +2237,51 @@ fn provider_entry(
     expander.add_row(&row);
 }
 
+fn collect_provider_rows(widget: &gtk::Widget, rows: &mut Vec<gtk::Widget>) {
+    if widget.has_css_class("provider-row") {
+        rows.push(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        let sibling = next.next_sibling();
+        collect_provider_rows(&next, rows);
+        child = sibling;
+    }
+}
+
+fn clear_provider_rows(group: &adw::PreferencesGroup) {
+    // AdwPreferencesGroup nests rows inside an internal list box, so walking
+    // only its direct children misses every row and causes duplicates.
+    let mut rows = Vec::new();
+    if let Some(root) = group.first_child() {
+        collect_provider_rows(&root, &mut rows);
+    }
+    for row in rows {
+        group.remove(&row);
+    }
+}
+
 fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
-    let mut old = Vec::new();
-    let mut child = group.first_child();
-    while let Some(widget) = child {
-        old.push(widget.clone());
-        child = widget.next_sibling();
-    }
-    for widget in old {
-        if let Ok(row) = widget.downcast::<adw::ExpanderRow>() {
-            group.remove(&row);
-        }
-    }
+    // Remove exactly the rows created by this function. Using a CSS marker is
+    // safer than a downcast because it also removes any stale row even if its
+    // concrete type changes later.
+    clear_provider_rows(group);
 
     let configs: Vec<ProviderConfig> = ui.state.borrow().settings.providers.clone();
+    let lang = i18n::resolve(ui.state.borrow().settings.language.as_deref());
     for (index, cfg) in configs.iter().enumerate() {
         let expander = adw::ExpanderRow::builder()
             .title(cfg.kind.label())
-            .subtitle(if cfg.enabled { "Enabled" } else { "Disabled" })
+            .subtitle(if cfg.enabled {
+                i18n::tr(lang, "provider_enabled")
+            } else {
+                i18n::tr(lang, "provider_disabled")
+            })
             .build();
+        expander.add_css_class("provider-row");
+        let handle = gtk::Image::from_icon_name("list-drag-handle-symbolic");
+        handle.set_tooltip_text(Some(i18n::tr(lang, "drag_to_reorder")));
+        expander.add_prefix(&handle);
 
         let switch = gtk::Switch::builder()
             .active(cfg.enabled)
@@ -1373,9 +2304,9 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                 }
                 if let Some(row) = row.upgrade() {
                     row.set_subtitle(if toggle.is_active() {
-                        "Enabled"
+                        i18n::tr(ui.lang(), "provider_enabled")
                     } else {
-                        "Disabled"
+                        i18n::tr(ui.lang(), "provider_disabled")
                     });
                 }
                 persist(&ui);
@@ -1384,8 +2315,8 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
         expander.add_suffix(&switch);
 
         for (icon, tooltip, direction) in [
-            ("go-up-symbolic", "Move up", -1),
-            ("go-down-symbolic", "Move down", 1),
+            ("go-up-symbolic", i18n::tr(lang, "move_up"), -1),
+            ("go-down-symbolic", i18n::tr(lang, "move_down"), 1),
         ] {
             let button = gtk::Button::builder()
                 .icon_name(icon)
@@ -1396,6 +2327,7 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
             let group = group.downgrade();
             button.connect_clicked(move |_| {
                 move_provider(&ui, index, direction);
+                persist(&ui);
                 if let Some(group) = group.upgrade() {
                     rebuild_provider_rows(&group, &ui);
                 }
@@ -1403,20 +2335,80 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
             expander.add_suffix(&button);
         }
 
+        // Drag the handle onto another provider to reorder it. The state is
+        // updated first, then the whole list is rebuilt from that state, which
+        // keeps exactly one visible row per provider.
+        {
+            let source = gtk::DragSource::new();
+            source.set_actions(gtk::gdk::DragAction::MOVE);
+            let label = cfg.kind.label().to_string();
+            source.connect_prepare(move |_, _, _| {
+                Some(gtk::gdk::ContentProvider::for_value(&label.to_value()))
+            });
+            handle.add_controller(source);
+        }
+        {
+            let target = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+            let ui = ui.clone();
+            let target_kind = cfg.kind;
+            let group = group.downgrade();
+            target.connect_drop(move |_, value, _, _| {
+                let Ok(label) = value.get::<String>() else {
+                    return false;
+                };
+                let Some(source_kind) = provider_kind_from_label(&label) else {
+                    return false;
+                };
+                let moved = {
+                    let mut state = ui.state.borrow_mut();
+                    launcherx_core::providers::reorder_provider(
+                        &mut state.settings.providers,
+                        source_kind,
+                        target_kind,
+                    )
+                };
+                if moved {
+                    persist(&ui);
+                    // Rebuilding destroys the drop target itself, so defer it
+                    // until the drop signal has completed.
+                    let ui = ui.clone();
+                    let group = group.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(0), move || {
+                        if let Some(group) = group.upgrade() {
+                            rebuild_provider_rows(&group, &ui);
+                        }
+                    });
+                }
+                moved
+            });
+            expander.add_controller(target);
+        }
+
         let test = gtk::Button::builder()
-            .label("Test")
+            .label(i18n::tr(lang, "test"))
             .valign(gtk::Align::Center)
             .build();
         {
             let ui = ui.clone();
-            let config = cfg.clone();
+            let kind = cfg.kind;
             test.connect_clicked(move |_| {
                 let tx = ui.tx.clone();
-                let config = config.clone();
+                let config = ui
+                    .state
+                    .borrow()
+                    .settings
+                    .providers
+                    .iter()
+                    .find(|config| config.kind == kind)
+                    .cloned();
+                let Some(config) = config else {
+                    let _ = tx.send(Job::Message(format!("{kind}: not configured")));
+                    return;
+                };
                 std::thread::spawn(move || {
                     let result = launcherx_core::providers::test_connection(&config);
                     let message = match result {
-                        Ok(()) => format!("{}: OK", config.kind.label()),
+                        Ok(summary) => format!("{}: {summary}", config.kind.label()),
                         Err(error) => format!("{}: {error}", config.kind.label()),
                     };
                     let _ = tx.send(Job::Message(message));
@@ -1431,6 +2423,7 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                 provider_entry(
                     &expander,
                     "Client ID",
+                    i18n::tr(lang, "igdb_client_id_desc"),
                     &cfg.client_id,
                     cfg.kind,
                     ProviderField::ClientId,
@@ -1438,7 +2431,8 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                 );
                 provider_entry(
                     &expander,
-                    "Client secret",
+                    "Client Secret",
+                    i18n::tr(lang, "igdb_client_secret_desc"),
                     &cfg.client_secret,
                     cfg.kind,
                     ProviderField::ClientSecret,
@@ -1448,7 +2442,26 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
             ProviderKind::ScreenScraper => {
                 provider_entry(
                     &expander,
-                    "Username",
+                    "Developer ID (devid)",
+                    i18n::tr(lang, "screenscraper_devid_desc"),
+                    &cfg.client_id,
+                    cfg.kind,
+                    ProviderField::ClientId,
+                    ui,
+                );
+                provider_entry(
+                    &expander,
+                    "Developer password (devpassword)",
+                    i18n::tr(lang, "screenscraper_devpassword_desc"),
+                    &cfg.client_secret,
+                    cfg.kind,
+                    ProviderField::ClientSecret,
+                    ui,
+                );
+                provider_entry(
+                    &expander,
+                    "ScreenScraper username (optional)",
+                    i18n::tr(lang, "screenscraper_user_desc"),
                     &cfg.username,
                     cfg.kind,
                     ProviderField::Username,
@@ -1456,16 +2469,45 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                 );
                 provider_entry(
                     &expander,
-                    "Password",
+                    "ScreenScraper password (optional)",
+                    i18n::tr(lang, "screenscraper_password_desc"),
                     &cfg.password,
                     cfg.kind,
                     ProviderField::Password,
                     ui,
                 );
             }
-            _ => provider_entry(
+            ProviderKind::SteamGridDb => provider_entry(
                 &expander,
                 "API key",
+                i18n::tr(lang, "sgdb_key_desc"),
+                &cfg.api_key,
+                cfg.kind,
+                ProviderField::ApiKey,
+                ui,
+            ),
+            ProviderKind::Rawg => provider_entry(
+                &expander,
+                "API key",
+                i18n::tr(lang, "rawg_key_desc"),
+                &cfg.api_key,
+                cfg.kind,
+                ProviderField::ApiKey,
+                ui,
+            ),
+            ProviderKind::TheGamesDb => provider_entry(
+                &expander,
+                "API key",
+                i18n::tr(lang, "tgdb_key_desc"),
+                &cfg.api_key,
+                cfg.kind,
+                ProviderField::ApiKey,
+                ui,
+            ),
+            ProviderKind::MobyGames => provider_entry(
+                &expander,
+                "API key",
+                i18n::tr(lang, "moby_key_desc"),
                 &cfg.api_key,
                 cfg.kind,
                 ProviderField::ApiKey,
@@ -1502,5 +2544,52 @@ fn sync_covers(dirs: &AppDirs, library: &mut launcherx_core::library::Library, k
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_rows_are_replaced_without_duplicates() {
+        // Headless CI has no display; the pure reorder logic is covered in the
+        // core crate. With a display this also checks the widget rebuild path.
+        if gtk::init().is_err() {
+            return;
+        }
+        let group = adw::PreferencesGroup::new();
+        let count = |group: &adw::PreferencesGroup| {
+            let mut rows = Vec::new();
+            if let Some(root) = group.first_child() {
+                collect_provider_rows(&root, &mut rows);
+            }
+            rows.len()
+        };
+        for _ in 0..5 {
+            for _ in 0..7 {
+                let row = adw::ExpanderRow::new();
+                row.add_css_class("provider-row");
+                group.add(&row);
+            }
+            clear_provider_rows(&group);
+            assert_eq!(count(&group), 0);
+        }
+        for _ in 0..7 {
+            let row = adw::ExpanderRow::new();
+            row.add_css_class("provider-row");
+            group.add(&row);
+        }
+        assert_eq!(count(&group), 7);
+        clear_provider_rows(&group);
+        assert_eq!(count(&group), 0);
+    }
+
+    #[test]
+    fn cover_refresh_follows_display_name_only_without_independent_title() {
+        assert!(cover_refresh_due(true, false, false));
+        assert!(!cover_refresh_due(true, false, true));
+        assert!(cover_refresh_due(false, true, true));
+        assert!(!cover_refresh_due(false, false, true));
     }
 }

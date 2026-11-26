@@ -2,7 +2,9 @@
 
 //! Messages sent from background threads to the GTK main loop.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use launcherx_core::import::ImportReport;
 
@@ -19,6 +21,41 @@ pub struct CoverFrame {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverPhase {
+    Searching,
+    Downloading,
+}
+
+/// Live state of a cover update, sent after every meaningful step.
+#[derive(Debug, Clone)]
+pub struct CoverProgress {
+    pub done: usize,
+    pub total: usize,
+    pub found: usize,
+    pub not_found: usize,
+    pub errors: usize,
+    pub current_game: Option<String>,
+    pub current_provider: Option<String>,
+    pub phase: CoverPhase,
+}
+
+/// Final report of a cover update.
+#[derive(Debug, Clone)]
+pub struct CoverSummary {
+    pub total: usize,
+    pub processed: usize,
+    pub found: usize,
+    pub not_found: usize,
+    pub errors: usize,
+    /// Number of covers downloaded from each source, in display order.
+    pub sources: BTreeMap<String, usize>,
+    /// Games that ended without a cover, as `(game id, title)`.
+    pub missing: Vec<(String, String)>,
+    pub duration: Duration,
+    pub cancelled: bool,
+}
+
 #[derive(Debug)]
 pub enum Job {
     /// Library scan finished.
@@ -31,6 +68,10 @@ pub enum Job {
         path: Option<PathBuf>,
         error: Option<String>,
     },
+    /// Live cover update state.
+    CoverProgress(CoverProgress),
+    /// Final cover update report.
+    CoverSummary(CoverSummary),
     /// A game process was started (or failed to start).
     Launched {
         game_id: String,

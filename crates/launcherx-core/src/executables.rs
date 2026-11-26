@@ -73,6 +73,48 @@ const JUNK_EXE_PREFIXES: &[&str] = &[
     "steamwebhelper",
 ];
 
+/// Exact technical names that are not game entry points even when they are the
+/// only executable in a folder.
+const JUNK_EXE_NAMES: &[&str] = &[
+    "config",
+    "settings",
+    "options",
+    "updater",
+    "update",
+    "crashreport",
+    "crashhandler",
+    "helper",
+    "benchmark",
+    "editor",
+    "server",
+];
+
+/// Technical words that make an executable a poor display-name source and a
+/// weaker launch candidate. They are penalties, not hard filters: some games
+/// genuinely use `Launcher.exe` as their entry point.
+const TECHNICAL_WORDS: &[&str] = &[
+    "launcher",
+    "updater",
+    "update",
+    "config",
+    "settings",
+    "options",
+    "crash",
+    "report",
+    "handler",
+    "helper",
+    "benchmark",
+    "editor",
+    "server",
+    "dedicated",
+    "tool",
+    "patch",
+    "anticheat",
+    "easyanticheat",
+    "battleye",
+    "webhelper",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutableKind {
     Windows,
@@ -127,11 +169,11 @@ impl ExecutableCandidate {
 /// crash handlers and redistributables are filtered out.
 pub fn find_executables(root: &Path) -> Vec<ExecutableCandidate> {
     let mut candidates = Vec::new();
-    let folder_name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
+    let folder_name = normalized_name(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    );
     let mut budget = 4000usize;
     walk(root, 0, 4, &folder_name, &mut candidates, &mut budget);
     candidates.sort_by(|a, b| b.score.cmp(&a.score).then(b.size.cmp(&a.size)));
@@ -141,6 +183,97 @@ pub fn find_executables(root: &Path) -> Vec<ExecutableCandidate> {
 
 pub fn best_executable(root: &Path) -> Option<ExecutableCandidate> {
     find_executables(root).into_iter().next()
+}
+
+/// Result of scanning a folder for the game executable.
+#[derive(Debug, Clone)]
+pub enum ExecutableSelection {
+    /// One candidate is clearly the best choice.
+    Unique(ExecutableCandidate),
+    /// Several plausible candidates remain; the user must choose.
+    Ambiguous(Vec<ExecutableCandidate>),
+    /// No usable executable was found.
+    None,
+}
+
+impl ExecutableSelection {
+    pub fn first(&self) -> Option<&ExecutableCandidate> {
+        match self {
+            ExecutableSelection::Unique(candidate) => Some(candidate),
+            ExecutableSelection::Ambiguous(candidates) => candidates.first(),
+            ExecutableSelection::None => None,
+        }
+    }
+
+    pub fn candidates(&self) -> Vec<ExecutableCandidate> {
+        match self {
+            ExecutableSelection::Unique(candidate) => vec![candidate.clone()],
+            ExecutableSelection::Ambiguous(candidates) => candidates.clone(),
+            ExecutableSelection::None => Vec::new(),
+        }
+    }
+}
+
+/// Picks the executable when the choice is unambiguous, otherwise returns the
+/// plausible candidates so the UI can ask the user. The first executable in a
+/// folder is never selected blindly.
+pub fn select_executable(root: &Path) -> ExecutableSelection {
+    let mut candidates: Vec<ExecutableCandidate> = find_executables(root)
+        .into_iter()
+        .filter(|candidate| candidate.score > 0)
+        .take(8)
+        .collect();
+    if candidates.is_empty() {
+        return ExecutableSelection::None;
+    }
+    if candidates.len() == 1 {
+        return ExecutableSelection::Unique(candidates.remove(0));
+    }
+    let top = &candidates[0];
+    let second = &candidates[1];
+    let folder = normalized_name(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    );
+    let top_stem = normalized_name(
+        top.path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    );
+    let second_stem = normalized_name(
+        second
+            .path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    );
+    let top_matches = !folder.is_empty()
+        && (top_stem == folder || top_stem.contains(&folder) || folder.contains(&top_stem));
+    let second_matches = !folder.is_empty()
+        && (second_stem == folder
+            || second_stem.contains(&folder)
+            || folder.contains(&second_stem));
+    if top_matches && !second_matches && top.score >= second.score + 40 {
+        return ExecutableSelection::Unique(candidates.remove(0));
+    }
+    if top.score >= second.score + 300 {
+        return ExecutableSelection::Unique(candidates.remove(0));
+    }
+    ExecutableSelection::Ambiguous(candidates)
+}
+
+/// Lowercase alphanumeric name used for fuzzy comparisons.
+pub fn normalized_name(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 pub fn is_structural_dir(name: &str) -> bool {
@@ -181,7 +314,7 @@ fn walk(
         let path = entry.path();
         if file_type.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if depth > 0 && is_junk_dir(&name) {
+            if is_junk_dir(&name) {
                 continue;
             }
             walk(&path, depth + 1, max_depth, folder_name, out, budget);
@@ -243,9 +376,10 @@ fn is_junk_executable(path: &Path) -> bool {
         .and_then(|stem| stem.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    JUNK_EXE_PREFIXES
-        .iter()
-        .any(|prefix| stem.starts_with(prefix))
+    JUNK_EXE_NAMES.contains(&stem.as_str())
+        || JUNK_EXE_PREFIXES
+            .iter()
+            .any(|prefix| stem.starts_with(prefix))
 }
 
 fn score(path: &Path, size: u64, depth: usize, folder_name: &str, kind: ExecutableKind) -> i64 {
@@ -254,15 +388,36 @@ fn score(path: &Path, size: u64, depth: usize, folder_name: &str, kind: Executab
         .and_then(|stem| stem.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let stem_norm = normalized_name(&stem);
     let mut score = ((size as f64 + 1.0).ln() * 25.0) as i64;
-    if !folder_name.is_empty() && stem == folder_name {
-        score += 300;
-    } else if !folder_name.is_empty() && (stem.contains(folder_name) || folder_name.contains(&stem))
+    if !folder_name.is_empty() && stem_norm == folder_name {
+        score += 320;
+    } else if !folder_name.is_empty()
+        && (stem_norm.contains(folder_name) || folder_name.contains(&stem_norm))
     {
-        score += 120;
+        score += 140;
     }
-    if matches!(stem.as_str(), "game" | "client" | "launcher" | "start") {
-        score += 60;
+    if matches!(stem.as_str(), "game" | "client" | "start" | "run") {
+        score += 40;
+    }
+    if stem.contains("shipping") {
+        score += 15;
+    }
+    if stem.contains("win64") || stem.contains("win32") || stem.contains("x64") {
+        score += 5;
+    }
+    for word in TECHNICAL_WORDS {
+        if stem.contains(word) {
+            score -= if matches!(*word, "server" | "dedicated" | "anticheat" | "battleye") {
+                140
+            } else if matches!(*word, "crash" | "report" | "handler" | "helper") {
+                200
+            } else if *word == "launcher" {
+                70
+            } else {
+                110
+            };
+        }
     }
     score += match kind {
         ExecutableKind::Windows => 25,
@@ -310,5 +465,54 @@ mod tests {
         }
         let candidates = find_executables(&game);
         assert_eq!(candidates[0].kind, ExecutableKind::Linux);
+    }
+
+    #[test]
+    fn skips_redist_directories_at_any_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        fs::create_dir_all(game.join("_CommonRedist/DirectX")).unwrap();
+        fs::write(game.join("Game.exe"), vec![0u8; 1000]).unwrap();
+        fs::write(game.join("_CommonRedist/DirectX/dxsetup.exe"), b"x").unwrap();
+        let candidates = find_executables(&game);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display_name(), "Game.exe");
+    }
+
+    #[test]
+    fn ambiguous_when_two_plausible_executables_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Some Game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Some Game.exe"), vec![0u8; 2_000_000]).unwrap();
+        fs::write(game.join("Some Game Launcher.exe"), vec![0u8; 1_900_000]).unwrap();
+        fs::write(game.join("Updater.exe"), vec![0u8; 100]).unwrap();
+        match select_executable(&game) {
+            ExecutableSelection::Ambiguous(candidates) => {
+                assert!(candidates.len() >= 2);
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|c| c.display_name() == "Some Game.exe")
+                );
+            }
+            other => panic!("expected ambiguity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn picks_clear_main_executable_with_helpers_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Some Game");
+        fs::create_dir_all(game.join("bin")).unwrap();
+        fs::write(game.join("Some Game.exe"), vec![0u8; 2_000_000]).unwrap();
+        fs::write(game.join("config.exe"), vec![0u8; 500_000]).unwrap();
+        fs::write(game.join("CrashReporter.exe"), vec![0u8; 500_000]).unwrap();
+        match select_executable(&game) {
+            ExecutableSelection::Unique(candidate) => {
+                assert_eq!(candidate.display_name(), "Some Game.exe");
+            }
+            other => panic!("expected a unique executable, got {other:?}"),
+        }
     }
 }

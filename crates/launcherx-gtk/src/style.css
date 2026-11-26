@@ -142,3 +142,42 @@
   min-width: 36px;
   min-height: 36px;
 }
+
+/* Cover update progress panel, below the header. */
+.cover-progress {
+  margin: 10px 16px 0 16px;
+  padding: 10px 14px 12px 14px;
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.055);
+  box-shadow: 0 1px 4px alpha(black, 0.12);
+}
+
+.cover-progress progressbar trough {
+  min-height: 8px;
+  border-radius: 4px;
+}
+
+.cover-progress progressbar progress {
+  min-height: 8px;
+  border-radius: 4px;
+}
+
+/* Cover picker results */
+.picker-card {
+  padding: 6px;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+
+.picker-card:hover {
+  background-color: alpha(currentColor, 0.08);
+}
+
+.picker-preview {
+  border-radius: 8px;
+  background-color: transparent;
+}
+
+.provider-row:drop(active) {
+  box-shadow: inset 0 0 0 2px @accent_bg_color;
+}

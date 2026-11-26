@@ -9,6 +9,9 @@ use clap::Parser;
 use gio::prelude::*;
 use launcherx_core::{APP_ID, VERSION};
 
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
 #[derive(Debug, Parser)]
 #[command(name = "launcher-x", about = "A minimal Linux game launcher", version)]
 struct Args {
@@ -24,6 +27,15 @@ struct Args {
     /// Launch a game directly and print the result (for debugging).
     #[arg(long, value_name = "GAME_ID")]
     launch: Option<String>,
+    /// Query the cover providers for a title, download the cover and exit.
+    #[arg(long, value_name = "TITLE")]
+    check_covers: Option<String>,
+    /// Restrict --check-covers to one provider (igdb, rawg, steamgriddb, ...).
+    #[arg(long, value_name = "PROVIDER")]
+    provider: Option<String>,
+    /// Open the cover picker for a game id on startup (diagnostics).
+    #[arg(long, value_name = "GAME_ID")]
+    pick_cover: Option<String>,
 }
 
 fn main() {
@@ -39,25 +51,218 @@ fn main() {
         launch_now(id);
         return;
     }
+    if let Some(title) = &args.check_covers {
+        check_covers(title, args.provider.as_deref());
+        return;
+    }
 
     let application = adw::Application::new(Some(APP_ID), gio::ApplicationFlags::NON_UNIQUE);
-    application.connect_activate(move |app| app::activate(app, args.scan, args.preferences));
+    application.connect_activate(move |app| {
+        app::activate(app, args.scan, args.preferences, args.pick_cover.clone())
+    });
     // clap already consumed our arguments; GTK must not parse them again.
     let no_args: [&str; 0] = [];
     std::process::exit(application.run_with_args(&no_args).get() as i32);
 }
 
+#[derive(Clone)]
+struct FileWriter {
+    file: Arc<Mutex<std::fs::File>>,
+}
+
+impl Write for FileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| std::io::Error::other("log lock poisoned"))?;
+        file.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file
+            .lock()
+            .map_err(|_| std::io::Error::other("log lock poisoned"))?
+            .flush()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileWriter {
+    type Writer = FileWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
 fn init_logging() {
+    use tracing_subscriber::prelude::*;
+
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    if tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_target(false)
-        .try_init()
-        .is_err()
-    {
+    let dirs = launcherx_core::paths::AppDirs::system();
+    let _ = std::fs::create_dir_all(dirs.logs_dir());
+    let log_path = dirs.log_file();
+    // Keep the log bounded without pulling in a rotation dependency.
+    if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > 5 * 1024 * 1024) {
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(|file| FileWriter {
+            file: Arc::new(Mutex::new(file)),
+        });
+
+    let result = match file {
+        Ok(writer) => tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_target(false),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(writer)
+                    .with_ansi(false)
+                    .with_target(false),
+            )
+            .try_init(),
+        Err(_) => tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_target(false),
+            )
+            .try_init(),
+    };
+    if result.is_err() {
         eprintln!("Launcher X {VERSION}: logging already initialized");
+    } else {
+        tracing::info!("logging to {}", log_path.display());
+    }
+}
+
+fn check_covers(title: &str, provider: Option<&str>) {
+    use launcherx_core::model::{Game, LaunchMode, Source, meta};
+    use launcherx_core::providers;
+    use launcherx_core::settings;
+
+    let dirs = launcherx_core::paths::AppDirs::system();
+    let settings = settings::load_settings(&dirs.settings_file()).settings;
+    let mut configs = settings.providers.clone();
+    if let Some(name) = provider {
+        let Some(kind) = provider_kind(name) else {
+            println!("Unknown provider \"{name}\"");
+            return;
+        };
+        configs.retain(|config| config.kind == kind);
+        if configs.is_empty() {
+            let mut config = providers::ProviderConfig::new(kind);
+            config.enabled = true;
+            configs.push(config);
+        }
+        for config in &mut configs {
+            config.enabled = true;
+        }
+        if !configs[0].has_credentials() {
+            println!(
+                "{} has no credentials configured in {}",
+                configs[0].kind.label(),
+                dirs.settings_file().display()
+            );
+            return;
+        }
+    }
+
+    let mut game = Game::new(
+        format!("probe:{}", launcherx_core::util::fnv1a_hex(title)),
+        title,
+        Source::Local,
+        LaunchMode::Native,
+    );
+    game.meta
+        .insert(meta::PLATFORM.to_string(), serde_json::json!("windows"));
+
+    println!("Checking covers for {title:?}");
+    println!(
+        "Data directory: {} (covers go to {})",
+        dirs.data_dir.display(),
+        dirs.covers_dir().display()
+    );
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let result =
+        providers::fetch_with_fallback(&game, &configs, true, &cancel, |event| match event {
+            providers::ProviderEvent::Started(kind) => println!("→ querying {}", kind.label()),
+            providers::ProviderEvent::Finished(kind) => println!("← {}", kind.label()),
+        });
+    for attempt in &result.attempts {
+        println!(
+            "  {}: {} in {} ms{}",
+            attempt.provider,
+            attempt.outcome.label(),
+            attempt.elapsed_ms,
+            attempt
+                .message
+                .as_ref()
+                .map(|message| format!(" — {message}"))
+                .unwrap_or_default()
+        );
+    }
+    match result.candidate {
+        Some(candidate) => {
+            println!(
+                "Selected: provider={} title={:?} resource={} size={}x{} url={}",
+                candidate.provider,
+                candidate.title,
+                candidate.resource_id,
+                candidate.width,
+                candidate.height,
+                candidate.url
+            );
+            match providers::download_candidate(&candidate, &game, &dirs) {
+                Ok(path) => {
+                    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    println!("Downloaded: {} ({size} bytes)", path.display());
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        println!(
+                            "Detected image format: {:?}",
+                            launcherx_core::covers::sniff_image_extension(&bytes)
+                        );
+                    }
+                }
+                Err(error) => println!("Download failed: {error}"),
+            }
+        }
+        None => {
+            println!(
+                "No cover found (errors: {})",
+                if result.has_errors() { "yes" } else { "no" }
+            );
+        }
+    }
+}
+
+fn provider_kind(name: &str) -> Option<launcherx_core::providers::ProviderKind> {
+    use launcherx_core::providers::ProviderKind;
+    match name
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', '_', ' '], "")
+        .as_str()
+    {
+        "sgdb" | "steamgriddb" => Some(ProviderKind::SteamGridDb),
+        "igdb" => Some(ProviderKind::Igdb),
+        "rawg" => Some(ProviderKind::Rawg),
+        "launchbox" | "lb" => Some(ProviderKind::LaunchBox),
+        "thegamesdb" | "tgdb" => Some(ProviderKind::TheGamesDb),
+        "screenscraper" | "ss" => Some(ProviderKind::ScreenScraper),
+        "mobygames" | "moby" => Some(ProviderKind::MobyGames),
+        _ => None,
     }
 }
 

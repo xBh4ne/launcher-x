@@ -244,13 +244,17 @@ fn merge_imported(existing: &mut Game, mut new_game: Game) {
     }
 
     // Keep a working executable chosen by the user; otherwise take the newly
-    // discovered one. This makes rescans pick up moved/updated binaries.
+    // discovered one. If the scan is ambiguous the new executable is `None`
+    // and the candidates are stored so the UI can ask the user.
     let existing_exe_ok = existing
         .executable
         .as_ref()
         .is_some_and(|path| path.is_file());
     if !existing_exe_ok {
         existing.executable = new_game.executable.take();
+        if new_game.working_dir.is_some() {
+            existing.working_dir = new_game.working_dir.take();
+        }
     }
 
     if existing.app_id.is_none() {
@@ -289,7 +293,15 @@ fn merge_imported(existing: &mut Game, mut new_game: Game) {
         }
     }
 
+    let has_executable = existing.executable.is_some();
     for (key, value) in new_game.meta {
+        // A working executable means this is not an unresolved scan.
+        if has_executable && matches!(key.as_str(), meta::NEEDS_EXE_CHOICE | meta::EXE_CANDIDATES) {
+            continue;
+        }
+        if custom_name && key == meta::NAME_SOURCE {
+            continue;
+        }
         existing.meta.insert(key, value);
     }
     if custom_name {
@@ -339,6 +351,54 @@ mod tests {
             .insert(meta::CUSTOM_NAME.into(), Value::Bool(true));
         library.upsert_imported(vec![steam_game("steam:1", "Original")]);
         assert_eq!(library.game("steam:1").unwrap().name, "My name");
+    }
+
+    #[test]
+    fn valid_executable_survives_ambiguous_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("game.exe");
+        fs::write(&exe, b"x").unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = steam_game("local:1", "Game");
+        game.source = Source::Local;
+        game.executable = Some(exe.clone());
+        library.upsert_imported(vec![game]);
+
+        let mut scanned = steam_game("local:1", "Game");
+        scanned.source = Source::Local;
+        scanned.executable = None;
+        scanned
+            .meta
+            .insert(meta::NEEDS_EXE_CHOICE.into(), Value::Bool(true));
+        scanned
+            .meta
+            .insert(meta::EXE_CANDIDATES.into(), Value::Array(vec![]));
+        library.upsert_imported(vec![scanned]);
+        let stored = library.game("local:1").unwrap();
+        assert_eq!(stored.executable.as_ref(), Some(&exe));
+        assert!(!stored.meta.contains_key(meta::NEEDS_EXE_CHOICE));
+    }
+
+    #[test]
+    fn missing_executable_gets_choice_marker_on_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = steam_game("local:1", "Game");
+        game.source = Source::Local;
+        library.upsert_imported(vec![game]);
+
+        let mut scanned = steam_game("local:1", "Game");
+        scanned.source = Source::Local;
+        scanned.executable = None;
+        scanned
+            .meta
+            .insert(meta::NEEDS_EXE_CHOICE.into(), Value::Bool(true));
+        scanned
+            .meta
+            .insert(meta::EXE_CANDIDATES.into(), Value::Array(vec![]));
+        library.upsert_imported(vec![scanned]);
+        let stored = library.game("local:1").unwrap();
+        assert!(stored.meta.contains_key(meta::NEEDS_EXE_CHOICE));
     }
 
     #[test]

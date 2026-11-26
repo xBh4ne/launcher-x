@@ -3,6 +3,9 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `bytes` to `path` atomically: a temporary file in the same
 /// directory is fully written and then renamed over the destination.
@@ -16,8 +19,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> 
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".{file_name}.{}.{}.tmp",
+        ".{file_name}.{}.{}.{counter}.tmp",
         std::process::id(),
         crate::util::now_unix()
     ));

@@ -72,6 +72,7 @@ impl SgdbClient {
         let agent = ureq::Agent::config_builder()
             .user_agent(format!("LauncherX/{}", crate::VERSION))
             .timeout_per_call(Some(Duration::from_secs(20)))
+            .http_status_as_error(false)
             .build()
             .new_agent();
         Self {
@@ -122,19 +123,27 @@ impl SgdbClient {
         Ok(response.data.unwrap_or_default())
     }
 
-    /// Fetch portrait grids for a SteamGridDB game id.
+    /// Fetch grids for a SteamGridDB game id.
+    ///
+    /// The `dimensions` filter is deliberately not used: many games only have
+    /// grids in nearby sizes (512x768, 660x930, ...). The caller picks a
+    /// portrait grid, which keeps the 2:3 tile intact.
     pub fn grids(&self, game_id: u64, kind: GridType) -> Result<Vec<Grid>, SgdbError> {
         let response: ApiResponse<Vec<Grid>> = self.response(&format!(
-            "/api/v2/grids/game/{game_id}?dimensions=600x900&types={}",
+            "/api/v2/grids/game/{game_id}?types={}",
             kind.api_value()
         ))?;
         let mut grids = response.data.unwrap_or_default();
         grids.retain(|grid| !grid.url.is_empty());
-        // Prefer full size grids, then alphabetical url for stable ordering.
+        // Prefer portrait grids, then resolution, then a stable URL order.
         grids.sort_by(|a, b| {
-            b.width
-                .cmp(&a.width)
-                .then_with(|| b.height.cmp(&a.height))
+            let a_portrait = a.height > a.width;
+            let b_portrait = b.height > b.width;
+            b_portrait
+                .cmp(&a_portrait)
+                .then_with(|| {
+                    (b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64))
+                })
                 .then_with(|| a.url.cmp(&b.url))
         });
         Ok(grids)

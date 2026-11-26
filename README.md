@@ -22,26 +22,40 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   `com.epicgames.launcher://` URI handler, or directly through Proton/umu if
   preferred.
 - **Game folders**: pick one or more folders; every subfolder becomes a game.
-  The launcher finds the best executable (skipping installers and
-  redistributables), detects online-fix files and rescans when asked. IDs are
-  stable across rescans, so renames and executable choices survive. Local games
-  are also exposed as `.desktop` entries in the system application menu.
+  The launcher ignores installers, crash handlers, updaters and redistributables
+  and ranks the remaining executables. A clear winner is selected automatically;
+  if several plausible executables remain, the game is imported without guessing
+  and a dialog asks which one starts the game. The choice is saved and reused.
+  Display names come from the folder first and from a readable executable name
+  only for generic folders (`Game`, `bin`, `Win64`, ...). Folder, display name,
+  independent cover-search title and executable stay separate; IDs are stable
+  across rescans. Local games are also exposed as `.desktop` entries in the
+  system application menu.
 - **Online-fix support** based on
   [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux): markers such as
   `OnlineFix*.dll`, `steamfix.ini`, `winmm.txt`, `dlllist.txt`,
   `launch_data.of*` and `winmm/winhttp.dll` + `steam_api*.dll` are detected,
   `RealAppId`/`FakeAppId` are parsed and `WINEDLLOVERRIDES` is rebuilt on every
   launch. Games without a fix keep their normal launch mode.
-- **Covers** from [SteamGridDB](https://www.steamgriddb.com/), with a manual
-  picker and a "refresh all" action. Choose **static** or **animated**
-  (WebP/APNG) covers; if animated grids are missing, static ones are used
-  instead. Animated frames are decoded on worker threads, so the UI stays fast.
-  Epic games can also use their official catalog art without an API key.
+- **Covers** from SteamGridDB, IGDB and TheGamesDB, tried in the configured
+  order with automatic fallback. All three provide portrait artwork suitable for
+  the 2:3 grid. The manual picker queries all enabled sources in parallel and
+  shows each result with its preview, source and resolution as soon as it
+  arrives. A "refresh all" action runs on worker threads with a live progress
+  bar, per-source counters and a final summary (found / not found / errors) with
+  a retry action for missing titles. Choose **static** or **animated**
+  (WebP/APNG, including APNG decoded in Rust) covers; if animated grids are
+  missing, static ones are used instead. Epic games can also use their official
+  catalog art without an API key.
 - Responsive Cartridges-style grid: the number of columns follows the cover size
   and the window width. Tiles show only the game name (long titles scroll on
   hover), a play icon appears on hover and a spinner shows while launching.
   Categories (All / Steam / Epic / Local / Online-fix) live in a collapsible
-  sidebar; a redesigned compact list view is also available.
+  sidebar. The compact list view uses larger fixed 2:3 covers (112×168 px,
+  independent of the grid slider), animated covers included. In the list a left
+  click on the cover or the play button launches; right-click on the cover or
+  the pencil button opens the editor. The row itself is not clickable, so the
+  action buttons always work.
 - Preferences for a **cover size slider**, **UI language** (English/Italian,
   auto-detected from the system locale), global Proton, global environment
   variables, WINEPREFIX parent folder for local games and optional automatic
@@ -118,22 +132,35 @@ directly (both useful when debugging a launch).
 2. Installed Steam and Epic games are imported automatically on first start.
    Use the refresh button in the header bar to rescan at any time.
 3. To add games that do not use a launcher, click the **+** button and select a
-   **folder containing games**. Each direct subfolder is imported as one game;
-   the launcher picks the most likely executable. Add more folders in
+   **folder containing games**. Each direct subfolder is imported as one game.
+   If the folder contains several plausible executables, a dialog asks you to
+   choose the right one; the choice is remembered. Add more folders in
    **Preferences → Game folders** and press refresh to rescan.
-4. **Left-click** a tile (or list row) to launch a game; **right-click** to edit
-   it. The sidebar toggle in the header bar opens/closes the category list; the
-   search icon opens the search field and the view toggle switches between the
-   grid (default) and the list. Changes in the game editor are saved
-   automatically; **Remove** only hides a game from the library and never
-   deletes files.
-5. Open **Preferences → Covers** to paste your SteamGridDB API key, pick the
-   **Animated covers** switch and adjust **Cover size**. Under
+4. In the grid, **left-click** a tile to launch a game and **right-click** to
+   edit it. In the list, click the cover or the play button to launch; right-
+   click the cover or click the pencil to edit. The editor separates the
+   displayed name, an optional independent cover search title and the
+   executable. Renaming an automatically covered game starts a new cover
+   search; manually chosen covers are preserved. The sidebar toggle in the
+   header bar opens/closes the category list; the search icon opens the search
+   field and the view toggle switches between the grid (default) and the list.
+   Changes in the game editor are saved automatically; **Remove** only hides a
+   game from the library and never deletes files.
+5. Open **Preferences → Cover sources** to configure SteamGridDB, IGDB and
+   TheGamesDB (API keys, enable/disable, drag to reorder). **Preferences →
+   Covers** contains the **Animated covers** switch and the cover-size slider,
+   which affects the grid only; the list always uses larger covers. Under
    **Preferences → Local games** you can set a custom parent folder for the
    WINEPREFIXes of local games. **Preferences → Language** selects English or
-   Italian (restart the app to apply it). The API key is stored only in
-   `~/.config/launcher-x/config.json` and is never included in this repository.
-   You can also provide it through the `LAUNCHERX_SGDB_KEY` environment variable.
+   Italian (restart the app to apply it). Keys are stored only in
+   `~/.config/launcher-x/config.json` and are never included in this repository.
+   You can also provide the SteamGridDB key through the `LAUNCHERX_SGDB_KEY`
+   environment variable. Each provider has a **Test** button that performs a
+   real query. For terminal diagnostics, run
+   `launcher-x --check-covers "Game title" --provider igdb`; it prints every
+   provider attempt and downloads the selected image to the configured data
+   directory. `launcher-x --pick-cover <game-id>` opens the multi-source cover
+   picker directly.
 
 ### How online-fix games are launched
 
@@ -168,6 +195,7 @@ overlay fail to load (`err 126`).
 | `~/.local/share/launcher-x/library.json` | game library and ignored ids |
 | `~/.local/share/launcher-x/covers/` | downloaded covers |
 | `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game (e.g. `moon-sweepers`) |
+| `~/.local/share/launcher-x/logs/launcher-x.log` | application and cover-provider diagnostics |
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
 | `~/.local/share/applications/launcher-x-*.desktop` | generated entries for local games |
 
@@ -178,8 +206,11 @@ All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
 
 - Epic games are launched through the official launcher by default; games that
   require Epic authentication may not work with **Direct executable** mode.
-- SteamGridDB rate limits automatic downloads (about one request per second),
-  so a large library is filled gradually. Animated grids can be large.
+- SteamGridDB, IGDB and TheGamesDB rate-limit their public APIs, so a large
+  library is filled gradually. The update progress panel shows the source
+  currently being queried.
+- RAWG, LaunchBox, ScreenScraper and MobyGames integrations are retained in the
+  codebase but are no longer selectable in Preferences.
 - Steam library data must be generated by the real clients; the launcher cannot
   discover games that were never installed locally.
 - Online-fix detection is file based. Fixes that need manual registry edits,

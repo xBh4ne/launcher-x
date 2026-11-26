@@ -24,6 +24,8 @@ pub enum CoverError {
     NotFound { game: String },
     #[error("cover download failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("thumbnail download failed: {0}")]
+    Thumbnail(String),
 }
 
 /// Local file name for a game's cover of the given type.
@@ -67,6 +69,23 @@ pub fn extension_from(url: &str, mime: &str) -> String {
     .to_string()
 }
 
+/// Detects the image format from its magic bytes.
+pub fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.len() >= 12 && &bytes[4..12] == b"ftypavif" {
+        Some("avif")
+    } else {
+        None
+    }
+}
+
 /// Saves downloaded bytes to `covers_dir` and returns the stored path.
 pub fn save_cover(
     covers_dir: &Path,
@@ -82,9 +101,36 @@ pub fn save_cover(
             "empty cover image",
         )));
     }
-    let extension = extension_from(url, mime);
+    // Trust the payload over the URL: CDNs often serve WebP/PNG from `.jpg`
+    // links. A non-image body is rejected instead of being saved as art.
+    let extension = sniff_image_extension(bytes)
+        .map(str::to_string)
+        .unwrap_or_else(|| extension_from(url, mime));
     let path = covers_dir.join(cover_file(game_id, kind, &extension));
     write_atomic(&path, bytes, false)?;
+
+    // Remove a previous automatic file of the same kind with another
+    // extension (a provider can switch between JPEG, PNG and WebP). Manual
+    // selections are stored under the same naming scheme, but an automatic
+    // download is never started for a game with a valid manual cover.
+    let keep = path.file_name().map(|name| name.to_os_string());
+    let kind_suffix = match kind {
+        GridType::Static => "static",
+        GridType::Animated => "animated",
+    };
+    let exact_prefix = format!("{}-{kind_suffix}.", slugify(game_id));
+    if let Ok(entries) = fs::read_dir(covers_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if keep.as_ref().is_some_and(|keep| keep == &name) {
+                continue;
+            }
+            let text = name.to_string_lossy();
+            if text.starts_with(&exact_prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     Ok(path)
 }
 
@@ -155,6 +201,12 @@ pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, C
         .get(url)
         .call()
         .map_err(|error| SgdbError::Request(error.to_string()))?;
+    if response.status().as_u16() >= 400 {
+        return Err(CoverError::Sgdb(SgdbError::Api {
+            status: response.status().as_u16(),
+            message: format!("catalog cover download failed for {url}"),
+        }));
+    }
     let bytes = response
         .body_mut()
         .read_to_vec()
@@ -175,15 +227,65 @@ pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, C
     )
 }
 
+/// Downloads a thumbnail into the cache and returns its local path.
+///
+/// The file name is derived from the URL, so repeated searches and multiple
+/// previews of the same image reuse the cached copy instead of downloading it
+/// again. Only image payloads are accepted.
+pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError> {
+    if url.is_empty() || (!url.starts_with("https://") && !url.starts_with("http://")) {
+        return Err(CoverError::Thumbnail(format!("invalid URL: {url}")));
+    }
+    let dir = dirs.cache_thumbs_dir();
+    fs::create_dir_all(&dir)?;
+    let hash = crate::util::fnv1a_hex(url);
+    for extension in ["jpg", "png", "webp", "gif", "avif"] {
+        let path = dir.join(format!("{hash}.{extension}"));
+        if path.is_file() && fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            return Ok(path);
+        }
+    }
+
+    let agent = ureq::Agent::config_builder()
+        .user_agent(format!("LauncherX/{}", crate::VERSION))
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut response = agent
+        .get(url)
+        .header("Accept", "image/*")
+        .call()
+        .map_err(|error| CoverError::Thumbnail(error.to_string()))?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(80 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|error| CoverError::Thumbnail(error.to_string()))?;
+    if !(200..300).contains(&status) {
+        return Err(CoverError::Thumbnail(format!("HTTP {status}")));
+    }
+    let extension = sniff_image_extension(&bytes)
+        .ok_or_else(|| CoverError::Thumbnail("response is not an image".into()))?;
+    let path = dir.join(format!("{hash}.{extension}"));
+    write_atomic(&path, &bytes, false)?;
+    Ok(path)
+}
+
 /// Removes stale covers for a game, keeping the currently selected one.
 pub fn cleanup(dirs: &AppDirs, game: &Game) {
     let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
         return;
     };
-    let prefix = format!("{}-", slugify(&game.id));
+    let slug = slugify(&game.id);
+    let static_prefix = format!("{slug}-static.");
+    let animated_prefix = format!("{slug}-animated.");
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&prefix) && game.cover.as_ref().is_none_or(|keep| keep != &entry.path())
+        if (name.starts_with(&static_prefix) || name.starts_with(&animated_prefix))
+            && game.cover.as_ref().is_none_or(|keep| keep != &entry.path())
         {
             let _ = fs::remove_file(entry.path());
         }
@@ -213,6 +315,21 @@ mod tests {
     }
 
     #[test]
+    fn sniffs_image_payloads() {
+        assert_eq!(
+            sniff_image_extension(&[0xFF, 0xD8, 0xFF, 0x00]),
+            Some("jpg")
+        );
+        assert_eq!(sniff_image_extension(b"\x89PNG\r\n\x1a\nxxxx"), Some("png"));
+        assert_eq!(sniff_image_extension(b"GIF89axxxx"), Some("gif"));
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0, 0, 0, 0]);
+        webp.extend_from_slice(b"WEBP");
+        assert_eq!(sniff_image_extension(&webp), Some("webp"));
+        assert_eq!(sniff_image_extension(b"<html>error</html>"), None);
+    }
+
+    #[test]
     fn saves_a_cover() {
         let dir = tempfile::tempdir().unwrap();
         let path = save_cover(
@@ -229,5 +346,26 @@ mod tests {
             "game-1-static.jpg"
         );
         assert_eq!(fs::read(&path).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn saving_replaces_other_formats_and_keeps_similar_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("game-1-static.png");
+        let similar = dir.path().join("game-12-static.png");
+        fs::write(&old, b"old").unwrap();
+        fs::write(&similar, b"other").unwrap();
+        let path = save_cover(
+            dir.path(),
+            "game:1",
+            GridType::Static,
+            "https://x/a.jpg",
+            "image/jpeg",
+            b"new",
+        )
+        .unwrap();
+        assert!(!old.exists());
+        assert!(similar.exists());
+        assert_eq!(fs::read(path).unwrap(), b"new");
     }
 }

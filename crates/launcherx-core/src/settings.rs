@@ -148,7 +148,15 @@ impl Settings {
             }
         }
         let trimmed = self.sgdb_api_key.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+        self.providers
+            .iter()
+            .find(|provider| provider.kind == crate::providers::ProviderKind::SteamGridDb)
+            .map(|provider| provider.api_key.trim())
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
     }
 
     pub fn add_local_dir(&mut self, dir: &Path) -> bool {
@@ -182,6 +190,19 @@ pub fn load_settings(path: &Path) -> LoadedSettings {
     match fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Settings>(&text) {
             Ok(mut settings) => {
+                // Only the supported portrait providers are exposed. Older
+                // configurations may still contain RAWG/LaunchBox/... entries;
+                // remove them and make sure the supported three exist.
+                settings
+                    .providers
+                    .retain(|config| crate::providers::is_supported(config.kind));
+                for kind in crate::providers::SUPPORTED_PROVIDERS {
+                    if !settings.providers.iter().any(|config| config.kind == kind) {
+                        settings
+                            .providers
+                            .push(crate::providers::ProviderConfig::new(kind));
+                    }
+                }
                 // Migrate the legacy sgdb_api_key into the provider config.
                 let legacy = settings.sgdb_api_key.clone();
                 if !legacy.trim().is_empty() {
@@ -340,5 +361,24 @@ mod tests {
             vec![PathBuf::from("/games")]
         );
         assert_eq!(loaded.settings.global_env.get("MANGOHUD").unwrap(), "1");
+    }
+
+    #[test]
+    fn provider_order_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut settings = Settings::default();
+        assert!(crate::providers::reorder_provider(
+            &mut settings.providers,
+            crate::providers::ProviderKind::Igdb,
+            crate::providers::ProviderKind::TheGamesDb,
+        ));
+        save_settings(&path, &settings).unwrap();
+        let loaded = load_settings(&path).settings;
+        assert_eq!(loaded.providers.len(), 3);
+        assert_eq!(
+            loaded.providers.last().unwrap().kind,
+            crate::providers::ProviderKind::Igdb
+        );
     }
 }
