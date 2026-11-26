@@ -591,8 +591,9 @@ impl Card {
             widget.set_size_request(width.round() as i32, height.round() as i32);
             self.slot.move_(&widget, x, y);
         }
-        // The theme draws the 3 px border 6 px outside the artwork
-        // (`Margin="-6"`, `BorderThickness="3"`).
+        // The theme draws the border 6 px outside the artwork
+        // (`Margin="-6"`); the stroke itself is thinner than the reference so
+        // the selected card does not look heavy.
         self.ring
             .set_size(width.round() as i32 + 12, height.round() as i32 + 12);
         self.slot.move_(&self.ring.area, x - 6.0, y - 6.0);

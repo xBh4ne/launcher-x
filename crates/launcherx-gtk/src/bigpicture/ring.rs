@@ -5,9 +5,10 @@
 //! The reference theme draws a 3 px rounded border with a slowly rotating
 //! three-stop gradient (`BorderDark -> BorderLight -> BorderBright`). GTK CSS
 //! cannot rotate a gradient, so the ring is painted with Cairo and stepped from
-//! a timer. All values come from the vendored theme:
+//! a timer. The rotating gradient and timings come from the vendored theme:
 //! `third_party/ps5ish/source/DerivedStyles/ListGameItemStyle.xaml`
-//! (`AnimatedCoverBrush`) and `source/Constants.xaml`.
+//! (`AnimatedCoverBrush`) and `source/Constants.xaml`; the stroke itself is
+//! thinner than the reference so the launcher keeps a lighter look.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,7 +18,7 @@ use adw::prelude::*;
 
 use super::layers::stop_animation;
 
-const STROKE: f64 = 3.0;
+const STROKE: f64 = 1.75;
 /// 359° in 4 s, infinite (theme storyboard).
 const SPIN: Duration = Duration::from_millis(4000);
 const FRAME: Duration = Duration::from_millis(33);

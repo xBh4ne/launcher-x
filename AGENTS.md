@@ -223,7 +223,7 @@ accounts, no logins, no game installation/update management.
   focus at 1 → 1.06 in 100 ms and back in 200 ms, while the top Home rail is
   modular: unselected squares occupy 1×, the selected one grows to 2× and the
   row reflows horizontally, top-aligned (vertical space for the focused height
-  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a 3 px rotating ring
+  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a thin rotating ring
   (`#2a3039 → #a2899d → #dbbda1`, 359° in 4 s) and a title panel that grows
   0 → 120 px in 200 ms. Tile radius is 20 px (18 px for the single-row icon
   rail) at the 1920×1080 design size; the ring is painted by a Cairo widget
