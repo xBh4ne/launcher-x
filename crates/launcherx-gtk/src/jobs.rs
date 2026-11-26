@@ -65,6 +65,8 @@ pub enum CoverTarget {
     Grid(String),
     /// List row, identified by game id.
     List(String),
+    /// Big Picture card or detail artwork, identified by game id.
+    BigPicture(String),
 }
 
 #[derive(Debug)]
@@ -90,6 +92,12 @@ pub enum Job {
         game_id: String,
         path: Option<PathBuf>,
         error: Option<String>,
+    },
+    /// A blurred contextual backdrop was prepared (or failed).
+    Backdrop {
+        game_id: String,
+        generation: u64,
+        path: Option<PathBuf>,
     },
     /// Live cover update state.
     CoverProgress(CoverProgress),

@@ -2,9 +2,12 @@
 
 mod animated;
 mod app;
+mod backdrop;
+mod bigpicture;
 mod cover_index;
 mod cursors;
 mod dialogs;
+mod gamepad;
 mod jobs;
 mod thumbs;
 mod widgets;
@@ -40,6 +43,9 @@ struct Args {
     /// Open the cover picker for a game id on startup (diagnostics).
     #[arg(long, value_name = "GAME_ID")]
     pick_cover: Option<String>,
+    /// Start directly in the controller-first Big Picture interface.
+    #[arg(long)]
+    big_picture: bool,
 }
 
 fn main() {
@@ -62,7 +68,13 @@ fn main() {
 
     let application = adw::Application::new(Some(APP_ID), gio::ApplicationFlags::NON_UNIQUE);
     application.connect_activate(move |app| {
-        app::activate(app, args.scan, args.preferences, args.pick_cover.clone())
+        app::activate(
+            app,
+            args.scan,
+            args.preferences,
+            args.pick_cover.clone(),
+            args.big_picture,
+        )
     });
     // clap already consumed our arguments; GTK must not parse them again.
     let no_args: [&str; 0] = [];

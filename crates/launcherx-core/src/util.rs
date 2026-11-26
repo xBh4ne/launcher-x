@@ -146,7 +146,9 @@ pub fn process_running(name: &str) -> bool {
 
 /// True while a process id exists (used to track launched games).
 pub fn pid_alive(pid: u32) -> bool {
-    std::path::Path::new("/proc").join(pid.to_string()).exists()
+    // A zombie still has a /proc entry until its parent reaps it, but it is no
+    // longer a running game. Treat it as terminated.
+    matches!(process_state(pid), Some(ProcessState::Alive))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +215,9 @@ pub fn process_running_under_root(root: &ProcessRoot) -> bool {
             continue;
         };
         if pid == own_pid {
+            continue;
+        }
+        if matches!(process_state(pid), Some(ProcessState::Zombie)) {
             continue;
         }
         let dir = entry.path();

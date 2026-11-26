@@ -106,6 +106,18 @@ pub struct Settings {
     pub providers: Vec<crate::providers::ProviderConfig>,
     /// Try the next provider when one returns no cover.
     pub cover_fallback: bool,
+    /// Cover multiplier used only by the Big Picture interface.
+    pub big_picture_cover_scale: f64,
+    /// Use the selected game's artwork as a contextual backdrop.
+    pub big_picture_dynamic_background: bool,
+    /// Strength of the dark scrim drawn over the dynamic backdrop (0.0–0.95).
+    pub big_picture_background_dim: f64,
+    /// Disable the short selection/background animations.
+    pub big_picture_reduce_motion: bool,
+    /// Number of games shown in each Big Picture home row.
+    pub big_picture_recent_count: usize,
+    /// Open the Big Picture interface as soon as the window appears.
+    pub big_picture_auto_start: bool,
 }
 
 impl Default for Settings {
@@ -133,6 +145,12 @@ impl Default for Settings {
             global_env: BTreeMap::new(),
             providers: crate::providers::default_configs(),
             cover_fallback: true,
+            big_picture_cover_scale: 1.0,
+            big_picture_dynamic_background: true,
+            big_picture_background_dim: 0.75,
+            big_picture_reduce_motion: false,
+            big_picture_recent_count: 10,
+            big_picture_auto_start: false,
         }
     }
 }
@@ -361,6 +379,22 @@ mod tests {
             vec![PathBuf::from("/games")]
         );
         assert_eq!(loaded.settings.global_env.get("MANGOHUD").unwrap(), "1");
+    }
+
+    #[test]
+    fn old_configurations_get_big_picture_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        // Simulates a config.json written before the Big Picture feature.
+        fs::write(&path, r#"{"language":"en","cover_scale":1.2}"#).unwrap();
+        let loaded = load_settings(&path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.settings.big_picture_dynamic_background);
+        assert!(!loaded.settings.big_picture_auto_start);
+        assert!(!loaded.settings.big_picture_reduce_motion);
+        assert_eq!(loaded.settings.big_picture_recent_count, 10);
+        assert_eq!(loaded.settings.big_picture_cover_scale, 1.0);
+        assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
     }
 
     #[test]

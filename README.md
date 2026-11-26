@@ -57,6 +57,15 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   click on the cover or the play button launches; right-click on the cover or
   the pencil button opens the editor. The row itself is not clickable, so the
   action buttons always work.
+- **Big Picture** mode: a fullscreen, controller-first presentation of the same
+  library (Home carousels, virtualized library grid, favorites, search and
+  detail screens). It uses the desktop's library, ids, covers, launch code and
+  process tracker, switches to the dark palette with a blurred contextual
+  backdrop, and is available from the header, the main menu, `Ctrl+B` or
+  `--big-picture`. Controllers are read from the Linux joystick API (hot-plug,
+  dead zone, repeat, D-pad and left stick); keyboard and mouse work everywhere.
+  Big Picture preferences (auto-start, dynamic background, dimming, cover size,
+  reduced motion, home row size) are saved in `config.json`.
 - Preferences for a **cover size slider**, **UI language** (English/Italian,
   auto-detected from the system locale), global Proton, global environment
   variables, WINEPREFIX parent folder for local games and optional automatic
@@ -122,10 +131,11 @@ under `~/.local`. To build only:
 cargo build --release -p launcher-x
 ```
 
-Useful flags: `launcher-x --scan` forces a rescan on startup and
-`launcher-x --preferences` opens Preferences directly, `--check <game-id>`
-prints the resolved launch command and `--launch <game-id>` starts a game
-directly (both useful when debugging a launch).
+Useful flags: `launcher-x --scan` forces a rescan on startup,
+`launcher-x --preferences` opens Preferences directly, `--big-picture` starts in
+the controller-first fullscreen interface, `--check <game-id>` prints the
+resolved launch command and `--launch <game-id>` starts a game directly (both
+useful when debugging a launch).
 
 ## Usage
 

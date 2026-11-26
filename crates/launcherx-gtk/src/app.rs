@@ -28,6 +28,7 @@ use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
 use launcherx_core::util::{self, ProcessRoot};
 
 use crate::animated;
+use crate::bigpicture::{self, BigPicture};
 use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
@@ -188,6 +189,9 @@ pub struct AppState {
 pub struct Ui {
     pub state: RefCell<AppState>,
     pub window: adw::ApplicationWindow,
+    /// Swaps the desktop view and the Big Picture presentation layer in the
+    /// same window, so both share every backend and every process.
+    pub app_stack: gtk::Stack,
     pub overlay: adw::ToastOverlay,
     pub flow: gtk::FlowBox,
     pub list: gtk::ListBox,
@@ -205,6 +209,8 @@ pub struct Ui {
     pub add_button: gtk::Button,
     pub scan_button: gtk::Button,
     pub covers_button: gtk::Button,
+    pub big_picture_button: gtk::Button,
+    pub big_picture_menu: gtk::Button,
     pub preferences_button: gtk::Button,
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
@@ -240,6 +246,14 @@ pub struct Ui {
     animations_paused: Cell<u32>,
     pub(crate) anim_cache_dir: PathBuf,
     thumbs: thumbs::ThumbPool,
+    /// The Big Picture page is built on first use and then kept for re-entry.
+    big_picture: RefCell<Option<Rc<BigPicture>>>,
+    /// Bumped whenever the desktop rebuilds its view. Big Picture uses it to
+    /// refresh lazily without sharing widget code.
+    pub(crate) content_generation: Cell<u64>,
+    /// While Big Picture is visible, the hidden desktop is not rebuilt: doing
+    /// so would create hundreds of tiles and textures nobody can see.
+    pub(crate) defer_desktop: Cell<bool>,
     /// Debounced settings/library writes triggered by the dialogs.
     settings_save: RefCell<Option<glib::SourceId>>,
     library_save: RefCell<Option<glib::SourceId>>,
@@ -250,6 +264,7 @@ pub fn activate(
     scan_on_start: bool,
     open_preferences: bool,
     open_picker: Option<String>,
+    open_big_picture: bool,
 ) {
     let started = std::time::Instant::now();
     register_icon_paths();
@@ -363,6 +378,11 @@ pub fn activate(
         .tooltip_text(i18n::tr(lang, "main_menu"))
         .build();
     header.pack_end(&menu_button);
+    let big_picture_button = gtk::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text(i18n::tr(lang, "enter_big_picture"))
+        .build();
+    header.pack_end(&big_picture_button);
     let popover = gtk::Popover::new();
     let menu_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -376,6 +396,10 @@ pub fn activate(
         .label(i18n::tr(lang, "preferences"))
         .css_classes(["flat"])
         .build();
+    let big_picture_menu = gtk::Button::builder()
+        .label(i18n::tr(lang, "enter_big_picture"))
+        .css_classes(["flat"])
+        .build();
     let about_button = gtk::Button::builder()
         .label(i18n::tr(lang, "about"))
         .css_classes(["flat"])
@@ -384,6 +408,7 @@ pub fn activate(
         .label(i18n::tr(lang, "quit"))
         .css_classes(["flat"])
         .build();
+    menu_box.append(&big_picture_menu);
     menu_box.append(&preferences_button);
     menu_box.append(&about_button);
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -575,7 +600,14 @@ pub fn activate(
 
     let overlay = adw::ToastOverlay::new();
     overlay.set_child(Some(&toolbar));
-    window.set_content(Some(&overlay));
+    let app_stack = gtk::Stack::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(140)
+        .build();
+    app_stack.add_named(&overlay, Some("desktop"));
+    window.set_content(Some(&app_stack));
 
     install_css();
     let cover_index = CoverIndex::scan(&dirs.covers_dir());
@@ -601,6 +633,8 @@ pub fn activate(
         add_button,
         scan_button,
         covers_button,
+        big_picture_button,
+        big_picture_menu,
         preferences_button,
         about_button,
         quit_button,
@@ -630,6 +664,10 @@ pub fn activate(
         animations_paused: Cell::new(0),
         anim_cache_dir,
         thumbs,
+        big_picture: RefCell::new(None),
+        content_generation: Cell::new(0),
+        defer_desktop: Cell::new(false),
+        app_stack,
         settings_save: RefCell::new(None),
         library_save: RefCell::new(None),
     });
@@ -640,8 +678,18 @@ pub fn activate(
     for warning in warnings {
         ui.toast(&warning);
     }
-    ui.rebuild();
+    // When the app starts directly in Big Picture, the desktop tiles are not
+    // built until the user leaves it. This keeps startup and memory focused on
+    // the visible interface; the desktop is rebuilt on exit.
+    let start_in_bp = open_big_picture || ui.state.borrow().settings.big_picture_auto_start;
+    ui.defer_desktop.set(start_in_bp);
+    if !start_in_bp {
+        ui.rebuild();
+    }
     ui.window.present();
+    if start_in_bp {
+        bigpicture::enter(&ui);
+    }
     ui.sync_desktop_entries();
     {
         let cache = ui.anim_cache_dir.clone();
@@ -661,6 +709,11 @@ pub fn activate(
     // expensive decode is done ahead of time so scrolling starts immediately.
     let ui_warm = ui.clone();
     glib::timeout_add_local_once(Duration::from_secs(3), move || {
+        if ui_warm.big_picture().is_some_and(|bp| bp.is_active()) {
+            // The Big Picture cards use static thumbnails; do not spend CPU
+            // decoding animated covers for the hidden desktop.
+            return;
+        }
         let (paths, width, height) = {
             let state = ui_warm.state.borrow();
             if state.settings.cover_type != CoverType::Animated {
@@ -756,6 +809,12 @@ pub fn activate(
 
 impl Ui {
     pub fn toast(&self, message: &str) {
+        if let Some(bp) = self.big_picture()
+            && bp.is_active()
+        {
+            bp.toast(message);
+            return;
+        }
         self.overlay.add_toast(adw::Toast::new(message));
     }
 
@@ -763,9 +822,49 @@ impl Ui {
         i18n::resolve(self.state.borrow().settings.language.as_deref())
     }
 
+    /// The Big Picture page, if it was opened at least once.
+    pub(crate) fn big_picture(&self) -> Option<Rc<BigPicture>> {
+        self.big_picture.borrow().clone()
+    }
+
+    pub(crate) fn set_big_picture(&self, big_picture: Rc<BigPicture>) {
+        *self.big_picture.borrow_mut() = Some(big_picture);
+    }
+
+    /// Enters the controller-first interface.
+    pub fn enter_big_picture(self: &Rc<Self>) {
+        bigpicture::enter(self);
+    }
+
+    /// Real lifecycle state shared by both presentation layers.
+    pub fn game_status(&self, id: &str) -> GameStatus {
+        self.state
+            .borrow()
+            .running
+            .get(id)
+            .map(|tracked| tracked.status)
+            .unwrap_or(GameStatus::Idle)
+    }
+
+    pub(crate) fn cover_path_for_game(&self, game: &Game, animated: bool) -> Option<PathBuf> {
+        cover_path_for(&self.cover_index.borrow(), game, animated)
+    }
+
+    pub(crate) fn request_cover_thumb(
+        &self,
+        target: CoverTarget,
+        generation: u64,
+        source: &std::path::Path,
+        width: u32,
+        height: u32,
+    ) {
+        self.thumbs
+            .request(target, generation, source, width, height);
+    }
+
     /// Physical pixels per logical pixel for cover thumbnails. Read lazily so
     /// a window created before realization still gets crisp covers on HiDPI.
-    fn thumb_scale(&self) -> i32 {
+    pub(crate) fn thumb_scale(&self) -> i32 {
         self.window.scale_factor().max(1)
     }
 
@@ -996,6 +1095,26 @@ impl Ui {
             ui.menu_popover.set_visible(false);
             dialogs::open_settings(ui.clone());
         });
+        let ui = self.clone();
+        self.big_picture_button.connect_clicked(move |_| {
+            ui.enter_big_picture();
+        });
+        let ui = self.clone();
+        self.big_picture_menu.connect_clicked(move |_| {
+            ui.menu_popover.set_visible(false);
+            ui.enter_big_picture();
+        });
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        key.connect_key_pressed(move |_, key, _, modifiers| {
+            if key == gtk::gdk::Key::b && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                bigpicture::toggle(&ui);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(key);
         let window = self.window.clone();
         self.about_button
             .connect_clicked(move |_| show_about(&window));
@@ -1025,6 +1144,14 @@ impl Ui {
     }
 
     pub fn rebuild(self: &Rc<Self>) {
+        self.content_generation
+            .set(self.content_generation.get() + 1);
+        if self.defer_desktop.get() {
+            // Big Picture is on screen. Its own slow tick consumes the
+            // generation; building the hidden desktop now would waste CPU and
+            // memory. It is rebuilt once when the user leaves Big Picture.
+            return;
+        }
         let mode = self.state.borrow().settings.view_mode;
         // Build only the widgets of the visible view. The other view is created
         // lazily when the user switches to it, which keeps startup cheap.
@@ -1290,6 +1417,7 @@ impl Ui {
             match item.target {
                 CoverTarget::Grid(id) => self.load_cover(&id, item.path, item.animated),
                 CoverTarget::List(id) => self.load_list_cover(&id, item.path, item.animated),
+                CoverTarget::BigPicture(_) => {}
             }
         }
         if more {
@@ -1308,6 +1436,26 @@ impl Ui {
             };
             (game, state.settings.cover_type == CoverType::Animated)
         };
+        // A rename changes the sort order in both presentation layers. Covers
+        // and other metadata only refresh the affected game, so a full cover
+        // update never rebuilds the whole Big Picture list.
+        let renamed = self
+            .tiles
+            .borrow()
+            .get(game_id)
+            .is_some_and(|tile| tile.name.label() != game.name.as_str())
+            || self
+                .list_rows
+                .borrow()
+                .get(game_id)
+                .is_some_and(|row| row.title.label() != game.name.as_str());
+        if renamed {
+            self.content_generation
+                .set(self.content_generation.get() + 1);
+        }
+        // Big Picture uses the same library: refresh the one affected card and
+        // its backdrop, never the whole interface.
+        bigpicture::cover_changed(self, game_id);
         if let Some(tile) = self.tiles.borrow().get(game_id) {
             tile.name.set_label(&game.name);
         }
@@ -2518,6 +2666,15 @@ impl Ui {
                     self.update_tile(&game_id);
                 }
             }
+            Job::Backdrop {
+                game_id,
+                generation,
+                path,
+            } => {
+                if let Some(bp) = self.big_picture() {
+                    bp.apply_backdrop(&game_id, generation, path);
+                }
+            }
             Job::CoverProgress(progress) => self.update_cover_progress(&progress),
             Job::CoverSummary(summary) => {
                 self.cover_running.set(false);
@@ -2605,6 +2762,11 @@ impl Ui {
                 tracing::debug!("thumbnail ready for list row {id}");
                 row.picture.set_paintable(None::<&gtk::gdk::Texture>);
                 row.picture.set_file(Some(&gio::File::for_path(&path)));
+            }
+            CoverTarget::BigPicture(id) => {
+                if let Some(bp) = self.big_picture() {
+                    bigpicture::apply_thumbnail(&bp, &id, generation, path);
+                }
             }
         }
     }

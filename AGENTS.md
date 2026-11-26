@@ -16,6 +16,8 @@ Priorities right now, in this order:
    loaded progressively, persistent tiles, background threads for heavy work.
   The GApplication must be NON_UNIQUE: single-instance D-Bus registration used
   to stall startup for ~20s when another instance still held the name.
+3. Big Picture must remain a fast, controller-first presentation layer over the
+   same library and backend, never a second app with duplicated logic.
 Everything else already works well enough; avoid churn there. No store
 accounts, no logins, no game installation/update management.
 
@@ -46,6 +48,15 @@ accounts, no logins, no game installation/update management.
   account-based or network-required import paths.
 - Games without online-fix must keep launching normally; fix handling must be
   automatic but never required.
+- Big Picture uses only the existing library, settings, cover cache, launch
+  planner and process tracker. Do not add a second database, launcher or process
+  monitor. Favorites are stored in `Game::meta[meta::FAVORITE]`.
+- Controller support uses the Linux joystick API (`/dev/input/js*`) with no new
+  crate. `LAUNCHERX_GAMEPAD_DEVICE` is a diagnostic override for self-contained
+  tests. Keep controller reading off the GTK main thread.
+- Big Picture must not rebuild the hidden desktop while it is visible: `Ui`
+  defers that work and rebuilds once on exit. Keep the library grid virtualized
+  and all backdrops generated and cached on workers.
 
 ## Architecture (macro level)
 
@@ -61,6 +72,12 @@ accounts, no logins, no game installation/update management.
     `cover_index.rs` resolves cover files, `thumbs.rs` generates cached
     thumbnails, `animated.rs` decodes animation frames and `cursors.rs` gives
     every actionable control the pointer cursor (text fields keep I-beam).
+    `bigpicture/` is the console-style presentation layer (orchestrator,
+    cards, virtualized browser, home, detail, settings); `gamepad.rs` reads
+    controllers and `backdrop.rs` builds cached blurred backdrops.
+- The desktop and Big Picture are two pages of one `gtk::Stack` in the same
+  window. `Ui` owns the shared state; both modes read the same `Library`,
+  `Settings`, cover cache, `running` tracker and launch code.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.
 - Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).
@@ -174,6 +191,17 @@ accounts, no logins, no game installation/update management.
   created if missing and removed when the game leaves the library.
 - UI language (English/Italian) is auto-detected from the system locale and can
   be changed in Preferences (applies after restart).
+- Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
+  `Ctrl+B`), dark palette with a cached blurred backdrop, Home carousels,
+  virtualized library grid, favorites, search, cinematic detail with GIOCA,
+  Big Picture settings and a toast/banner surface. D-pad/left stick navigate
+  with dead zone, hysteresis and repeat; A confirms, B/Back/Esc goes back or
+  exits, X toggles favorite, Y opens search, LB/RB switch section, LT/RT cycle
+  filter, Start opens settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and
+  mouse remain fully usable. Focus is always visible, screens restore their
+  selection, and card/status/cover changes update only the affected game.
+  Backdrops are generated at 480×270 by a worker and cached in
+  `cache/backdrops`; Big Picture cards use the shared thumbnail pool.
 - Keep repository text and this file in English.
 
 ## Verification
@@ -186,7 +214,10 @@ cargo build --release --workspace
 ```
 
 A GUI smoke test is useful after UI changes: the window must open, scan local
-Steam/Epic data and keep running until closed.
+Steam/Epic data and keep running until closed. For Big Picture, start with
+`--big-picture`, verify entry/exit (`Esc`, controller B/Back, `Ctrl+B`), section
+switching, detail/play and settings. `LAUNCHERX_GAMEPAD_DEVICE` can point at a
+FIFO for self-contained controller navigation tests.
 
 ## Maintenance
 

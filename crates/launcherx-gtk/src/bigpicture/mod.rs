@@ -1,0 +1,1419 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Immersive, controller-first Big Picture interface.
+//!
+//! This module is a presentation layer over the existing `Ui` state: it uses
+//! the same library, settings, cover cache, launching code and process tracker
+//! as the desktop window. No data is duplicated and no second launcher exists.
+//!
+//! Layout and navigation are deliberately explicit instead of relying on
+//! GTK's directional focus: a grid of FlowBox/ListBox rows made the focus jump
+//! unpredictably on large libraries. Carousels track (row, column) and the
+//! library is a virtualized grid that only materialises cards around the
+//! viewport, which keeps memory flat with thousands of games.
+
+mod browser;
+mod cards;
+mod detail;
+mod home;
+mod settings_page;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+
+use launcherx_core::i18n::{self, Lang};
+
+use crate::app::Ui;
+use crate::backdrop;
+use crate::gamepad::{self, Button, Direction, Event as PadEvent};
+
+use browser::{Browser, BrowserMode};
+use detail::Detail;
+use home::Home;
+use settings_page::SettingsPage;
+
+/// Top-level screens. `Detail`, `Search` and `Settings` remember where they
+/// were opened from, so B always returns to the previous context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Home,
+    Library,
+    Favorites,
+    Search,
+    Settings,
+    Detail,
+}
+
+impl Screen {
+    fn stack_name(self) -> &'static str {
+        match self {
+            Screen::Home => "bp-home",
+            Screen::Library | Screen::Favorites | Screen::Search => "bp-browser",
+            Screen::Settings => "bp-settings",
+            Screen::Detail => "bp-detail",
+        }
+    }
+
+    fn browser_mode(self) -> Option<BrowserMode> {
+        match self {
+            Screen::Library => Some(BrowserMode::Library),
+            Screen::Favorites => Some(BrowserMode::Favorites),
+            Screen::Search => Some(BrowserMode::Search),
+            _ => None,
+        }
+    }
+}
+
+/// Card geometry for the current screen. Recomputed when the window changes
+/// size so cards stay readable on 720p televisions and 4K monitors alike.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BpSize {
+    pub grid_w: i32,
+    pub grid_h: i32,
+    pub home_w: i32,
+    pub home_h: i32,
+    pub margin: i32,
+    pub tier: u8,
+}
+
+impl BpSize {
+    fn compute(window_width: i32, cover_scale: f64) -> Self {
+        let width = if window_width > 0 { window_width } else { 1920 };
+        let scale = (width as f64 / 1920.0).clamp(0.85, 2.0) * cover_scale.clamp(0.7, 1.5);
+        let grid_w = (198.0 * scale).round() as i32;
+        let grid_h = (grid_w as f64 * 1.5).round() as i32;
+        let home_scale = scale.min(2.0);
+        let home_w = (225.0 * home_scale).round() as i32;
+        let home_h = (home_w as f64 * 1.5).round() as i32;
+        let margin = ((width as f64 * 0.04).round() as i32).clamp(28, 104);
+        let tier = if width >= 2600 {
+            3
+        } else if width >= 1700 {
+            2
+        } else {
+            1
+        };
+        Self {
+            grid_w,
+            grid_h,
+            home_w,
+            home_h,
+            margin,
+            tier,
+        }
+    }
+}
+
+struct TopBar {
+    root: gtk::Box,
+    home: gtk::ToggleButton,
+    library: gtk::ToggleButton,
+    favorites: gtk::ToggleButton,
+    search: gtk::ToggleButton,
+    settings: gtk::ToggleButton,
+    title: gtk::Label,
+    controller: gtk::Label,
+    exit: gtk::Button,
+}
+
+pub(crate) struct BigPicture {
+    pub(crate) ui: Rc<Ui>,
+    /// Page placed in the window stack. Wrapping the interface in a toast
+    /// overlay lets notifications stay visible in both presentation modes.
+    pub(crate) page: adw::ToastOverlay,
+    pub(crate) root: gtk::Overlay,
+    content: gtk::Box,
+    stack: gtk::Stack,
+    topbar: TopBar,
+    hint: gtk::Label,
+
+    /// Two background layers swapped on every change. The outgoing texture is
+    /// kept while the new one fades in, so there is never a blank frame.
+    bg_base: gtk::Box,
+    bg_back: gtk::Picture,
+    bg_front: gtk::Picture,
+    bg_dim: gtk::Box,
+    bg_active_front: Cell<bool>,
+    bg_generation: Cell<u64>,
+    bg_game: RefCell<Option<String>>,
+    bg_fade: RefCell<Option<adw::TimedAnimation>>,
+    backdrop_pool: backdrop::BackdropPool,
+
+    pub(crate) home: Home,
+    pub(crate) browser: Browser,
+    pub(crate) detail: Detail,
+    pub(crate) settings: SettingsPage,
+
+    pub(crate) active: Cell<bool>,
+    pub(crate) screen: Cell<Screen>,
+    previous: Cell<Screen>,
+    size: Cell<BpSize>,
+    lang: Cell<Lang>,
+    seen_generation: Cell<u64>,
+
+    gamepads: gamepad::Gamepads,
+    controllers: RefCell<Vec<String>>,
+    held: RefCell<Vec<Direction>>,
+    repeat: RefCell<HashMap<Direction, Instant>>,
+    tick: RefCell<Option<glib::SourceId>>,
+    slow_tick: RefCell<Option<glib::SourceId>>,
+    last_width: Cell<i32>,
+    was_fullscreen: Cell<bool>,
+    color_scheme_before: Cell<adw::ColorScheme>,
+}
+
+/// Shows the Big Picture interface in the existing window.
+pub(crate) fn enter(ui: &Rc<Ui>) {
+    let bp = match ui.big_picture() {
+        Some(bp) => bp,
+        None => {
+            let bp = BigPicture::new(ui.clone());
+            ui.app_stack.add_named(&bp.page, Some("bp"));
+            ui.set_big_picture(bp.clone());
+            bp
+        }
+    };
+    if bp.active.get() {
+        return;
+    }
+    bp.activate();
+}
+
+pub(crate) fn toggle(ui: &Rc<Ui>) {
+    if let Some(bp) = ui.big_picture()
+        && bp.active.get()
+    {
+        bp.deactivate();
+    } else {
+        enter(ui);
+    }
+}
+
+/// Called when the cover of exactly one game changed.
+pub(crate) fn cover_changed(ui: &Rc<Ui>, game_id: &str) {
+    if let Some(bp) = ui.big_picture() {
+        bp.refresh_game(game_id);
+    }
+}
+
+pub(crate) fn apply_thumbnail(
+    bp: &Rc<BigPicture>,
+    game_id: &str,
+    generation: u64,
+    path: Option<PathBuf>,
+) {
+    bp.home
+        .apply_thumbnail(game_id, generation, path.as_deref());
+    bp.browser
+        .apply_thumbnail(game_id, generation, path.as_deref());
+}
+
+impl BigPicture {
+    fn new(ui: Rc<Ui>) -> Rc<Self> {
+        let width = ui.window.width();
+        let size = BpSize::compute(width, ui.state.borrow().settings.big_picture_cover_scale);
+        let lang = ui.lang();
+
+        let bg_base = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["bp-backdrop-base"])
+            .build();
+        let bg_back = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .css_classes(["bp-backdrop"])
+            .build();
+        let bg_front = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .opacity(0.0)
+            .css_classes(["bp-backdrop"])
+            .build();
+        let bg_dim = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["bp-dim"])
+            .build();
+        let background = gtk::Grid::builder().hexpand(true).vexpand(true).build();
+        background.attach(&bg_base, 0, 0, 1, 1);
+        background.attach(&bg_back, 0, 0, 1, 1);
+        background.attach(&bg_front, 0, 0, 1, 1);
+        background.attach(&bg_dim, 0, 0, 1, 1);
+
+        let topbar = build_topbar(lang);
+        let hint = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["bp-hint"])
+            .build();
+        let keyboard_hint = gtk::Label::builder()
+            .label(i18n::tr(lang, "bp_keyboard_hint"))
+            .xalign(1.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["bp-hint", "bp-hint-dim"])
+            .build();
+
+        let home = Home::new(lang);
+        let browser = Browser::new(lang);
+        let detail = Detail::new(lang);
+        let settings = SettingsPage::new(lang);
+
+        let stack = gtk::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(220)
+            .build();
+        stack.add_named(&home.page, Some("bp-home"));
+        stack.add_named(&browser.page, Some("bp-browser"));
+        stack.add_named(&detail.page, Some("bp-detail"));
+        stack.add_named(&settings.page, Some("bp-settings"));
+
+        let footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(24)
+            .build();
+        footer.append(&hint);
+        footer.append(&keyboard_hint);
+        hint.set_hexpand(true);
+        keyboard_hint.set_hexpand(true);
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        content.append(&topbar.root);
+        content.append(&stack);
+        content.append(&footer);
+
+        let root = gtk::Overlay::builder().child(&background).build();
+        root.add_overlay(&content);
+        root.add_css_class("bp-root");
+        let page = adw::ToastOverlay::new();
+        page.set_child(Some(&root));
+        install_css();
+        apply_tier(&root, size.tier);
+        let reduce = ui.state.borrow().settings.big_picture_reduce_motion;
+        if reduce {
+            root.add_css_class("bp-reduce-motion");
+        }
+        apply_margins(&content, size.margin);
+
+        let backdrop_pool = backdrop::BackdropPool::start(
+            ui.state.borrow().dirs.backdrop_cache_dir(),
+            ui.tx.clone(),
+        );
+
+        let bp = Rc::new(Self {
+            ui: ui.clone(),
+            page,
+            root,
+            content,
+            stack,
+            topbar,
+            hint,
+            bg_base,
+            bg_back,
+            bg_front,
+            bg_dim,
+            bg_active_front: Cell::new(false),
+            bg_generation: Cell::new(0),
+            bg_game: RefCell::new(None),
+            bg_fade: RefCell::new(None),
+            backdrop_pool,
+            home,
+            browser,
+            detail,
+            settings,
+            active: Cell::new(false),
+            screen: Cell::new(Screen::Home),
+            previous: Cell::new(Screen::Home),
+            size: Cell::new(size),
+            lang: Cell::new(lang),
+            seen_generation: Cell::new(ui.content_generation.get()),
+            gamepads: gamepad::Gamepads::start(),
+            controllers: RefCell::new(Vec::new()),
+            held: RefCell::new(Vec::new()),
+            repeat: RefCell::new(HashMap::new()),
+            tick: RefCell::new(None),
+            slow_tick: RefCell::new(None),
+            last_width: Cell::new(width),
+            was_fullscreen: Cell::new(false),
+            color_scheme_before: Cell::new(adw::ColorScheme::Default),
+        });
+        crate::cursors::apply_tree(&bp.root);
+        bp.connect();
+        bp
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .home
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_screen(Screen::Home)));
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .library
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_screen(Screen::Library)));
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .favorites
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_screen(Screen::Favorites)));
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .search
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.open_search()));
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .settings
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.toggle_settings()));
+        let weak = Rc::downgrade(self);
+        self.topbar
+            .exit
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.deactivate()));
+
+        // Keyboard fallback: arrows, Enter, Escape and shortcuts. Events going
+        // to a text field are left alone so typing never navigates.
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        key.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(bp) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !bp.active.get() {
+                return glib::Propagation::Proceed;
+            }
+            let editing = bp.text_input_focused();
+            let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            let direction = match key {
+                gtk::gdk::Key::Up => Some(Direction::Up),
+                gtk::gdk::Key::Down => Some(Direction::Down),
+                gtk::gdk::Key::Left => Some(Direction::Left),
+                gtk::gdk::Key::Right => Some(Direction::Right),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                if editing {
+                    if direction == Direction::Down && bp.screen.get().browser_mode().is_some() {
+                        bp.browser.focus_results(&bp);
+                        return glib::Propagation::Stop;
+                    }
+                    return glib::Propagation::Proceed;
+                }
+                bp.navigate(direction);
+                return glib::Propagation::Stop;
+            }
+            if !editing && let Some(character) = key.to_unicode() {
+                let screen = match character {
+                    '1' => Some(Screen::Home),
+                    '2' => Some(Screen::Library),
+                    '3' => Some(Screen::Favorites),
+                    '4' => Some(Screen::Search),
+                    '5' => Some(Screen::Settings),
+                    _ => None,
+                };
+                if let Some(screen) = screen {
+                    if screen == Screen::Search {
+                        bp.open_search();
+                    } else if screen == Screen::Settings {
+                        if bp.screen.get() != Screen::Settings {
+                            bp.previous.set(bp.screen.get());
+                            bp.show_screen(Screen::Settings);
+                        }
+                    } else {
+                        bp.show_screen(screen);
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+            match key {
+                gtk::gdk::Key::Escape => {
+                    bp.back();
+                    glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
+                    if editing {
+                        glib::Propagation::Proceed
+                    } else {
+                        // Enter activates the focused button (cards, nav,
+                        // sort, detail actions); non-button focus uses the
+                        // section-specific action.
+                        if let Some(focus) = gtk::prelude::RootExt::focus(&bp.ui.window)
+                            && focus.is::<gtk::Button>()
+                        {
+                            focus.activate();
+                        } else {
+                            bp.confirm();
+                        }
+                        glib::Propagation::Stop
+                    }
+                }
+                gtk::gdk::Key::f | gtk::gdk::Key::F if control => {
+                    bp.open_search();
+                    glib::Propagation::Stop
+                }
+                gtk::gdk::Key::f | gtk::gdk::Key::F => {
+                    if editing {
+                        glib::Propagation::Proceed
+                    } else {
+                        bp.toggle_favorite();
+                        glib::Propagation::Stop
+                    }
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.root.add_controller(key);
+
+        self.browser.connect(self);
+        self.detail.connect(self);
+        self.settings.connect(self);
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.get()
+    }
+
+    pub(crate) fn toast(&self, message: &str) {
+        self.page.add_toast(adw::Toast::new(message));
+    }
+
+    fn activate(self: &Rc<Self>) {
+        let ui = self.ui.clone();
+        self.was_fullscreen.set(ui.window.is_fullscreen());
+        let style = adw::StyleManager::default();
+        self.color_scheme_before.set(style.color_scheme());
+        style.set_color_scheme(adw::ColorScheme::ForceDark);
+        self.active.set(true);
+        self.ui.defer_desktop.set(true);
+        self.seen_generation.set(ui.content_generation.get());
+        self.lang.set(ui.lang());
+        ui.pause_animations();
+        ui.window.fullscreen();
+        ui.app_stack.set_visible_child_name("bp");
+        self.update_size(ui.window.width());
+        self.apply_visual_settings();
+        self.home.mark_dirty();
+        self.browser.mark_dirty();
+        self.show_screen(Screen::Home);
+        self.update_controller_label();
+        self.update_hints();
+        self.start_ticks();
+
+        // Fullscreen changes the allocation after the compositor answers.
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(180), move || {
+            if let Some(bp) = weak.upgrade()
+                && bp.active.get()
+            {
+                bp.update_size(bp.ui.window.width());
+            }
+        });
+        let cache = ui.state.borrow().dirs.backdrop_cache_dir();
+        std::thread::Builder::new()
+            .name("launcherx-backdrop-prune".into())
+            .spawn(move || backdrop::prune(&cache))
+            .ok();
+    }
+
+    fn deactivate(self: &Rc<Self>) {
+        if !self.active.replace(false) {
+            return;
+        }
+        self.stop_ticks();
+        self.held.borrow_mut().clear();
+        self.repeat.borrow_mut().clear();
+        self.bg_fade.borrow_mut().take();
+        self.ui.app_stack.set_visible_child_name("desktop");
+        if !self.was_fullscreen.get() {
+            self.ui.window.unfullscreen();
+        }
+        adw::StyleManager::default().set_color_scheme(self.color_scheme_before.get());
+        // The desktop was intentionally left unbuilt while Big Picture was
+        // visible. Populate it on the next frame, once the desktop page has
+        // painted, instead of blocking the fullscreen transition.
+        self.ui.defer_desktop.set(false);
+        let ui = self.ui.clone();
+        glib::timeout_add_local_once(Duration::from_millis(16), move || {
+            ui.rebuild();
+        });
+        self.ui.resume_animations();
+    }
+
+    fn start_ticks(self: &Rc<Self>) {
+        self.stop_ticks();
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+            let Some(bp) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !bp.active.get() {
+                return glib::ControlFlow::Break;
+            }
+            bp.input_tick();
+            glib::ControlFlow::Continue
+        });
+        *self.tick.borrow_mut() = Some(id);
+
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(Duration::from_millis(450), move || {
+            let Some(bp) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !bp.active.get() {
+                return glib::ControlFlow::Break;
+            }
+            bp.slow_tick();
+            glib::ControlFlow::Continue
+        });
+        *self.slow_tick.borrow_mut() = Some(id);
+    }
+
+    fn stop_ticks(self: &Rc<Self>) {
+        if let Some(id) = self.tick.borrow_mut().take() {
+            id.remove();
+        }
+        if let Some(id) = self.slow_tick.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    fn input_tick(self: &Rc<Self>) {
+        for event in self.gamepads.poll() {
+            self.handle_pad_event(event);
+        }
+        let now = Instant::now();
+        let repeat = {
+            let held = self.held.borrow();
+            held.last().copied().filter(|direction| {
+                self.repeat
+                    .borrow()
+                    .get(direction)
+                    .is_some_and(|at| now >= *at)
+            })
+        };
+        if let Some(direction) = repeat {
+            self.navigate(direction);
+            self.repeat
+                .borrow_mut()
+                .insert(direction, now + Duration::from_millis(105));
+        }
+    }
+
+    fn handle_pad_event(self: &Rc<Self>, event: PadEvent) {
+        match event {
+            PadEvent::Connected { name } => {
+                let mut controllers = self.controllers.borrow_mut();
+                if !controllers.contains(&name) {
+                    controllers.push(name);
+                }
+                drop(controllers);
+                self.update_controller_label();
+                self.settings
+                    .set_controller_status(&self.controller_status());
+            }
+            PadEvent::Disconnected { name } => {
+                self.controllers.borrow_mut().retain(|item| item != &name);
+                self.held.borrow_mut().clear();
+                self.repeat.borrow_mut().clear();
+                self.update_controller_label();
+                self.settings
+                    .set_controller_status(&self.controller_status());
+            }
+            PadEvent::Direction { direction, pressed } => {
+                if pressed {
+                    let mut held = self.held.borrow_mut();
+                    if !held.contains(&direction) {
+                        held.push(direction);
+                    }
+                    drop(held);
+                    self.repeat
+                        .borrow_mut()
+                        .insert(direction, Instant::now() + Duration::from_millis(380));
+                    self.navigate(direction);
+                } else {
+                    self.held.borrow_mut().retain(|item| *item != direction);
+                    self.repeat.borrow_mut().remove(&direction);
+                }
+            }
+            PadEvent::Button { button, pressed } => {
+                if !pressed {
+                    return;
+                }
+                match button {
+                    Button::South => self.confirm(),
+                    Button::East | Button::Back => self.back(),
+                    Button::West => self.secondary(),
+                    Button::North => self.open_search(),
+                    Button::LeftBumper => self.cycle_section(-1),
+                    Button::RightBumper => self.cycle_section(1),
+                    Button::Start => self.toggle_settings(),
+                    Button::Guide | Button::LeftStick | Button::RightStick => {}
+                }
+            }
+            PadEvent::Trigger { right, pressed } => {
+                if pressed && self.screen.get().browser_mode().is_some() {
+                    self.browser.shift_filter(self, if right { 1 } else { -1 });
+                    self.update_hints();
+                }
+            }
+        }
+    }
+
+    fn navigate(self: &Rc<Self>, direction: Direction) {
+        match self.screen.get() {
+            Screen::Home => self.home.navigate(self, direction),
+            Screen::Library | Screen::Favorites | Screen::Search => {
+                self.browser.navigate(self, direction)
+            }
+            Screen::Detail => self.detail.navigate(self, direction),
+            Screen::Settings => self.settings.navigate(self, direction),
+        }
+    }
+
+    fn confirm(self: &Rc<Self>) {
+        match self.screen.get() {
+            Screen::Home => {
+                if let Some(id) = self.home.selected_id() {
+                    self.open_detail(&id);
+                }
+            }
+            Screen::Library | Screen::Favorites | Screen::Search => {
+                if self.browser.text_focused() {
+                    self.browser.focus_results(self);
+                } else if let Some(id) = self.browser.selected_id() {
+                    self.open_detail(&id);
+                }
+            }
+            Screen::Detail => self.detail.activate_focused(self),
+            Screen::Settings => self.settings.activate_focused(self),
+        }
+    }
+
+    fn secondary(self: &Rc<Self>) {
+        match self.screen.get() {
+            Screen::Home | Screen::Library | Screen::Favorites | Screen::Search => {
+                self.toggle_favorite();
+            }
+            Screen::Detail => self.toggle_favorite(),
+            Screen::Settings => {}
+        }
+    }
+
+    fn back(self: &Rc<Self>) {
+        match self.screen.get() {
+            Screen::Home => self.deactivate(),
+            Screen::Library | Screen::Favorites => self.show_screen(Screen::Home),
+            Screen::Search | Screen::Settings | Screen::Detail => {
+                let previous = self.previous.get();
+                if previous == self.screen.get() {
+                    self.show_screen(Screen::Home);
+                } else {
+                    self.show_screen(previous);
+                }
+            }
+        }
+    }
+
+    fn cycle_section(self: &Rc<Self>, delta: i32) {
+        if self.screen.get() == Screen::Detail {
+            return;
+        }
+        let sections = [
+            Screen::Home,
+            Screen::Library,
+            Screen::Favorites,
+            Screen::Search,
+        ];
+        let current = self.screen.get();
+        let index = sections
+            .iter()
+            .position(|screen| *screen == current)
+            .unwrap_or(0) as i32;
+        let next = (index + delta).rem_euclid(sections.len() as i32) as usize;
+        self.show_screen(sections[next]);
+    }
+
+    fn open_search(self: &Rc<Self>) {
+        if self.screen.get() != Screen::Search {
+            self.previous.set(if self.screen.get() == Screen::Detail {
+                Screen::Library
+            } else {
+                self.screen.get()
+            });
+        }
+        self.show_screen(Screen::Search);
+        self.browser.focus_search();
+    }
+
+    fn toggle_settings(self: &Rc<Self>) {
+        if self.screen.get() == Screen::Settings {
+            self.back();
+        } else {
+            self.previous.set(self.screen.get());
+            self.show_screen(Screen::Settings);
+        }
+    }
+
+    fn open_detail(self: &Rc<Self>, game_id: &str) {
+        if self.ui.state.borrow().library.game(game_id).is_none() {
+            return;
+        }
+        if self.screen.get() != Screen::Detail {
+            self.previous.set(self.screen.get());
+        }
+        self.detail.show(self, game_id);
+        self.screen.set(Screen::Detail);
+        self.stack
+            .set_visible_child_name(Screen::Detail.stack_name());
+        self.update_nav();
+        self.update_hints();
+    }
+
+    fn show_screen(self: &Rc<Self>, screen: Screen) {
+        if screen == Screen::Detail {
+            return;
+        }
+        let old = self.screen.get();
+        self.screen.set(screen);
+        if let Some(mode) = screen.browser_mode() {
+            self.browser.set_mode(self, mode);
+        }
+        if screen == Screen::Home {
+            self.home.ensure_built(self);
+        }
+        if screen == Screen::Settings {
+            self.settings.refresh(self);
+            self.settings
+                .set_controller_status(&self.controller_status());
+        }
+        self.stack.set_visible_child_name(screen.stack_name());
+        self.update_nav();
+        self.update_hints();
+        match screen {
+            Screen::Home => self.home.focus_selected(self),
+            Screen::Library | Screen::Favorites => self.browser.focus_selected(self),
+            Screen::Search => {
+                if old == Screen::Detail {
+                    self.browser.focus_results(self);
+                } else {
+                    self.browser.focus_search();
+                }
+            }
+            Screen::Settings => self.settings.focus_first(),
+            Screen::Detail => {}
+        }
+    }
+
+    pub(crate) fn card_activated(self: &Rc<Self>, game_id: &str) {
+        match self.screen.get() {
+            Screen::Home => self.home.set_selected_by_id(self, game_id),
+            Screen::Library | Screen::Favorites | Screen::Search => {
+                self.browser.set_selected_by_id(self, game_id)
+            }
+            _ => {}
+        }
+        self.open_detail(game_id);
+    }
+
+    pub(crate) fn card_focused(self: &Rc<Self>, game_id: &str) {
+        match self.screen.get() {
+            Screen::Home => self.home.set_selected_by_id(self, game_id),
+            Screen::Library | Screen::Favorites | Screen::Search => {
+                self.browser.set_selected_by_id(self, game_id)
+            }
+            _ => return,
+        }
+        self.request_backdrop(game_id);
+    }
+
+    pub(crate) fn card_hover(self: &Rc<Self>, game_id: &str) {
+        if self.screen.get() == Screen::Home {
+            self.home.preview_info(self, game_id);
+        }
+        self.request_backdrop(game_id);
+    }
+
+    pub(crate) fn card_hover_end(self: &Rc<Self>) {
+        if let Some(id) = self.selected_game_id() {
+            if self.screen.get() == Screen::Home {
+                self.home.preview_info(self, &id);
+            }
+            self.request_backdrop(&id);
+        }
+    }
+
+    pub(crate) fn lang(&self) -> Lang {
+        self.lang.get()
+    }
+
+    pub(crate) fn reduce_motion(&self) -> bool {
+        self.ui.state.borrow().settings.big_picture_reduce_motion
+    }
+
+    pub(crate) fn schedule_relayout(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            if let Some(bp) = weak.upgrade()
+                && bp.active.get()
+            {
+                bp.last_width.set(0);
+                bp.update_size(bp.ui.window.width());
+            }
+        });
+    }
+
+    pub(crate) fn toggle_favorite_for_detail(self: &Rc<Self>) {
+        self.toggle_favorite();
+    }
+
+    fn update_nav(self: &Rc<Self>) {
+        let screen = self.screen.get();
+        self.topbar.home.set_active(screen == Screen::Home);
+        self.topbar.library.set_active(screen == Screen::Library);
+        self.topbar
+            .favorites
+            .set_active(screen == Screen::Favorites);
+        self.topbar.search.set_active(screen == Screen::Search);
+        self.topbar.settings.set_active(screen == Screen::Settings);
+        let label = match screen {
+            Screen::Home => i18n::tr(self.lang.get(), "bp_home"),
+            Screen::Library => i18n::tr(self.lang.get(), "bp_library"),
+            Screen::Favorites => i18n::tr(self.lang.get(), "bp_favorites"),
+            Screen::Search => i18n::tr(self.lang.get(), "bp_search"),
+            Screen::Settings => i18n::tr(self.lang.get(), "bp_settings"),
+            Screen::Detail => i18n::tr(self.lang.get(), "bp_details"),
+        };
+        self.topbar.title.set_label(label);
+    }
+
+    fn update_hints(self: &Rc<Self>) {
+        let lang = self.lang.get();
+        let key = match self.screen.get() {
+            Screen::Home => "bp_hint_home",
+            Screen::Library | Screen::Favorites => "bp_hint_browser",
+            Screen::Search => "bp_hint_search",
+            Screen::Settings => "bp_hint_settings",
+            Screen::Detail => "bp_hint_detail",
+        };
+        self.hint.set_label(i18n::tr(lang, key));
+    }
+
+    pub(crate) fn refresh_content(self: &Rc<Self>) {
+        let lang = self.ui.lang();
+        self.lang.set(lang);
+        if self.screen.get() == Screen::Home {
+            self.home.ensure_built(self);
+        } else {
+            self.home.mark_dirty();
+        }
+        if self.screen.get().browser_mode().is_some() {
+            self.browser.refresh_items(self);
+        } else {
+            self.browser.mark_dirty();
+        }
+        if self.screen.get() == Screen::Detail {
+            self.detail.refresh(self);
+        }
+        if self.screen.get() == Screen::Settings {
+            self.settings.refresh(self);
+        }
+        self.update_nav();
+        self.update_hints();
+        if let Some(id) = self.selected_game_id() {
+            self.refresh_backdrop_for(&id);
+        }
+    }
+
+    pub(crate) fn refresh_game(self: &Rc<Self>, game_id: &str) {
+        self.home.refresh_game(self, game_id);
+        self.browser.refresh_game(self, game_id);
+        if self.screen.get() == Screen::Detail
+            && self.detail.current_id().as_deref() == Some(game_id)
+        {
+            self.detail.refresh(self);
+        }
+        if self.bg_game.borrow().as_deref() == Some(game_id) {
+            // Force a new backdrop when the cover of the selected game changed.
+            *self.bg_game.borrow_mut() = None;
+            self.request_backdrop(game_id);
+        }
+    }
+
+    fn slow_tick(self: &Rc<Self>) {
+        let generation = self.ui.content_generation.get();
+        if generation != self.seen_generation.get() {
+            self.seen_generation.set(generation);
+            self.refresh_content();
+        }
+        let width = self.ui.window.width();
+        if width > 0 && (width - self.last_width.get()).abs() > 120 {
+            self.update_size(width);
+        }
+        self.home.update_statuses(self);
+        self.browser.update_statuses(self);
+        if self.screen.get() == Screen::Detail && !self.detail.update_status(self) {
+            self.back();
+        }
+        self.settings
+            .set_controller_status(&self.controller_status());
+    }
+
+    fn update_size(self: &Rc<Self>, width: i32) {
+        self.update_background_size(width);
+        let cover_scale = self.ui.state.borrow().settings.big_picture_cover_scale;
+        let size = BpSize::compute(width, cover_scale);
+        self.last_width.set(width);
+        if size.grid_w == self.size.get().grid_w
+            && size.home_w == self.size.get().home_w
+            && size.margin == self.size.get().margin
+        {
+            return;
+        }
+        self.size.set(size);
+        apply_tier(&self.root, size.tier);
+        apply_margins(&self.content, size.margin);
+        self.home.rebuild(self);
+        self.browser.layout_changed(self);
+        self.detail.layout_changed(self);
+    }
+
+    fn update_background_size(self: &Rc<Self>, width: i32) {
+        // GtkOverlay allocates the main child its natural size. Giving the
+        // background layers the window size makes both the blurred art and the
+        // dimming gradient fill the screen instead of appearing as a small
+        // centred thumbnail.
+        let width = width.max(1);
+        let height = self.ui.window.height().max(1);
+        for widget in [
+            self.bg_base.clone().upcast::<gtk::Widget>(),
+            self.bg_back.clone().upcast::<gtk::Widget>(),
+            self.bg_front.clone().upcast::<gtk::Widget>(),
+            self.bg_dim.clone().upcast::<gtk::Widget>(),
+        ] {
+            widget.set_size_request(width, height);
+        }
+    }
+
+    fn apply_visual_settings(self: &Rc<Self>) {
+        let (reduce, dim, dynamic) = {
+            let settings = self.ui.state.borrow();
+            (
+                settings.settings.big_picture_reduce_motion,
+                settings.settings.big_picture_background_dim,
+                settings.settings.big_picture_dynamic_background,
+            )
+        };
+        if reduce {
+            self.root.add_css_class("bp-reduce-motion");
+            self.stack.set_transition_duration(0);
+        } else {
+            self.root.remove_css_class("bp-reduce-motion");
+            self.stack.set_transition_duration(220);
+        }
+        self.bg_dim.set_opacity(dim.clamp(0.0, 0.95));
+        if !dynamic {
+            *self.bg_game.borrow_mut() = None;
+            self.clear_backdrop();
+        }
+    }
+
+    fn selected_game_id(&self) -> Option<String> {
+        match self.screen.get() {
+            Screen::Home => self.home.selected_id(),
+            Screen::Library | Screen::Favorites | Screen::Search => self.browser.selected_id(),
+            Screen::Detail => self.detail.current_id(),
+            Screen::Settings => None,
+        }
+    }
+
+    pub(crate) fn request_backdrop(self: &Rc<Self>, game_id: &str) {
+        let dynamic = self
+            .ui
+            .state
+            .borrow()
+            .settings
+            .big_picture_dynamic_background;
+        if !dynamic {
+            return;
+        }
+        if self.bg_game.borrow().as_deref() == Some(game_id) {
+            return;
+        }
+        let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
+            return;
+        };
+        let Some(path) = self.ui.cover_path_for_game(&game, false) else {
+            *self.bg_game.borrow_mut() = Some(game_id.to_string());
+            self.clear_backdrop();
+            return;
+        };
+        *self.bg_game.borrow_mut() = Some(game_id.to_string());
+        let generation = self.bg_generation.get() + 1;
+        self.bg_generation.set(generation);
+        self.backdrop_pool.request(game_id, generation, &path);
+    }
+
+    pub(crate) fn preview_game(self: &Rc<Self>, game_id: &str) {
+        self.request_backdrop(game_id);
+    }
+
+    /// Returns to the neutral gradient when the current list has no games.
+    pub(crate) fn clear_background(self: &Rc<Self>) {
+        *self.bg_game.borrow_mut() = None;
+        self.clear_backdrop();
+    }
+
+    /// Recomputes the backdrop for the current selection. Used when the
+    /// dynamic-background switch is turned back on.
+    pub(crate) fn refresh_background(self: &Rc<Self>) {
+        *self.bg_game.borrow_mut() = None;
+        if let Some(id) = self.selected_game_id() {
+            self.request_backdrop(&id);
+        } else {
+            self.clear_backdrop();
+        }
+    }
+
+    fn clear_backdrop(self: &Rc<Self>) {
+        self.bg_generation.set(self.bg_generation.get() + 1);
+        self.bg_fade.borrow_mut().take();
+        self.bg_back.set_opacity(0.0);
+        self.bg_front.set_opacity(0.0);
+        self.bg_front.set_file(None::<&gio::File>);
+        self.bg_back.set_file(None::<&gio::File>);
+    }
+
+    pub(crate) fn apply_backdrop(
+        self: &Rc<Self>,
+        game_id: &str,
+        generation: u64,
+        path: Option<PathBuf>,
+    ) {
+        if generation != self.bg_generation.get()
+            || self.bg_game.borrow().as_deref() != Some(game_id)
+        {
+            return;
+        }
+        let Some(path) = path else {
+            return;
+        };
+        let use_front = !self.bg_active_front.get();
+        let incoming = if use_front {
+            &self.bg_front
+        } else {
+            &self.bg_back
+        };
+        incoming.set_opacity(0.0);
+        incoming.set_file(Some(&gio::File::for_path(&path)));
+
+        // Start the fade as soon as GTK has decoded the file, not when the
+        // request returns: otherwise the animation could finish before the
+        // texture exists and the previous backdrop would change abruptly.
+        let weak = Rc::downgrade(self);
+        let token = generation;
+        if incoming.paintable().is_some() {
+            self.fade_in_backdrop(use_front, token);
+            return;
+        }
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_inner = handler.clone();
+        let id = incoming.connect_paintable_notify(move |picture| {
+            if picture.paintable().is_none() {
+                return;
+            }
+            if let Some(id) = handler_inner.borrow_mut().take() {
+                picture.disconnect(id);
+            }
+            if let Some(bp) = weak.upgrade() {
+                bp.fade_in_backdrop(use_front, token);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+    }
+
+    fn fade_in_backdrop(self: &Rc<Self>, use_front: bool, token: u64) {
+        if token != self.bg_generation.get() {
+            return;
+        }
+        let incoming = if use_front {
+            self.bg_front.clone()
+        } else {
+            self.bg_back.clone()
+        };
+        if incoming.paintable().is_none() {
+            return;
+        }
+        self.bg_fade.borrow_mut().take();
+        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
+        let duration = if reduce { 0 } else { 420 };
+        if duration == 0 {
+            self.finish_backdrop(use_front);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            if let Some(bp) = weak.upgrade() {
+                let incoming = if use_front { &bp.bg_front } else { &bp.bg_back };
+                incoming.set_opacity(value);
+            }
+        });
+        let animation = adw::TimedAnimation::new(&self.root, 0.0, 1.0, duration, target);
+        let weak = Rc::downgrade(self);
+        animation.connect_done(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.finish_backdrop(use_front);
+            }
+        });
+        animation.play();
+        *self.bg_fade.borrow_mut() = Some(animation);
+    }
+
+    fn finish_backdrop(self: &Rc<Self>, use_front: bool) {
+        let incoming = if use_front {
+            &self.bg_front
+        } else {
+            &self.bg_back
+        };
+        let outgoing = if use_front {
+            &self.bg_back
+        } else {
+            &self.bg_front
+        };
+        incoming.set_opacity(1.0);
+        outgoing.set_opacity(0.0);
+        self.bg_active_front.set(use_front);
+    }
+
+    fn refresh_backdrop_for(self: &Rc<Self>, game_id: &str) {
+        if self.bg_game.borrow().as_deref() == Some(game_id) {
+            *self.bg_game.borrow_mut() = None;
+            self.request_backdrop(game_id);
+        }
+    }
+
+    fn toggle_favorite(self: &Rc<Self>) {
+        let Some(id) = self.selected_game_id() else {
+            return;
+        };
+        let changed = {
+            let mut state = self.ui.state.borrow_mut();
+            let Some(game) = state.library.game_mut(&id) else {
+                return;
+            };
+            let favorite = !game.is_favorite();
+            if !game.set_favorite(favorite) {
+                return;
+            }
+            if let Err(error) = state.library.save() {
+                tracing::error!("could not save favorite: {error}");
+            }
+            favorite
+        };
+        self.ui
+            .content_generation
+            .set(self.ui.content_generation.get() + 1);
+        self.refresh_game(&id);
+        if self.screen.get() == Screen::Home {
+            self.home.rebuild(self);
+        } else {
+            self.home.mark_dirty();
+        }
+        if self.screen.get().browser_mode().is_some() {
+            self.browser.refresh_items(self);
+        } else {
+            self.browser.mark_dirty();
+        }
+        if self.screen.get() == Screen::Detail {
+            self.detail.refresh(self);
+        }
+        let message = if changed {
+            i18n::tr(self.lang.get(), "bp_focused_favorite")
+        } else {
+            i18n::tr(self.lang.get(), "bp_focused_unfavorite")
+        };
+        self.ui.toast(message);
+    }
+
+    pub(crate) fn controller_status(&self) -> String {
+        let controllers = self.controllers.borrow();
+        match controllers.as_slice() {
+            [] => i18n::tr(self.lang.get(), "bp_no_controller").to_string(),
+            [name] => format!(
+                "{name} · {}",
+                i18n::tr(self.lang.get(), "bp_controller_connected")
+            ),
+            names => format!(
+                "{name} +{}",
+                names.len() - 1,
+                name = names.first().map(String::as_str).unwrap_or("")
+            ),
+        }
+    }
+
+    fn update_controller_label(self: &Rc<Self>) {
+        let text = self.controller_status();
+        self.topbar.controller.set_label(&text);
+        self.topbar
+            .controller
+            .set_tooltip_text(Some(i18n::tr(self.lang.get(), "bp_controller_mapping")));
+    }
+
+    fn text_input_focused(&self) -> bool {
+        gtk::prelude::RootExt::focus(&self.ui.window)
+            .is_some_and(|widget| widget.downcast_ref::<gtk::Text>().is_some())
+    }
+}
+
+/// Formats a unix timestamp using the same locale convention as the rest of the
+/// app, without adding a date-time dependency.
+pub(crate) fn format_timestamp(unix: i64, lang: Lang) -> Option<String> {
+    if unix <= 0 {
+        return None;
+    }
+    let date = glib::DateTime::from_unix_local(unix).ok()?;
+    let format = match lang {
+        Lang::It => "%d/%m/%Y",
+        Lang::En => "%Y-%m-%d",
+    };
+    date.format(format).ok().map(|value| value.to_string())
+}
+
+fn build_topbar(lang: Lang) -> TopBar {
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .css_classes(["bp-topbar"])
+        .build();
+    let brand = gtk::Label::builder()
+        .label("LAUNCHER X")
+        .xalign(0.0)
+        .css_classes(["bp-brand"])
+        .build();
+    root.append(&brand);
+    let title = gtk::Label::builder()
+        .label(i18n::tr(lang, "bp_home"))
+        .xalign(0.0)
+        .css_classes(["bp-section-title"])
+        .build();
+    root.append(&title);
+    let spacer = gtk::Box::builder().hexpand(true).build();
+    root.append(&spacer);
+
+    let nav_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(2)
+        .css_classes(["bp-nav"])
+        .build();
+    let home = nav_button(i18n::tr(lang, "bp_home"));
+    let library = nav_button(i18n::tr(lang, "bp_library"));
+    let favorites = nav_button(i18n::tr(lang, "bp_favorites"));
+    nav_box.append(&home);
+    nav_box.append(&library);
+    nav_box.append(&favorites);
+    root.append(&nav_box);
+
+    let search = gtk::ToggleButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text(i18n::tr(lang, "bp_search"))
+        .css_classes(["bp-icon-button"])
+        .build();
+    root.append(&search);
+    let settings = gtk::ToggleButton::builder()
+        .icon_name("emblem-system-symbolic")
+        .tooltip_text(i18n::tr(lang, "bp_settings"))
+        .css_classes(["bp-icon-button"])
+        .build();
+    root.append(&settings);
+
+    let controller_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .css_classes(["bp-controller"])
+        .build();
+    let controller_icon = gtk::Image::builder()
+        .icon_name("input-gaming-symbolic")
+        .pixel_size(18)
+        .build();
+    let controller = gtk::Label::builder()
+        .label(i18n::tr(lang, "bp_no_controller"))
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["bp-controller-label"])
+        .build();
+    controller_box.append(&controller_icon);
+    controller_box.append(&controller);
+    root.append(&controller_box);
+
+    let exit = gtk::Button::builder()
+        .icon_name("application-exit-symbolic")
+        .tooltip_text(i18n::tr(lang, "exit_big_picture"))
+        .css_classes(["bp-icon-button"])
+        .build();
+    root.append(&exit);
+
+    TopBar {
+        root,
+        home,
+        library,
+        favorites,
+        search,
+        settings,
+        title,
+        controller,
+        exit,
+    }
+}
+
+fn nav_button(label: &str) -> gtk::ToggleButton {
+    gtk::ToggleButton::builder()
+        .label(label)
+        .css_classes(["bp-nav-button"])
+        .build()
+}
+
+fn apply_margins(content: &gtk::Box, margin: i32) {
+    content.set_margin_top((margin as f64 * 0.6).round() as i32);
+    content.set_margin_bottom((margin as f64 * 0.5).round() as i32);
+    content.set_margin_start(margin);
+    content.set_margin_end(margin);
+}
+
+fn apply_tier(root: &gtk::Overlay, tier: u8) {
+    for level in 1..=3 {
+        root.remove_css_class(&format!("bp-tier-{level}"));
+    }
+    root.add_css_class(&format!("bp-tier-{tier}"));
+}
+
+fn upgrade<F: FnOnce(&Rc<BigPicture>)>(weak: &std::rc::Weak<BigPicture>, f: F) {
+    if let Some(bp) = weak.upgrade() {
+        f(&bp);
+    }
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("bigpicture.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+    }
+}

@@ -723,6 +723,276 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Rimuovi cartella",
         },
 
+        // Big Picture.
+        "big_picture" => match lang {
+            En => "Big Picture",
+            It => "Big Picture",
+        },
+        "enter_big_picture" => match lang {
+            En => "Enter Big Picture",
+            It => "Entra in Big Picture",
+        },
+        "exit_big_picture" => match lang {
+            En => "Exit Big Picture",
+            It => "Esci da Big Picture",
+        },
+        "bp_home" => match lang {
+            En => "Home",
+            It => "Home",
+        },
+        "bp_library" => match lang {
+            En => "Library",
+            It => "Libreria",
+        },
+        "bp_favorites" => match lang {
+            En => "Favorites",
+            It => "Preferiti",
+        },
+        "bp_search" => match lang {
+            En => "Search",
+            It => "Cerca",
+        },
+        "bp_settings" => match lang {
+            En => "Settings",
+            It => "Impostazioni",
+        },
+        "bp_recent" => match lang {
+            En => "Continue playing",
+            It => "Riprendi a giocare",
+        },
+        "bp_favorite_games" => match lang {
+            En => "Your favorites",
+            It => "I tuoi preferiti",
+        },
+        "bp_recently_added" => match lang {
+            En => "Recently added",
+            It => "Aggiunti di recente",
+        },
+        "bp_no_favorites" => match lang {
+            En => "No favorites yet. Press X on a game to add it.",
+            It => "Nessun preferito. Premi X su un gioco per aggiungerlo.",
+        },
+        "bp_search_placeholder" => match lang {
+            En => "Search your library",
+            It => "Cerca nella libreria",
+        },
+        "bp_search_prompt" => match lang {
+            En => "Type a title to search your library",
+            It => "Scrivi un titolo per cercare nella libreria",
+        },
+        "bp_all" => match lang {
+            En => "All",
+            It => "Tutti",
+        },
+        "bp_sort_title" => match lang {
+            En => "Title A–Z",
+            It => "Titolo A–Z",
+        },
+        "bp_sort_recent" => match lang {
+            En => "Last played",
+            It => "Ultimo avvio",
+        },
+        "bp_sort_added" => match lang {
+            En => "Recently added",
+            It => "Aggiunti di recente",
+        },
+        "bp_sort" => match lang {
+            En => "Sort",
+            It => "Ordina",
+        },
+        "bp_details" => match lang {
+            En => "Details",
+            It => "Dettagli",
+        },
+        "bp_favorite" => match lang {
+            En => "Add to favorites",
+            It => "Aggiungi ai preferiti",
+        },
+        "bp_unfavorite" => match lang {
+            En => "Remove from favorites",
+            It => "Rimuovi dai preferiti",
+        },
+        "bp_added" => match lang {
+            En => "Added",
+            It => "Aggiunto",
+        },
+        "bp_last_played" => match lang {
+            En => "Last played",
+            It => "Ultimo avvio",
+        },
+        "bp_never_played" => match lang {
+            En => "Never played",
+            It => "Mai avviato",
+        },
+        "bp_status_idle" => match lang {
+            En => "Ready",
+            It => "Pronto",
+        },
+        "bp_status_launching" => match lang {
+            En => "Launching",
+            It => "Avvio in corso",
+        },
+        "bp_status_running" => match lang {
+            En => "In game",
+            It => "In gioco",
+        },
+        "bp_status_stopping" => match lang {
+            En => "Closing",
+            It => "Chiusura in corso",
+        },
+        "bp_status_error" => match lang {
+            En => "Launch error",
+            It => "Errore di avvio",
+        },
+        "bp_controller" => match lang {
+            En => "Controller",
+            It => "Controller",
+        },
+        "bp_no_controller" => match lang {
+            En => "No controller connected",
+            It => "Nessun controller collegato",
+        },
+        "bp_controller_connected" => match lang {
+            En => "connected",
+            It => "collegato",
+        },
+        "bp_controller_mapping" => match lang {
+            En => "Controller mapping",
+            It => "Mappatura controller",
+        },
+        "bp_controller_mapping_desc" => match lang {
+            En => {
+                "D-pad / left stick navigate · A confirm · B back · X secondary · Y search · LB/RB section · LT/RT filter · Start settings · Back exit."
+            }
+            It => {
+                "D-pad / stick sinistro navigano · A conferma · B indietro · X secondario · Y cerca · LB/RB sezione · LT/RT filtro · Start impostazioni · Back esci."
+            }
+        },
+        "bp_auto_start" => match lang {
+            En => "Start in Big Picture",
+            It => "Avvia in Big Picture",
+        },
+        "bp_auto_start_sub" => match lang {
+            En => "Open this interface automatically when the app starts",
+            It => "Apri questa interfaccia automaticamente all'avvio",
+        },
+        "bp_dynamic_background" => match lang {
+            En => "Dynamic background",
+            It => "Sfondo dinamico",
+        },
+        "bp_dynamic_background_sub" => match lang {
+            En => "Use the selected game's artwork behind the interface",
+            It => "Usa l'artwork del gioco selezionato dietro l'interfaccia",
+        },
+        "bp_background_dim" => match lang {
+            En => "Background dimming",
+            It => "Oscuramento sfondo",
+        },
+        "bp_background_dim_sub" => match lang {
+            En => "Keeps covers and text readable over bright artwork",
+            It => "Mantiene copertine e testi leggibili su artwork luminosi",
+        },
+        "bp_reduce_motion" => match lang {
+            En => "Reduce animations",
+            It => "Riduci animazioni",
+        },
+        "bp_reduce_motion_sub" => match lang {
+            En => "Shorter, calmer transitions",
+            It => "Transizioni più brevi e discrete",
+        },
+        "bp_cover_scale" => match lang {
+            En => "Cover size",
+            It => "Dimensione copertine",
+        },
+        "bp_cover_scale_sub" => match lang {
+            En => "Scales the cards in Big Picture only",
+            It => "Ridimensiona le card solo in Big Picture",
+        },
+        "bp_recent_count" => match lang {
+            En => "Games per home row",
+            It => "Giochi per riga nella Home",
+        },
+        "bp_recent_count_sub" => match lang {
+            En => "How many games appear in the home carousels",
+            It => "Quanti giochi mostrare nei caroselli della Home",
+        },
+        "bp_open_preferences" => match lang {
+            En => "Open full preferences",
+            It => "Apri preferenze complete",
+        },
+        "bp_hint_home" => match lang {
+            En => "A Open · Y Search · LB/RB Section · X Favorite · B Exit",
+            It => "A Apri · Y Cerca · LB/RB Sezione · X Preferito · B Esci",
+        },
+        "bp_hint_browser" => match lang {
+            En => "A Details · B Back · X Favorite · Y Search · LT/RT Filter · LB/RB Section",
+            It => "A Dettagli · B Indietro · X Preferito · Y Cerca · LT/RT Filtro · LB/RB Sezione",
+        },
+        "bp_hint_search" => match lang {
+            En => "Type to search · Down results · B Back",
+            It => "Scrivi per cercare · Giù risultati · B Indietro",
+        },
+        "bp_hint_detail" => match lang {
+            En => "A Play · B Back · Up/Down Actions",
+            It => "A Gioca · B Indietro · Su/Giù Azioni",
+        },
+        "bp_hint_settings" => match lang {
+            En => "Up/Down Move · Left/Right Adjust · A Toggle · B Back",
+            It => "Su/Giù Muovi · Sinistra/Destra Regola · A Conferma · B Indietro",
+        },
+        "bp_game_count" => match lang {
+            En => "games",
+            It => "giochi",
+        },
+        "bp_empty_library" => match lang {
+            En => "Your library is empty. Add games from the desktop interface.",
+            It => "La libreria è vuota. Aggiungi giochi dall'interfaccia desktop.",
+        },
+        "bp_play" => match lang {
+            En => "PLAY",
+            It => "GIOCA",
+        },
+        "bp_running" => match lang {
+            En => "RUNNING",
+            It => "IN GIOCO",
+        },
+        "bp_launching" => match lang {
+            En => "LAUNCHING",
+            It => "AVVIO IN CORSO",
+        },
+        "bp_stopping" => match lang {
+            En => "CLOSING",
+            It => "CHIUSURA",
+        },
+        "bp_error" => match lang {
+            En => "LAUNCH ERROR",
+            It => "ERRORE DI AVVIO",
+        },
+        "bp_focused_favorite" => match lang {
+            En => "Added to favorites",
+            It => "Aggiunto ai preferiti",
+        },
+        "bp_focused_unfavorite" => match lang {
+            En => "Removed from favorites",
+            It => "Rimosso dai preferiti",
+        },
+        "bp_sort_changed" => match lang {
+            En => "Sort order updated",
+            It => "Ordinamento aggiornato",
+        },
+        "bp_filter_changed" => match lang {
+            En => "Filter updated",
+            It => "Filtro aggiornato",
+        },
+        "bp_keyboard_hint" => match lang {
+            En => "Arrows navigate · Enter confirm · Esc back · Ctrl+B desktop",
+            It => "Frecce navigano · Invio conferma · Esc indietro · Ctrl+B desktop",
+        },
+        "bp_no_controllers" => match lang {
+            En => "Connect a controller to navigate from the couch",
+            It => "Collega un controller per navigare dal divano",
+        },
+
         _ => "",
     }
 }

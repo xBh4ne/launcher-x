@@ -68,6 +68,13 @@ impl AppDirs {
         self.cache_dir.join("thumbs")
     }
 
+    /// Blurred 16:9 backdrops used by the Big Picture interface. They are tiny
+    /// (480x270) and cached on disk so selecting a game never decodes art on
+    /// the GTK main thread.
+    pub fn backdrop_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("backdrops")
+    }
+
     /// Scaled cover thumbnails used by the grid and the list.
     pub fn cover_thumbs_dir(&self) -> PathBuf {
         self.cache_thumbs_dir().join("tiles")

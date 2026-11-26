@@ -346,6 +346,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     );
     general.add(&search_title_row);
 
+    // The same flag is used by the Big Picture favorites section.
+    let favorite_switch = adw::SwitchRow::builder()
+        .title(i18n::tr(lang, "bp_favorites"))
+        .active(game.is_favorite())
+        .build();
+    general.add(&favorite_switch);
+
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
     let exe_row = action_row(
         i18n::tr(lang, "executable"),
@@ -809,6 +816,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let workdir_value = workdir_value.clone();
         let prefix_value = prefix_value.clone();
         let fix_switch = fix_switch.clone();
+        let favorite_switch = favorite_switch.clone();
         let last_name = last_name.clone();
         let last_search_title = last_search_title.clone();
         move || {
@@ -834,6 +842,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 .checked_sub(1)
                 .and_then(|index| installed.get(index))
                 .cloned();
+            let mut structure_changed = false;
             let mut state = ui.state.borrow_mut();
             if let Some(game) = state.library.game_mut(&game_id) {
                 if !name.is_empty() {
@@ -868,8 +877,17 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 game.online_fix = fix_switch.is_active();
                 game.meta
                     .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
+                let was_favorite = game.is_favorite();
+                game.set_favorite(favorite_switch.is_active());
+                structure_changed =
+                    name_changed || search_changed || was_favorite != game.is_favorite();
             }
             drop(state);
+            if structure_changed {
+                // Big Picture may be the visible layer; its Home and browser
+                // order, favorites and search text depend on these fields.
+                ui.content_generation.set(ui.content_generation.get() + 1);
+            }
             ui.schedule_save_library();
             *last_name.borrow_mut() = name;
             *last_search_title.borrow_mut() = search_title.clone();
@@ -919,6 +937,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     {
         let save = save.clone();
         fix_switch.connect_active_notify(move |_| save());
+    }
+    {
+        let save = save.clone();
+        favorite_switch.connect_active_notify(move |_| save());
     }
 
     cursors::apply_on_map(&dialog);

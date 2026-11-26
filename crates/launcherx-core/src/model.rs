@@ -37,6 +37,8 @@ pub mod meta {
     pub const EXE_CANDIDATES: &str = "exe_candidates";
     /// Set when several plausible executables exist and the user must choose.
     pub const NEEDS_EXE_CHOICE: &str = "needs_exe_choice";
+    /// Set when the user marked the game as a favorite (shared by every view).
+    pub const FAVORITE: &str = "favorite";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -203,6 +205,24 @@ impl Game {
     pub fn has_valid_cover(&self) -> bool {
         self.cover.as_ref().is_some_and(|path| path.is_file())
     }
+
+    /// Whether the user marked this game as a favorite.
+    pub fn is_favorite(&self) -> bool {
+        self.meta
+            .get(meta::FAVORITE)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Sets or clears the favorite flag. Returns `true` when the value changed.
+    pub fn set_favorite(&mut self, favorite: bool) -> bool {
+        if self.is_favorite() == favorite {
+            return false;
+        }
+        self.meta
+            .insert(meta::FAVORITE.to_string(), Value::Bool(favorite));
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -216,6 +236,20 @@ pub struct MergeStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorite_flag_roundtrips() {
+        let mut game = Game::new("local:1", "Game", Source::Local, LaunchMode::Native);
+        assert!(!game.is_favorite());
+        assert!(game.set_favorite(true));
+        assert!(game.is_favorite());
+        assert!(!game.set_favorite(true));
+        let json = serde_json::to_string(&game).unwrap();
+        let decoded: Game = serde_json::from_str(&json).unwrap();
+        assert!(decoded.is_favorite());
+        assert!(game.set_favorite(false));
+        assert!(!game.is_favorite());
+    }
 
     #[test]
     fn search_title_falls_back_to_display_name() {

@@ -324,10 +324,20 @@ impl LaunchPlan {
         {
             command.current_dir(dir);
         }
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|error| LaunchError::Spawn(format!("{}: {error}", self.program.display())))?;
-        Ok(child.id())
+        let pid = child.id();
+        // Reap the child when it exits. Dropping a std Child leaves a zombie
+        // on Unix, which made the lifecycle tracker believe the game was still
+        // running. The thread only waits; it does not block the UI.
+        std::thread::Builder::new()
+            .name("launcherx-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            })
+            .ok();
+        Ok(pid)
     }
 
     /// Human readable command, for the game editor preview.
