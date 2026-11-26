@@ -26,13 +26,12 @@ use launcherx_core::util;
 
 use crate::animated;
 use crate::app::Ui;
+use crate::cursors;
 use crate::jobs::Job;
 
-fn persist(ui: &Ui) {
-    let state = ui.state.borrow();
-    if let Err(error) = settings::save_settings(&state.dirs.settings_file(), &state.settings) {
-        tracing::error!("could not save settings: {error}");
-    }
+fn persist(ui: &Rc<Ui>) {
+    // Coalesced: text fields and the cover slider fire many changes per second.
+    ui.schedule_save_settings();
 }
 
 /// Whether a name/search-title edit should start a new automatic cover search.
@@ -292,6 +291,7 @@ fn open_executable_dialog(
     });
     let on_closed = Rc::new(on_closed);
     dialog.connect_closed(move |_| on_closed());
+    cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
 }
 
@@ -310,6 +310,8 @@ fn human_size(bytes: u64) -> String {
 type EditorSave = Rc<dyn Fn()>;
 
 pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
+    let started = std::time::Instant::now();
+    ui.pause_animations();
     let state = ui.state.borrow();
     let Some(game) = state.library.game(game_id).cloned() else {
         return;
@@ -772,6 +774,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
         });
         if let Some(dialog) = dialog_for_present.upgrade() {
+            cursors::apply_on_map(&alert);
             alert.present(Some(&dialog));
         }
     });
@@ -783,6 +786,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     dialog.connect_closed(move |_| {
         ui_close.editor_cover_rows.borrow_mut().remove(&editor_id);
         persist(&ui_close);
+        ui_close.resume_animations();
     });
 
     // Autosave: persist as soon as a field is applied or a switch toggled.
@@ -864,9 +868,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 game.online_fix = fix_switch.is_active();
                 game.meta
                     .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
-                let _ = state.library.save();
             }
             drop(state);
+            ui.schedule_save_library();
             *last_name.borrow_mut() = name;
             *last_search_title.borrow_mut() = search_title.clone();
             ui.update_tile(&game_id);
@@ -917,7 +921,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         fix_switch.connect_active_notify(move |_| save());
     }
 
+    cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
+    tracing::debug!("editor built in {:?}", started.elapsed());
 }
 
 // ---------------------------------------------------------------------------
@@ -976,6 +982,8 @@ pub fn open_cover_picker(
     parent: &impl IsA<gtk::Widget>,
     cover_row: Option<glib::WeakRef<adw::ActionRow>>,
 ) {
+    let started = std::time::Instant::now();
+    ui.pause_animations();
     let (game, dirs, lang) = {
         let state = ui.state.borrow();
         let Some(game) = state.library.game(game_id).cloned() else {
@@ -1218,7 +1226,9 @@ pub fn open_cover_picker(
                             ui_for_cards.tx.clone(),
                             160,
                             240,
-                            4,
+                            0,
+                            animated::next_token(),
+                            ui_for_cards.anim_cache_dir.clone(),
                         );
                     }
                 }
@@ -1247,8 +1257,13 @@ pub fn open_cover_picker(
     let _ = poll;
 
     let ui_closed = ui.clone();
-    dialog.connect_closed(move |_| clear_picker_previews(&ui_closed));
+    dialog.connect_closed(move |_| {
+        clear_picker_previews(&ui_closed);
+        ui_closed.resume_animations();
+    });
+    cursors::apply_on_map(&dialog);
     dialog.present(Some(parent));
+    tracing::debug!("cover picker built in {:?}", started.elapsed());
 }
 
 fn clear_picker_previews(ui: &Rc<Ui>) {
@@ -1626,6 +1641,7 @@ fn build_picker_card(
             row.set_subtitle(i18n::tr(lang, "downloading_cover"));
         }
     });
+    cursors::apply_tree(&card);
     flow.append(&card);
 }
 
@@ -1638,6 +1654,8 @@ fn game_for_download(ui: &Rc<Ui>, game_id: &str) -> Option<Game> {
 // ---------------------------------------------------------------------------
 
 pub fn open_settings(ui: Rc<Ui>) {
+    let started = std::time::Instant::now();
+    ui.pause_animations();
     let (settings, proton, dirs, lang) = {
         let state = ui.state.borrow();
         (
@@ -1779,7 +1797,7 @@ pub fn open_settings(ui: Rc<Ui>) {
                     let paths = state.settings.local_library_dirs.clone();
                     drop(state);
                     rebuild_folder_rows(&group, &paths, ui.clone());
-                    ui.start_scan(true);
+                    ui.start_scan();
                 }
             },
         );
@@ -1975,7 +1993,7 @@ pub fn open_settings(ui: Rc<Ui>) {
                 let _ = state.library.save();
             }
             persist(&ui);
-            ui.rebuild();
+            ui.reload_all_covers();
         });
     }
     cover_group.add(&animated_switch);
@@ -2018,10 +2036,23 @@ pub fn open_settings(ui: Rc<Ui>) {
         .build();
     {
         let ui = ui.clone();
+        // Dragging the slider fires many events; rebuild the tiles only once
+        // the user stops moving it.
+        let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         size_scale.connect_value_changed(move |scale| {
             ui.state.borrow_mut().settings.cover_scale = scale.value().clamp(0.6, 1.6);
             persist(&ui);
-            ui.rebuild_tiles();
+            if let Some(id) = debounce.borrow_mut().take() {
+                id.remove();
+            }
+            let ui = ui.clone();
+            let debounce_inner = debounce.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
+                    debounce_inner.borrow_mut().take();
+                    ui.rebuild_tiles();
+                });
+            *debounce.borrow_mut() = Some(id);
         });
     }
     size_box.append(&size_title);
@@ -2111,7 +2142,10 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     dialog.add(&page);
     let ui_close = ui.clone();
-    dialog.connect_closed(move |_| persist(&ui_close));
+    dialog.connect_closed(move |_| {
+        persist(&ui_close);
+        ui_close.resume_animations();
+    });
     let (proton_count, library_count) = {
         let state = ui.state.borrow();
         (state.proton.len(), state.library.games().len())
@@ -2120,7 +2154,9 @@ pub fn open_settings(ui: Rc<Ui>) {
         "settings opened with {proton_count} Proton installs and {library_count} games in {}",
         dirs.config_dir.display()
     );
+    cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
+    tracing::debug!("preferences built in {:?}", started.elapsed());
 }
 
 fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<Ui>) {
@@ -2171,6 +2207,7 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
         });
         group.add(&row);
     }
+    cursors::apply_tree(group);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2281,6 +2318,7 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
         expander.add_css_class("provider-row");
         let handle = gtk::Image::from_icon_name("list-drag-handle-symbolic");
         handle.set_tooltip_text(Some(i18n::tr(lang, "drag_to_reorder")));
+        handle.set_cursor_from_name(Some("pointer"));
         expander.add_prefix(&handle);
 
         let switch = gtk::Switch::builder()
@@ -2517,32 +2555,34 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
 
         group.add(&expander);
     }
+    cursors::apply_tree(group);
 }
 
 fn sync_covers(dirs: &AppDirs, library: &mut launcherx_core::library::Library, kind: CoverType) {
-    let grid_type = match kind {
-        CoverType::Static => GridType::Static,
-        CoverType::Animated => GridType::Animated,
+    let wanted = match kind {
+        CoverType::Static => "static",
+        CoverType::Animated => "animated",
     };
-    for game in library.games_mut() {
-        let slug = util::slugify(&game.id);
-        let prefix = format!("{slug}-");
-        let wanted = format!(
-            "{prefix}{}.",
-            match grid_type {
-                GridType::Static => "static",
-                GridType::Animated => "animated",
-            }
-        );
-        let Ok(entries) = std::fs::read_dir(dirs.covers_dir()) else {
-            return;
-        };
+    // Scan the covers directory once instead of once per game.
+    let mut by_slug: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(dirs.covers_dir()) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(&wanted) {
-                game.cover = Some(entry.path());
-                break;
-            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some((stem, _extension)) = name.rsplit_once('.') else {
+                continue;
+            };
+            let Some(slug) = stem.strip_suffix(&format!("-{wanted}")) else {
+                continue;
+            };
+            by_slug.insert(slug.to_string(), entry.path());
+        }
+    }
+    for game in library.games_mut() {
+        if let Some(path) = by_slug.get(&util::slugify(&game.id)) {
+            game.cover = Some(path.clone());
         }
     }
 }

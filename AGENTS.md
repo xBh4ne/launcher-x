@@ -57,6 +57,10 @@ accounts, no logins, no game installation/update management.
     MobyGames) and the cover source cache.
   - `crates/launcherx-gtk`: binary `launcher-x`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + `timeout_add_local`.
+    `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
+    `cover_index.rs` resolves cover files, `thumbs.rs` generates cached
+    thumbnails, `animated.rs` decodes animation frames and `cursors.rs` gives
+    every actionable control the pointer cursor (text fields keep I-beam).
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.
 - Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).
@@ -84,11 +88,24 @@ accounts, no logins, no game installation/update management.
   win. Reference behaviour comes from `onlinefix-linux`.
 - Covers: static and animated are stored separately; the UI can switch between
   them. When animated grids are missing, SteamGridDB falls back to static ones.
-  Animated WebP/GIF frames are decoded with gdk-pixbuf; APNG is decoded with the
-  Rust `image` crate because gdk-pixbuf builds often lack APNG support. Frames
-  are scaled on a worker thread and sent to the main loop as raw RGBA
-  (`GdkMemoryTexture`), because GTK 4 cannot render `PixbufAnimation` directly
-  and decoding frames on the main thread stalled startup. Grid tiles keep a 2:3
+  Animated WebP, GIF and APNG frames are decoded with the Rust `image` and
+  `image-webp` decoders (gdk-pixbuf/libwebp is used for fast WebP frame
+  decoding), scaled once to the tile size and sent to the main loop as shared
+  `glib::Bytes`, because GTK 4 cannot render `PixbufAnimation` directly and
+  decoding frames on the main thread stalled startup. Every visible cover
+  plays its whole loop with no sampling or truncation, and playback runs at
+  30-50 fps (delays slower than 33 ms are shortened). Frames are stepped with a
+  virtual clock: gdk-pixbuf's animation iterator is time based, so advancing it
+  with the wall clock in a decode loop stores duplicate frames and makes
+  animations look frozen. Covers keep playing for one viewport of prefetch
+  and a 2 s grace after leaving the screen (so scrolling never pauses what is
+  visible); far offscreen covers and animations behind a modal dialog pause.
+  Playback streams frames from the cache file, so starting a cover costs one
+  frame read instead of loading its whole loop. Decoded frames are
+  cached on disk (`cache/animations`, pruned to 1 GiB) and warmed in the
+  background, so a loop is decoded only when the cover is new and scrolling
+  starts immediately. At most eight covers are decoded at once; a gdk-pixbuf
+  fallback streams frames for files the fast decoders reject. Grid tiles keep a 2:3
   cover ratio and show only the game name: no source badge, no wrapping, and a
   marquee scroll on hover when the title is too long (padding is around the
   text only). The cover width fixes the tile width so columns follow the cover
@@ -96,6 +113,12 @@ accounts, no logins, no game installation/update management.
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
+- Tile covers use scaled thumbnails from the cache (`cache/thumbs/tiles`,
+  keyed by source path, mtime, size and tile size) so hundreds of 600x900
+  covers no longer keep hundreds of megabytes of textures alive. Originals are
+  still used by the editor and the cover picker. Settings and library writes
+  from dialogs are debounced; the game editor writes the library after a short
+  pause instead of on every focus change.
 - Game grid is the default Cartridges-style view; the compact list view uses
   a fixed 2:3 cover slot (loading/image/placeholder stack) so titles always
   start on the same column, a clear title/store hierarchy with store icon,
@@ -108,8 +131,10 @@ accounts, no logins, no game installation/update management.
   keep working. A Preferences slider scales covers only in the grid. Saving a
   game or downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
-  Category/search changes use FlowBox filter/sort on persistent tiles, so
-  switching sections never destroys widgets or re-decodes covers. Covers are
+  Category/search changes use FlowBox/ListBox filter/sort on persistent widgets
+  backed by a per-rebuild visibility and sort snapshot, so switching sections
+  never destroys widgets or re-decodes covers. Only the active view is built;
+  the other one is created lazily when the user switches. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
   during startup. Categories live in a collapsible sidebar with a plain globe
   icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
@@ -117,10 +142,13 @@ accounts, no logins, no game installation/update management.
 - Covers come from three configurable providers tried in priority order with
   automatic fallback (SteamGridDB → IGDB → TheGamesDB). These are the only
   sources exposed in Preferences; all provide portrait artwork suitable for the
-  2:3 grid. RAWG, LaunchBox, ScreenScraper and MobyGames are no longer
-  selectable and are stripped from saved settings. Credentials stay in the
-  private config; the source of each cover is recorded in `cover_sources.json`
-  along with the last outcome. Manually chosen covers are never replaced.
+  2:3 grid. HTTP uses process-wide `ureq` agents so connections are reused
+  across provider queries and downloads. RAWG, LaunchBox, ScreenScraper and
+  MobyGames are no longer selectable and are stripped from saved settings.
+  Credentials stay in the private config; the source of each cover is recorded
+  in `cover_sources.json` along with the last outcome (kept in memory with a
+  hash index during an update and reloaded only when another writer changes
+  it). Manually chosen covers are never replaced.
   Queries progress from the exact title to normalized, subtitle/edition-trimmed,
   franchise-prefix and Roman/Arabic variants; every result is validated with a
   similarity score so a sequel or remaster cannot be picked by mistake. IGDB caches its Twitch token in memory.

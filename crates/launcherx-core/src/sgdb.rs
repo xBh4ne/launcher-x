@@ -5,8 +5,6 @@
 //! The API key is supplied by the user and is only stored in the local
 //! configuration file (or the `LAUNCHERX_SGDB_KEY` environment variable).
 
-use std::time::Duration;
-
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -69,14 +67,8 @@ pub struct SgdbClient {
 
 impl SgdbClient {
     pub fn new(key: impl Into<String>) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .user_agent(format!("LauncherX/{}", crate::VERSION))
-            .timeout_per_call(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
         Self {
-            agent,
+            agent: crate::net::api_agent().clone(),
             key: key.into(),
         }
     }

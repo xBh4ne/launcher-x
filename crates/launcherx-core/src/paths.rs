@@ -68,6 +68,16 @@ impl AppDirs {
         self.cache_dir.join("thumbs")
     }
 
+    /// Scaled cover thumbnails used by the grid and the list.
+    pub fn cover_thumbs_dir(&self) -> PathBuf {
+        self.cache_thumbs_dir().join("tiles")
+    }
+
+    /// Decoded animation frames, so long loops are decoded only once.
+    pub fn animation_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("animations")
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.logs_dir().join("launcher-x.log")
     }

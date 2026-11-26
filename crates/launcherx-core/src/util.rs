@@ -166,43 +166,76 @@ pub fn process_state(pid: u32) -> Option<ProcessState> {
     }
 }
 
+/// Canonical form of `path` used to detect running processes.
+///
+/// Returned once per game when a launch is tracked, so the one second poll
+/// does not canonicalize the same directory on every tick.
+#[derive(Debug, Clone)]
+pub struct ProcessRoot {
+    path: PathBuf,
+    unix: Vec<u8>,
+    windows: Vec<u8>,
+}
+
+impl ProcessRoot {
+    pub fn new(root: &Path) -> Self {
+        let path = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let unix = path.display().to_string().replace('\\', "/").into_bytes();
+        let windows = unix
+            .iter()
+            .map(|byte| if *byte == b'/' { b'\\' } else { *byte })
+            .collect();
+        Self {
+            path,
+            unix,
+            windows,
+        }
+    }
+}
+
 /// True while any process on the system has its executable or command line
 /// under `root`. Used to detect a game that was started through a launcher
 /// (Steam/Epic) whose top-level process is not the game itself.
 pub fn process_running_under(root: &Path) -> bool {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let root_norm = root.display().to_string().replace('\\', "/");
+    process_running_under_root(&ProcessRoot::new(root))
+}
+
+/// Same as [`process_running_under`] with a precomputed root. Scans `/proc`
+/// without allocating per process: command lines are matched on raw bytes.
+pub fn process_running_under_root(root: &ProcessRoot) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
+    let own_pid = std::process::id();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
-        {
+        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == own_pid {
             continue;
         }
         let dir = entry.path();
-        if let Ok(exe) = std::fs::read_link(dir.join("exe")) {
-            let path = exe.display().to_string().replace('\\', "/");
-            if path.starts_with(&root_norm) {
-                return true;
-            }
+        if let Ok(exe) = std::fs::read_link(dir.join("exe"))
+            && exe.starts_with(&root.path)
+        {
+            return true;
         }
-        if let Ok(cmd) = std::fs::read(dir.join("cmdline")) {
-            let joined = cmd
-                .split(|byte| *byte == 0)
-                .filter(|arg| !arg.is_empty())
-                .map(|arg| String::from_utf8_lossy(arg).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if joined.replace('\\', "/").contains(&root_norm) {
-                return true;
-            }
+        if let Ok(cmd) = std::fs::read(dir.join("cmdline"))
+            && (contains_bytes(&cmd, &root.unix) || contains_bytes(&cmd, &root.windows))
+        {
+            return true;
         }
     }
     false
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 #[cfg(test)]
@@ -234,5 +267,12 @@ mod tests {
     fn reports_process_state() {
         assert_eq!(process_state(std::process::id()), Some(ProcessState::Alive));
         assert_eq!(process_state(u32::MAX), None);
+    }
+
+    #[test]
+    fn process_root_does_not_match_unrelated_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ProcessRoot::new(dir.path());
+        assert!(!process_running_under_root(&root));
     }
 }

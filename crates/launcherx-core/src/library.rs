@@ -125,36 +125,57 @@ impl Library {
     }
 
     pub fn upsert_imported(&mut self, incoming: Vec<Game>) -> MergeStats {
+        use std::collections::HashMap;
+
         let mut stats = MergeStats::default();
+        // One pass instead of a linear search per imported game: large Steam
+        // libraries (thousands of entries) otherwise make every rescan
+        // quadratic.
+        let mut by_id: HashMap<String, usize> = self
+            .file
+            .games
+            .iter()
+            .enumerate()
+            .map(|(index, game)| (game.id.clone(), index))
+            .collect();
+        let mut by_root: HashMap<PathBuf, usize> = self
+            .file
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, game)| game.source == Source::Local)
+            .filter_map(|(index, game)| game.meta_path(meta::ROOT).map(|root| (root, index)))
+            .collect();
+
         for new_game in incoming {
             if self.file.ignored.contains(&new_game.id) {
                 stats.skipped += 1;
                 continue;
             }
-            if let Some(existing) = self
-                .file
-                .games
-                .iter_mut()
-                .find(|game| game.id == new_game.id)
-            {
-                merge_imported(existing, new_game);
+            if let Some(&index) = by_id.get(&new_game.id) {
+                merge_imported(&mut self.file.games[index], new_game);
                 stats.updated += 1;
                 continue;
             }
             // Defensive dedupe for local games whose id scheme changed between versions.
             if new_game.source == Source::Local
                 && let Some(root) = new_game.meta_path(meta::ROOT)
-                && let Some(existing) = self.file.games.iter_mut().find(|game| {
-                    game.source == Source::Local
-                        && game
-                            .meta_path(meta::ROOT)
-                            .is_some_and(|other| other == root)
-                })
+                && let Some(&index) = by_root.get(&root)
             {
-                merge_imported(existing, new_game);
+                let existing_id = self.file.games[index].id.clone();
+                merge_imported(&mut self.file.games[index], new_game);
+                by_id.entry(existing_id).or_insert(index);
                 stats.updated += 1;
                 continue;
             }
+            let index = self.file.games.len();
+            if let Some(root) = new_game
+                .meta_path(meta::ROOT)
+                .filter(|_| new_game.source == Source::Local)
+            {
+                by_root.insert(root, index);
+            }
+            by_id.insert(new_game.id.clone(), index);
             self.file.games.push(new_game);
             stats.added += 1;
         }
@@ -432,5 +453,50 @@ mod tests {
         fs::remove_dir_all(&game_dir).unwrap();
         assert_eq!(library.prune_missing_local(std::slice::from_ref(&root)), 1);
         assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn large_rescans_still_match_each_id_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let batch: Vec<Game> = (0..250)
+            .map(|index| steam_game(&format!("steam:{index}"), "Game"))
+            .collect();
+        assert_eq!(library.upsert_imported(batch.clone()).added, 250);
+
+        let mut renamed = batch;
+        for game in &mut renamed {
+            game.name = "Renamed".into();
+        }
+        let stats = library.upsert_imported(renamed);
+        assert_eq!(stats.updated, 250);
+        assert_eq!(stats.added, 0);
+        assert_eq!(library.games().len(), 250);
+        assert!(library.games().iter().all(|game| game.name == "Renamed"));
+    }
+
+    #[test]
+    fn local_games_with_an_old_id_are_merged_by_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("games/Same Folder");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut first = Game::new("local:old", "Same Folder", Source::Local, LaunchMode::Umu);
+        first.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        library.upsert_imported(vec![first]);
+
+        let mut rescanned = Game::new("local:new", "Same Folder", Source::Local, LaunchMode::Umu);
+        rescanned.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        let stats = library.upsert_imported(vec![rescanned]);
+        assert_eq!(stats.updated, 1);
+        assert_eq!(stats.added, 0);
+        assert_eq!(library.games().len(), 1);
+        assert_eq!(library.games()[0].id, "local:old");
     }
 }

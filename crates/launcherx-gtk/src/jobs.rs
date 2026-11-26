@@ -9,7 +9,7 @@ use std::time::Duration;
 use launcherx_core::import::ImportReport;
 
 /// One decoded animation frame, ready to become a `GdkMemoryTexture`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CoverFrame {
     pub game_id: String,
     /// Tile generation that produced the frame; stale frames are ignored.
@@ -18,7 +18,9 @@ pub struct CoverFrame {
     pub height: i32,
     pub stride: usize,
     pub has_alpha: bool,
-    pub pixels: Vec<u8>,
+    /// RGBA/RGB pixels shared with the decoded frame cache; cloning the bytes
+    /// only bumps a reference count, so playback copies no pixel data.
+    pub bytes: glib::Bytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +58,33 @@ pub struct CoverSummary {
     pub cancelled: bool,
 }
 
+/// Which view requested a cover thumbnail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoverTarget {
+    /// Grid tile, identified by game id.
+    Grid(String),
+    /// List row, identified by game id.
+    List(String),
+}
+
 #[derive(Debug)]
 pub enum Job {
     /// Library scan finished.
     Scanned(ImportReport),
     /// An animated cover frame was decoded in a worker thread.
     CoverFrame(CoverFrame),
+    /// A frame worker finished preparing its frames and started playback.
+    /// Used to bound how many covers are decoded at the same time while all
+    /// visible ones keep playing.
+    AnimationReady { token: u64 },
+    /// A scaled cover thumbnail was produced (or failed) in a worker thread.
+    CoverThumb {
+        target: CoverTarget,
+        generation: u64,
+        path: Option<PathBuf>,
+    },
+    /// An animation worker exited and released its frame budget slot.
+    AnimationEnded { token: u64 },
     /// A cover was downloaded; `None` means the download failed.
     Cover {
         game_id: String,

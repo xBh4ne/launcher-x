@@ -17,6 +17,7 @@ pub mod import;
 pub mod launch;
 pub mod library;
 pub mod model;
+pub mod net;
 pub mod paths;
 pub mod proton;
 pub mod providers;

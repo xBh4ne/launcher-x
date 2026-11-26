@@ -2,8 +2,12 @@
 
 mod animated;
 mod app;
+mod cover_index;
+mod cursors;
 mod dialogs;
 mod jobs;
+mod thumbs;
+mod widgets;
 
 use clap::Parser;
 use gio::prelude::*;

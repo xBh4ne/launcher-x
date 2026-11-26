@@ -44,9 +44,10 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   arrives. A "refresh all" action runs on worker threads with a live progress
   bar, per-source counters and a final summary (found / not found / errors) with
   a retry action for missing titles. Choose **static** or **animated**
-  (WebP/APNG, including APNG decoded in Rust) covers; if animated grids are
-  missing, static ones are used instead. Epic games can also use their official
-  catalog art without an API key.
+  (WebP/GIF/APNG; every visible loop plays at 30-50 fps with no frame limit,
+  decoded frames are cached on disk and off-screen or modal-covered grids pause) covers; if animated grids are
+  missing, static ones are used instead. Epic games can also use their
+  official catalog art without an API key.
 - Responsive Cartridges-style grid: the number of columns follows the cover size
   and the window width. Tiles show only the game name (long titles scroll on
   hover), a play icon appears on hover and a spinner shows while launching.

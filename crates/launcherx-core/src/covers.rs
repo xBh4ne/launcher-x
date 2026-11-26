@@ -113,22 +113,11 @@ pub fn save_cover(
     // extension (a provider can switch between JPEG, PNG and WebP). Manual
     // selections are stored under the same naming scheme, but an automatic
     // download is never started for a game with a valid manual cover.
-    let keep = path.file_name().map(|name| name.to_os_string());
-    let kind_suffix = match kind {
-        GridType::Static => "static",
-        GridType::Animated => "animated",
-    };
-    let exact_prefix = format!("{}-{kind_suffix}.", slugify(game_id));
-    if let Ok(entries) = fs::read_dir(covers_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if keep.as_ref().is_some_and(|keep| keep == &name) {
-                continue;
-            }
-            let text = name.to_string_lossy();
-            if text.starts_with(&exact_prefix) {
-                let _ = fs::remove_file(entry.path());
-            }
+    // Checking the known extensions avoids a full directory scan per download.
+    for extension in ["jpg", "jpeg", "png", "webp", "gif", "avif"] {
+        let previous = covers_dir.join(cover_file(game_id, kind, extension));
+        if previous != path {
+            let _ = fs::remove_file(previous);
         }
     }
     Ok(path)
@@ -192,12 +181,7 @@ pub fn download_grid(
 
 /// Downloads an Epic catalog cover (no SteamGridDB key needed).
 pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, CoverError> {
-    let agent = ureq::Agent::config_builder()
-        .user_agent(format!("LauncherX/{}", crate::VERSION))
-        .timeout_per_call(Some(std::time::Duration::from_secs(20)))
-        .build()
-        .new_agent();
-    let mut response = agent
+    let mut response = crate::net::api_agent()
         .get(url)
         .call()
         .map_err(|error| SgdbError::Request(error.to_string()))?;
@@ -246,12 +230,7 @@ pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError>
         }
     }
 
-    let agent = ureq::Agent::config_builder()
-        .user_agent(format!("LauncherX/{}", crate::VERSION))
-        .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
+    let agent = crate::net::download_agent();
     let mut response = agent
         .get(url)
         .header("Accept", "image/*")

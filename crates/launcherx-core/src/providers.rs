@@ -289,15 +289,8 @@ pub enum ProviderEvent {
     Finished(ProviderKind),
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .user_agent(format!("LauncherX/{}", crate::VERSION))
-        .timeout_global(Some(Duration::from_secs(20)))
-        // Status codes are handled explicitly so their JSON error bodies can be
-        // logged and classified (401, 429, 5xx, ...).
-        .http_status_as_error(false)
-        .build()
-        .new_agent()
+fn agent() -> &'static ureq::Agent {
+    crate::net::api_agent()
 }
 
 /// Normalized name similarity (0..1). Kept as a public helper for callers and
@@ -1345,7 +1338,7 @@ fn fetch_mobygames(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, 
         let mut queries = 1;
         if let Some(platform_id) = platform
             && let Some((image, width, height)) =
-                moby_platform_cover(&http, id, platform_id, cfg.api_key.trim(), &mut queries)?
+                moby_platform_cover(http, id, platform_id, cfg.api_key.trim(), &mut queries)?
         {
             tracing::debug!(
                 "MobyGames: selected game_id={} platform={} title={:?}",

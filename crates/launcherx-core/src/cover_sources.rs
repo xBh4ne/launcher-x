@@ -7,6 +7,7 @@
 //! passes do not hammer the providers, but an explicit refresh always bypasses
 //! the negative cache. Errors are never cached: they must be retried.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,42 +56,87 @@ pub struct CoverSource {
 pub struct CoverSources {
     path: PathBuf,
     entries: Vec<CoverSource>,
+    /// `game_id` -> position in `entries`, kept in sync by `record`/`remove`.
+    index: HashMap<String, usize>,
+    /// `(modified nano timestamp, length)` of the file this state came from.
+    stamp: Option<(u64, u64)>,
 }
 
 impl CoverSources {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let entries = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<CoverSource>>(&text).ok())
+        let text = fs::read_to_string(&path).ok();
+        let entries = text
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<CoverSource>>(text).ok())
             .unwrap_or_default();
-        Self { path, entries }
+        let stamp = file_stamp(&path);
+        Self::from_entries(path, entries, stamp)
+    }
+
+    fn from_entries(path: PathBuf, entries: Vec<CoverSource>, stamp: Option<(u64, u64)>) -> Self {
+        let index = entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.game_id.clone(), position))
+            .collect();
+        Self {
+            path,
+            entries,
+            index,
+            stamp,
+        }
+    }
+
+    /// Reloads from disk only when another writer (the manual cover picker)
+    /// changed the file. Avoids re-reading and re-parsing the whole cache for
+    /// every download of a long cover update.
+    pub fn reload_if_changed(&mut self) {
+        if file_stamp(&self.path) != self.stamp {
+            *self = Self::open(self.path.clone());
+        }
     }
 
     pub fn get(&self, game_id: &str) -> Option<&CoverSource> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.game_id == game_id)
+        self.index
+            .get(game_id)
+            .and_then(|&position| self.entries.get(position))
     }
 
     pub fn record(&mut self, source: CoverSource) {
-        self.entries.retain(|entry| entry.game_id != source.game_id);
-        self.entries.push(source);
+        match self.index.get(&source.game_id) {
+            Some(&position) => self.entries[position] = source,
+            None => {
+                self.index
+                    .insert(source.game_id.clone(), self.entries.len());
+                self.entries.push(source);
+            }
+        }
     }
 
     pub fn remove(&mut self, game_id: &str) {
-        self.entries.retain(|entry| entry.game_id != game_id);
+        let Some(position) = self.index.remove(game_id) else {
+            return;
+        };
+        self.entries.remove(position);
+        // Positions after the removed entry shifted by one.
+        for value in self.index.values_mut() {
+            if *value > position {
+                *value -= 1;
+            }
+        }
     }
 
     pub fn entries(&self) -> &[CoverSource] {
         &self.entries
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.entries)
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(&self.entries)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        write_atomic(&self.path, &bytes, false)
+        write_atomic(&self.path, &bytes, false)?;
+        self.stamp = file_stamp(&self.path);
+        Ok(())
     }
 
     /// A manual selection only protects a file that still exists. A stale
@@ -235,6 +281,17 @@ pub fn sources_file(dirs: &crate::paths::AppDirs) -> PathBuf {
     dirs.data_dir.join("cover_sources.json")
 }
 
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((modified, meta.len()))
+}
+
 pub fn record_download(
     dirs: &crate::paths::AppDirs,
     game_id: &str,
@@ -314,5 +371,40 @@ mod tests {
         sources.record_missing("game:1", CoverOutcome::Error);
         assert_eq!(sources.state("game:1", now_unix()), CoverState::Missing);
         assert!(sources.should_query("game:1", false, now_unix()));
+    }
+
+    #[test]
+    fn recording_and_removing_keeps_the_lookup_index_consistent() {
+        let (dir, mut sources) = temp_sources();
+        let cover = dir.path().join("cover.jpg");
+        std::fs::write(&cover, b"x").unwrap();
+        sources.record_manual("game:1", &cover);
+        sources.record_manual("game:2", &cover);
+        // Replacing an entry must not duplicate it.
+        sources.record_manual("game:1", &cover);
+        assert_eq!(sources.entries().len(), 2);
+
+        sources.remove("game:1");
+        assert!(sources.get("game:1").is_none());
+        assert!(sources.get("game:2").is_some());
+        assert_eq!(sources.entries().len(), 1);
+    }
+
+    #[test]
+    fn reload_picks_up_a_manual_pick_made_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cover_sources.json");
+        let cover = dir.path().join("cover.jpg");
+        std::fs::write(&cover, b"x").unwrap();
+        let mut reader = CoverSources::open(&path);
+        reader.record_missing("game:1", CoverOutcome::NotFound);
+        reader.save().unwrap();
+
+        let mut writer = CoverSources::open(&path);
+        writer.record_manual("game:1", &cover);
+        writer.save().unwrap();
+
+        reader.reload_if_changed();
+        assert!(reader.is_manual("game:1"));
     }
 }
