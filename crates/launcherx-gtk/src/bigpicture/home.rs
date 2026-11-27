@@ -28,6 +28,10 @@ const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
 /// Top margin of the rail content (matches `strip_box` below).
 const RAIL_TOP: f64 = 30.0;
+/// Wait this long after the last rail move before swapping the big cover,
+/// title logo and metadata. Keyboard/controller repeat is ~105 ms, so this
+/// keeps fast scrolling from rebuilding the hero on every step.
+const PREVIEW_SETTLE: Duration = Duration::from_millis(170);
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
@@ -79,12 +83,15 @@ pub(crate) struct Home {
     play: gtk::Button,
     more: gtk::Button,
     info_game: RefCell<Option<String>>,
+    displayed_info: RefCell<Option<String>>,
     pending_info: RefCell<Option<String>>,
     info_transition: Cell<bool>,
     fade: RefCell<Option<adw::TimedAnimation>>,
     fade_token: Cell<u64>,
     scroll_token: Cell<u64>,
     load_source: RefCell<Option<glib::SourceId>>,
+    preview_source: RefCell<Option<glib::SourceId>>,
+    preview_token: Cell<u64>,
 }
 
 impl Home {
@@ -255,12 +262,15 @@ impl Home {
             play,
             more,
             info_game: RefCell::new(None),
+            displayed_info: RefCell::new(None),
             pending_info: RefCell::new(None),
             info_transition: Cell::new(false),
             fade: RefCell::new(None),
             fade_token: Cell::new(0),
             scroll_token: Cell::new(0),
             load_source: RefCell::new(None),
+            preview_source: RefCell::new(None),
+            preview_token: Cell::new(0),
         }
     }
 
@@ -624,11 +634,74 @@ impl Home {
         }
         self.scroll_to_selection(bp, index, motion);
         self.place_card_title();
-        self.set_card_title(bp, &id);
-        self.show_info(bp, &id);
+        if motion {
+            // Fast rail scrolling is dominated by the cards themselves. Keep
+            // the big cover and title on the previous game until the selection
+            // settles, then crossfade once instead of thrashing every frame.
+            if self.info_game.borrow().as_deref() != Some(id.as_str()) {
+                self.clear_card_title();
+            }
+            self.schedule_preview(bp, &id);
+        } else {
+            self.cancel_preview();
+            self.commit_preview(bp, &id, false);
+        }
+    }
+
+    fn schedule_preview(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        self.abort_info_transition();
+        self.cancel_preview();
+        let token = self.preview_token.get();
+        let weak = Rc::downgrade(bp);
+        let id = game_id.to_string();
+        let source = glib::timeout_add_local_once(PREVIEW_SETTLE, move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.home.preview_token.get() != token
+                || bp.screen.get() != super::Screen::Home
+                || bp.home.selected_id().as_deref() != Some(id.as_str())
+            {
+                return;
+            }
+            bp.home.commit_preview(&bp, &id, true);
+        });
+        *self.preview_source.borrow_mut() = Some(source);
+    }
+
+    fn cancel_preview(&self) {
+        self.preview_token.set(self.preview_token.get() + 1);
+        if let Some(source) = self.preview_source.borrow_mut().take() {
+            source.remove();
+        }
+    }
+
+    /// Stops an in-flight info fade and puts the last fully displayed game
+    /// back on screen. A fast scroll must never leave an intermediate game
+    /// half-dissolved over the previous one.
+    fn abort_info_transition(&self) {
+        if !self.info_transition.get() {
+            return;
+        }
+        self.fade_token.set(self.fade_token.get() + 1);
+        stop_animation(&self.fade);
+        *self.pending_info.borrow_mut() = None;
+        self.info_transition.set(false);
+        self.bottom.set_opacity(1.0);
+        self.bottom.set_margin_bottom(self.bottom_margin.get());
+        *self.info_game.borrow_mut() = self.displayed_info.borrow().clone();
+    }
+
+    fn commit_preview(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool) {
+        self.set_card_title(bp, game_id);
+        if animate {
+            self.show_info(bp, game_id);
+        } else {
+            self.show_info_inner(bp, game_id, false);
+        }
         if bp.screen.get() == super::Screen::Home {
-            bp.preview_game(&id);
-            bp.ensure_artwork(&id);
+            bp.preview_game(game_id);
+            bp.ensure_artwork(game_id);
         }
     }
 
@@ -949,6 +1022,7 @@ impl Home {
         let Some(game) = bp.ui.state.borrow().library.game(game_id).cloned() else {
             return;
         };
+        *self.displayed_info.borrow_mut() = Some(game_id.to_string());
         self.title.set_label(&game.name);
         let last = if game.last_played > 0 {
             format_timestamp(game.last_played, bp.lang())
@@ -1061,7 +1135,10 @@ impl Home {
     }
 
     fn clear_info(&self) {
+        self.cancel_preview();
+        self.abort_info_transition();
         *self.info_game.borrow_mut() = None;
+        *self.displayed_info.borrow_mut() = None;
         *self.pending_info.borrow_mut() = None;
         self.info_transition.set(false);
         self.clear_card_title();

@@ -1312,7 +1312,10 @@ impl BigPicture {
 
     pub(crate) fn card_hover(self: &Rc<Self>, game_id: &str) {
         if self.screen.get() == Screen::Home {
+            // Hover only previews the text panel; the artwork follows the
+            // settled selection so moving the mouse across the rail stays calm.
             self.home.preview_info(self, game_id);
+            return;
         }
         self.request_backdrop(game_id);
         self.apply_cached_hero(game_id);
@@ -1322,6 +1325,7 @@ impl BigPicture {
         if let Some(id) = self.selected_game_id() {
             if self.screen.get() == Screen::Home {
                 self.home.preview_info(self, &id);
+                return;
             }
             self.request_backdrop(&id);
             self.apply_cached_hero(&id);
