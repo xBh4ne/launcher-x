@@ -56,6 +56,8 @@ impl SortMode {
 
 const ROW_GAP: i32 = 16;
 const CARD_GAP: i32 = 10;
+/// Room inside the scroller for the focus outline painted outside each card.
+const GRID_EDGE: i32 = 6;
 const PREFETCH_ROWS: usize = 2;
 
 pub(crate) struct Browser {
@@ -170,6 +172,10 @@ impl Browser {
             .orientation(gtk::Orientation::Vertical)
             .spacing(ROW_GAP)
             .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Start)
+            .vexpand(false)
+            .margin_start(GRID_EDGE)
+            .margin_end(GRID_EDGE)
             .margin_top(4)
             .margin_bottom(12)
             .build();
@@ -533,7 +539,8 @@ impl Browser {
         // page minimum width, the page grows, the row grows again.
         let available = (window_width as f64 - 2.0 * super::home::content_padding(window_width))
             .round()
-            .max(320.0) as i32;
+            .max(320.0) as i32
+            - 2 * GRID_EDGE;
         let available_f = available.max(320) as f64;
         let target = (size.grid_w as f64).max(96.0);
         let cols = (((available_f + CARD_GAP as f64) / (target + CARD_GAP as f64)).floor() as i32)

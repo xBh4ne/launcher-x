@@ -27,7 +27,7 @@ use crate::jobs::CoverTarget;
 
 use super::BigPicture;
 use super::layers::stop_animation;
-use super::ring::SelectionRing;
+use super::ring::RingStyle;
 
 /// `--ps-dur-in` / `--ps-dur-out`.
 const FOCUS_IN_MS: u64 = 180;
@@ -59,7 +59,7 @@ pub(crate) struct Card {
     title: gtk::Box,
     title_view: gtk::ScrolledWindow,
     title_label: gtk::Label,
-    ring: SelectionRing,
+    ring: RingStyle,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     base_w: Cell<i32>,
@@ -172,13 +172,12 @@ impl Card {
             .child(&title)
             .build();
 
-        let ring = SelectionRing::new(20.0);
+        let ring = RingStyle::new(&slot);
 
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
         slot.put(&title_view, 0.0, 0.0);
         slot.put(&status, 0.0, 0.0);
-        slot.put(&ring.area, 0.0, 0.0);
         button.set_child(Some(&slot));
         button.set_focus_on_click(true);
 
@@ -578,10 +577,8 @@ impl Card {
         }
         // The theme draws the border 6 px outside the artwork
         // (`Margin="-6"`); the stroke itself is thinner than the reference so
-        // the selected card does not look heavy.
-        self.ring
-            .set_size(width.round() as i32 + 12, height.round() as i32 + 12);
-        self.slot.move_(&self.ring.area, x - 6.0, y - 6.0);
+        // the selected card does not look heavy. The outline is inside the
+        // artwork so it never contributes to the card's measure.
     }
 }
 
@@ -594,7 +591,7 @@ pub(crate) struct IconCard {
     slot: gtk::Fixed,
     picture: gtk::Picture,
     placeholder: gtk::Box,
-    ring: SelectionRing,
+    ring: RingStyle,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     slot_size: Cell<i32>,
@@ -645,10 +642,9 @@ impl IconCard {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
-        let ring = SelectionRing::new(18.0);
+        let ring = RingStyle::new(&slot);
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
-        slot.put(&ring.area, 0.0, 0.0);
         button.set_child(Some(&slot));
 
         let card = Rc::new(Self {
@@ -944,8 +940,6 @@ impl IconCard {
             widget.set_size_request(size, size);
             self.slot.move_(&widget, 0.0, 0.0);
         }
-        self.ring.set_size(size, size);
-        self.slot.move_(&self.ring.area, 0.0, 0.0);
     }
 }
 

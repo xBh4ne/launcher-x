@@ -127,9 +127,6 @@
 
 /* The PS5ish focus ring is painted by the SelectionRing widget: GTK CSS cannot
    rotate a gradient border. The drawing area itself is transparent. */
-.bp-ring-area {
-  background-color: transparent;
-}
 
 .bp-cover {
   border-radius: 20px;
