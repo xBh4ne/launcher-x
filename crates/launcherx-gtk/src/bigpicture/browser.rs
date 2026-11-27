@@ -524,10 +524,12 @@ impl Browser {
 
     fn columns_for(&self, bp: &Rc<BigPicture>, size: BpSize) -> i32 {
         let (card_w, _) = card_metrics(size);
+        let window_width = bp.ui.window.width();
         let available = if self.scroller.width() > 1 {
             self.scroller.width()
         } else {
-            (bp.ui.window.width() - 2 * size.margin - 24).max(card_w)
+            (window_width as f64 - 2.0 * super::home::content_padding(window_width) - 24.0)
+                .max(card_w as f64) as i32
         };
         ((available + CARD_GAP) / (card_w + CARD_GAP)).clamp(1, 10)
     }

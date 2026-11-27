@@ -434,10 +434,9 @@ impl Detail {
 
     fn update_layout(&self, size: BpSize) {
         self.update_logo_bounds(size);
-        // One consistent gutter for badges, logo, metadata, GIOCA and the
-        // secondary row. It also gives outlines/shadows room at the left edge.
-        let inset = ((size.margin as f64 * 0.28).round() as i32).max(16);
-        self.left.set_margin_start(inset);
+        // The shared page inset already provides the content axis; keeping an
+        // extra gutter here would push the column off it. Outlines and shadows
+        // still paint into the page margin thanks to `overflow: visible`.
     }
 
     fn update_logo_bounds(&self, size: BpSize) {

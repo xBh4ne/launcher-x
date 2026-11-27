@@ -662,7 +662,8 @@ impl Home {
         let page = if adjustment.page_size() > 1.0 {
             adjustment.page_size()
         } else {
-            (bp.ui.window.width() as f64 - 2.0 * bp.size.get().margin as f64).max(320.0)
+            let width = bp.ui.window.width();
+            (width as f64 - 2.0 * content_padding(width)).max(320.0)
         };
         let base = bp.size.get().icon_size as f64 + ICON_CARD_PADDING;
         let trailing = (page - self.padding.get() - base + 8.0).max(64.0) as i32;

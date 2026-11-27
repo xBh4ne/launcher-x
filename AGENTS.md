@@ -215,10 +215,9 @@ accounts, no logins, no game installation/update management.
   artwork never sits under the new logo, and a mouse hover cannot interrupt
   the Home title dissolve. Replaced animations must be paused
   (`stop_animation`): dropping an `AdwTimedAnimation` does not stop it. The
-  Detail left column
-  keeps an explicit inner gutter and `overflow: visible` so focus outlines,
-  borders and shadows are never clipped at the content edge. Source filter
-  chips exist only in Library,
+  Detail left column relies on the shared page inset and `overflow: visible`
+  so focus outlines, borders and shadows are never clipped at the content
+  edge. Source filter chips exist only in Library,
   never on Home, Favorites or Search. Tile motion follows the vendored PS5ish
   v5.0.3 reference (`third_party/ps5ish`, MIT, commit c0659d8): grid tiles
   focus at 1 → 1.06 in 100 ms and back in 200 ms, while the top Home rail is
@@ -235,8 +234,11 @@ accounts, no logins, no game installation/update management.
   hero content (logo/title, metadata, buttons) shares
   `content_padding(width) = clamp(48 px, 8%, 160 px)` with the card anchor; the
   padding lives inside the scrollable strip, so cards before the selection stay
-  visible to its left up to the real window edge. The other screens keep their
-  own page margins. The library grid scrolls with the same kind of tween. The
+  visible to its left up to the real window edge. The top bar, Library,
+  Detail and Settings pages use the same `content_padding` as their symmetric
+  horizontal page margin (the top bar subtracts its 4 px CSS padding), so the
+  header and every section share one content axis. The library grid scrolls
+  with the same kind of tween. The
   selected game's name is a single label on the page overlay, hung beside the
   selected card's lower-right corner (bottom edge 20 px above the card) and
   faded in/out; it never participates in the card layout. Returning from Detail
