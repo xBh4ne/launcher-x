@@ -174,7 +174,7 @@ impl Card {
             .child(&title)
             .build();
 
-        let ring = SelectionRing::new(26.0);
+        let ring = SelectionRing::new(20.0);
 
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
@@ -666,7 +666,7 @@ impl IconCard {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
-        let ring = SelectionRing::new(24.0);
+        let ring = SelectionRing::new(18.0);
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
         slot.put(&ring.area, 0.0, 0.0);
@@ -961,8 +961,8 @@ impl IconCard {
             widget.set_size_request(size, size);
             self.slot.move_(&widget, 0.0, 0.0);
         }
-        self.ring.set_size(size + 12, size + 12);
-        self.slot.move_(&self.ring.area, -6.0, -6.0);
+        self.ring.set_size(size, size);
+        self.slot.move_(&self.ring.area, 0.0, 0.0);
     }
 }
 

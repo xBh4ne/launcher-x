@@ -230,11 +230,12 @@ accounts, no logins, no game installation/update management.
   panel change. The top Home rail is modular: unselected squares occupy 1×,
   the selected one grows to 2× and the
   row reflows horizontally, top-aligned (vertical space for the focused height
-  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a thin rotating ring
-  (`#2a3039 → #a2899d → #dbbda1`, 359° in 4 s) and a title panel that grows
+  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a flat cream
+  outline inside the artwork with a short fade, and a title panel that grows
   0 → 120 px in 200 ms. Tile radius is 20 px (18 px for the single-row icon
-  rail) at the 1920×1080 design size; the ring is painted by a Cairo widget
-  because GTK CSS has no `transform`. The Home rail is a fixed-cursor
+  rail) at the 1920×1080 design size; the outline is painted by a Cairo
+  widget inside the cover bounds so selecting a card never changes its
+  measure or moves the grid. The Home rail is a fixed-cursor
   carousel: the selected card always stops on the same left anchor and the
   strip (with reserved trailing space, even after the last game) scrolls
   underneath it with a short eased tween. The Home page is full-bleed and the
