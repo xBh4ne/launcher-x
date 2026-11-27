@@ -26,13 +26,22 @@ use super::{BigPicture, format_timestamp};
 /// How many viewports of icons keep their covers decoded around the rail.
 const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
-/// Left edge of the focused card inside the rail viewport. The strip scrolls
-/// underneath it, so the selection always sits at the same point on screen.
-const RAIL_ANCHOR: f64 = 30.0;
 /// Top margin of the rail content (matches `strip_box` below).
 const RAIL_TOP: f64 = 30.0;
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
+
+/// Left padding shared by the hero content and the fixed card anchor. The Home
+/// rail and hero panel both start at this x; previous cards remain visible to
+/// its left because the scroller itself is full-bleed.
+pub(crate) fn content_padding(window_width: i32) -> f64 {
+    let width = if window_width > 0 {
+        window_width as f64
+    } else {
+        1920.0
+    };
+    (width * 0.08).clamp(48.0, 160.0)
+}
 
 pub(crate) struct Home {
     pub(crate) page: gtk::Overlay,
@@ -40,6 +49,7 @@ pub(crate) struct Home {
     content: gtk::Box,
     strip: gtk::ScrolledWindow,
     strip_box: gtk::Box,
+    padding: Cell<f64>,
     card_title: gtk::Label,
     card_title_game: RefCell<Option<String>>,
     card_title_pending: RefCell<Option<String>>,
@@ -115,7 +125,7 @@ impl Home {
             // Internal padding so the selected icon's ring and drop shadow
             // have room inside the scrolling viewport (the scroller must keep
             // clipping the covers themselves).
-            .margin_start(RAIL_ANCHOR as i32)
+            .margin_start(0)
             .margin_end(64)
             .margin_top(RAIL_TOP as i32)
             .margin_bottom(46)
@@ -142,7 +152,6 @@ impl Home {
             .spacing(10)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::End)
-            .margin_start(4)
             .margin_end(24)
             .margin_bottom(8)
             .build();
@@ -217,6 +226,7 @@ impl Home {
             content,
             strip,
             strip_box,
+            padding: Cell::new(-1.0),
             card_title,
             card_title_game: RefCell::new(None),
             card_title_pending: RefCell::new(None),
@@ -330,6 +340,21 @@ impl Home {
 
     pub(crate) fn mark_dirty(&self) {
         self.dirty.set(true);
+    }
+
+    /// Recomputes the shared hero/anchor padding for the current window width.
+    /// Called on every resize, even when the card grid metrics do not change.
+    pub(crate) fn set_padding(&self, bp: &Rc<BigPicture>) {
+        let pad = content_padding(bp.ui.window.width());
+        if (self.padding.get() - pad).abs() < 0.5 {
+            return;
+        }
+        self.padding.set(pad);
+        let pad = pad.round() as i32;
+        self.strip_box.set_margin_start(pad);
+        self.bottom.set_margin_start(pad);
+        self.update_end_margin(bp);
+        self.place_card_title();
     }
 
     pub(crate) fn ensure_built(&self, bp: &Rc<BigPicture>) {
@@ -489,8 +514,8 @@ impl Home {
         let pitch =
             (bp.size.get().icon_size as f64 + ICON_CARD_PADDING + self.strip_box.spacing() as f64)
                 .max(1.0);
-        let first = ((left - RAIL_ANCHOR) / pitch).floor().max(0.0) as usize;
-        let last = (((right - RAIL_ANCHOR) / pitch).ceil() as usize).min(total - 1);
+        let first = ((left - self.padding.get()) / pitch).floor().max(0.0) as usize;
+        let last = (((right - self.padding.get()) / pitch).ceil() as usize).min(total - 1);
         let cards = self.cards.borrow();
         for card in cards.iter().take(last + 1).skip(first) {
             card.load_cover(bp);
@@ -640,7 +665,7 @@ impl Home {
             (bp.ui.window.width() as f64 - 2.0 * bp.size.get().margin as f64).max(320.0)
         };
         let base = bp.size.get().icon_size as f64 + ICON_CARD_PADDING;
-        let trailing = (page - RAIL_ANCHOR - base + 8.0).max(64.0) as i32;
+        let trailing = (page - self.padding.get() - base + 8.0).max(64.0) as i32;
         if self.strip_box.margin_end() != trailing {
             self.strip_box.set_margin_end(trailing);
         }

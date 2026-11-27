@@ -149,6 +149,7 @@ pub(crate) struct BigPicture {
     content: gtk::Box,
     stack: gtk::Stack,
     topbar: TopBar,
+    footer: gtk::Box,
     hint: gtk::Label,
 
     /// Background composition, bottom to top: night gradient, blurred cover,
@@ -365,7 +366,18 @@ impl BigPicture {
         if reduce {
             root.add_css_class("bp-reduce-motion");
         }
-        apply_margins(&content, size.margin);
+        apply_margins(
+            &content,
+            &home.page,
+            &[
+                topbar.root.upcast_ref(),
+                footer.upcast_ref(),
+                browser.page.upcast_ref(),
+                detail.page.upcast_ref(),
+                settings.page.upcast_ref(),
+            ],
+            size.margin,
+        );
 
         let backdrop_pool = backdrop::BackdropPool::start(
             ui.state.borrow().dirs.backdrop_cache_dir(),
@@ -393,6 +405,7 @@ impl BigPicture {
             content,
             stack,
             topbar,
+            footer,
             hint,
             bg_base,
             bg_cover,
@@ -1097,6 +1110,9 @@ impl BigPicture {
 
     fn update_size(self: &Rc<Self>, width: i32) {
         self.update_background_size(width);
+        // The Home anchor/hero padding follows the exact window width even when
+        // the card grid metrics do not change.
+        self.home.set_padding(self);
         let cover_scale = self.ui.state.borrow().settings.big_picture_cover_scale;
         let size = BpSize::compute(width, cover_scale);
         self.last_width.set(width);
@@ -1108,7 +1124,18 @@ impl BigPicture {
         }
         self.size.set(size);
         apply_tier(&self.root, size.tier);
-        apply_margins(&self.content, size.margin);
+        apply_margins(
+            &self.content,
+            &self.home.page,
+            &[
+                self.topbar.root.upcast_ref(),
+                self.footer.upcast_ref(),
+                self.browser.page.upcast_ref(),
+                self.detail.page.upcast_ref(),
+                self.settings.page.upcast_ref(),
+            ],
+            size.margin,
+        );
         self.home.rebuild(self);
         self.browser.layout_changed(self);
         self.detail.layout_changed(self);
@@ -1676,11 +1703,22 @@ fn nav_button(label: &str) -> gtk::ToggleButton {
         .build()
 }
 
-fn apply_margins(content: &gtk::Box, margin: i32) {
+/// Keeps the vertical frame margins on the whole interface, but not the
+/// horizontal ones: Big Picture pages manage their own left/right padding so the
+/// Home rail can span the full window and show cards to the left of the anchor.
+fn apply_margins(content: &gtk::Box, home: &gtk::Overlay, pages: &[&gtk::Widget], margin: i32) {
     content.set_margin_top((margin as f64 * 0.6).round() as i32);
     content.set_margin_bottom((margin as f64 * 0.5).round() as i32);
-    content.set_margin_start(margin);
-    content.set_margin_end(margin);
+    content.set_margin_start(0);
+    content.set_margin_end(0);
+    for page in pages {
+        page.set_margin_start(margin);
+        page.set_margin_end(margin);
+    }
+    // The Home page is deliberately full-bleed: its rail anchors and hero
+    // padding are applied inside the page with `content_padding`.
+    home.set_margin_start(0);
+    home.set_margin_end(0);
 }
 
 fn apply_tier(root: &gtk::Overlay, tier: u8) {

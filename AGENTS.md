@@ -230,10 +230,15 @@ accounts, no logins, no game installation/update management.
   because GTK CSS has no `transform`. The Home rail is a fixed-cursor
   carousel: the selected card always stops on the same left anchor and the
   strip (with reserved trailing space, even after the last game) scrolls
-  underneath it with a short eased tween. The library grid scrolls with the
-  same kind of tween. The selected game's name is a single label on the page
-  overlay, hung below the selected card on its right side and faded in/out; it
-  never participates in the card layout. D-pad/left stick
+  underneath it with a short eased tween. The Home page is full-bleed and the
+  hero content (logo/title, metadata, buttons) shares
+  `content_padding(width) = clamp(48 px, 8%, 160 px)` with the card anchor; the
+  padding lives inside the scrollable strip, so cards before the selection stay
+  visible to its left up to the real window edge. The other screens keep their
+  own page margins. The library grid scrolls with the same kind of tween. The
+  selected game's name is a single label on the page overlay, hung below the
+  selected card on its right side and faded in/out; it never participates in
+  the card layout. D-pad/left stick
   navigate with dead zone, hysteresis and
   repeat; A confirms, B/Back/Esc goes back or exits, X toggles favorite,
   Y opens search, LB/RB switch section, LT/RT cycle filter, Start opens
