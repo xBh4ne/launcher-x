@@ -31,10 +31,12 @@ const RAIL_TOP: f64 = 30.0;
 /// Wait this long after the last rail move before swapping the title logo and
 /// metadata. Keyboard/controller repeat is ~105 ms, so this keeps fast
 /// scrolling from rebuilding the panel on every step.
-const PREVIEW_SETTLE: Duration = Duration::from_millis(170);
+const PREVIEW_SETTLE: Duration = Duration::from_millis(400);
 /// The blurred cover/hero behind the rail is heavier: wait longer so even a
 /// scroll with a short pause between steps never swaps the background.
-const BACKGROUND_SETTLE: Duration = Duration::from_millis(450);
+const BACKGROUND_SETTLE: Duration = Duration::from_millis(550);
+/// Grow the selected icon only after the strip tween has finished.
+const GROW_SETTLE: Duration = Duration::from_millis(400);
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
@@ -98,6 +100,7 @@ pub(crate) struct Home {
     background_game: RefCell<Option<String>>,
     hover_game: RefCell<Option<String>>,
     hover_token: Cell<u64>,
+    grow_token: Cell<u64>,
 }
 
 impl Home {
@@ -280,6 +283,7 @@ impl Home {
             background_game: RefCell::new(None),
             hover_game: RefCell::new(None),
             hover_token: Cell::new(0),
+            grow_token: Cell::new(0),
         }
     }
 
@@ -638,7 +642,7 @@ impl Home {
         if previous != index
             && let Some(card) = self.cards.borrow().get(previous)
         {
-            card.set_selected(false, animate && !bp.reduce_motion());
+            card.set_selected_scrolling(false);
         }
         self.selected.set(index);
         let Some(id) = self.ids.borrow().get(index).cloned() else {
@@ -646,7 +650,13 @@ impl Home {
         };
         let motion = animate && !bp.reduce_motion();
         if let Some(card) = self.cards.borrow().get(index) {
-            card.set_selected(true, motion);
+            if motion {
+                card.set_selected_scrolling(true);
+                self.schedule_grow(bp, &id);
+            } else {
+                card.set_selected_scrolling(true);
+                card.grow_selected();
+            }
             if focus {
                 card.button.grab_focus();
             }
@@ -665,9 +675,45 @@ impl Home {
         } else {
             self.cancel_preview();
             self.cancel_background();
-            self.commit_preview(bp, &id, false);
+            self.commit_preview(bp, &id, false, true);
             self.commit_background(bp, &id);
         }
+    }
+
+    fn schedule_grow(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        let token = self.grow_token.get() + 1;
+        self.grow_token.set(token);
+        let weak = Rc::downgrade(bp);
+        let id = game_id.to_string();
+        glib::timeout_add_local_once(GROW_SETTLE, move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.home.grow_token.get() != token
+                || bp.screen.get() != super::Screen::Home
+                || bp.home.selected_id().as_deref() != Some(id.as_str())
+            {
+                return;
+            }
+            if let Some(card) = bp.home.cards.borrow().get(bp.home.selected.get()) {
+                card.grow_selected();
+            }
+            let weak = Rc::downgrade(&bp);
+            let id = id.clone();
+            let token = bp.home.grow_token.get();
+            glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                let Some(bp) = weak.upgrade() else {
+                    return;
+                };
+                if bp.home.grow_token.get() != token
+                    || bp.screen.get() != super::Screen::Home
+                    || bp.home.selected_id().as_deref() != Some(id.as_str())
+                {
+                    return;
+                }
+                bp.home.set_card_title(&bp, &id);
+            });
+        });
     }
 
     fn schedule_background(&self, bp: &Rc<BigPicture>, game_id: &str) {
@@ -721,7 +767,7 @@ impl Home {
             {
                 return;
             }
-            bp.home.commit_preview(&bp, &id, true);
+            bp.home.commit_preview(&bp, &id, true, false);
         });
     }
 
@@ -745,8 +791,10 @@ impl Home {
         *self.info_game.borrow_mut() = self.displayed_info.borrow().clone();
     }
 
-    fn commit_preview(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool) {
-        self.set_card_title(bp, game_id);
+    fn commit_preview(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool, caption: bool) {
+        if caption {
+            self.set_card_title(bp, game_id);
+        }
         if animate {
             self.show_info(bp, game_id);
         } else {

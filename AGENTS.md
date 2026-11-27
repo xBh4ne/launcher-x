@@ -252,13 +252,14 @@ accounts, no logins, no game installation/update management.
   with the same kind of tween. The
   selected game's name is a single label on the page overlay, hung beside the
   selected card's lower-right corner (bottom edge 20 px above the card) and
-  faded in/out; it never participates in the card layout. Fast rail navigation
-  moves the cards and strip immediately but debounces the title logo/metadata
-  for 170 ms and the hero cover/background for 450 ms after the last move;
-  late artwork may only apply to that settled background game. An in-flight
-  info fade is aborted so an intermediate game can never flash; hover previews
-  the info panel after a short delay and never swaps the artwork.
-  Returning from Detail
+  faded in/out; it never participates in the card layout. While the rail is
+  moving, the selected icon stays at 1x and only the strip scrolls; it grows
+  to 2x about 400 ms after the last move, once the tween has finished (the
+  caption follows after the growth). The title logo/metadata settle at 400 ms
+  and the hero cover/background at 550 ms; late artwork may only apply to that
+  settled background game. An in-flight info fade is aborted so an intermediate
+  game can never flash; hover previews the info panel after a short delay and
+  never swaps the artwork. Returning from Detail
   restores the same selected game: while
   a page is remapped, a focus event for a card other than the selected one is
   ignored until the real selection is focused. D-pad/left stick

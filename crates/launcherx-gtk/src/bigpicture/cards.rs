@@ -834,17 +834,34 @@ impl IconCard {
         self.bind(bp, game, size);
     }
 
-    pub(crate) fn set_selected(self: &Rc<Self>, selected: bool, _animate: bool) {
-        self.selected.set(selected);
+    /// Marks the selection while the rail is scrolling without growing the
+    /// card. Reflowing a 2x icon on every key repeat was the main source of
+    /// scroll jank; the selected card grows once the rail settles.
+    pub(crate) fn set_selected_scrolling(self: &Rc<Self>, selected: bool) {
+        let was = self.selected.replace(selected);
         if selected {
             self.button.add_css_class("bp-icon-selected");
         } else {
             self.button.remove_css_class("bp-icon-selected");
         }
         self.ring.set_selected(selected);
-        let target = if selected { ICON_FOCUS_SCALE } else { 1.0 };
-        let duration = if selected { FOCUS_IN_MS } else { FOCUS_OUT_MS };
-        self.animate_scale(target, duration);
+        if !selected {
+            // Shrink once, smoothly, when a fast scroll starts from a grown
+            // card. On later steps the old selection is already at 1x.
+            if self.scale.get() > 1.001 {
+                self.animate_scale(1.0, FOCUS_OUT_MS);
+            } else {
+                self.set_scale(1.0);
+            }
+        } else if !was {
+            self.set_scale(1.0);
+        }
+    }
+
+    pub(crate) fn grow_selected(self: &Rc<Self>) {
+        if self.selected.get() {
+            self.animate_scale(ICON_FOCUS_SCALE, FOCUS_IN_MS);
+        }
     }
 
     fn animate_scale(self: &Rc<Self>, target: f64, duration_ms: u64) {
