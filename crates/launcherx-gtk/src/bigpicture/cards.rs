@@ -43,7 +43,6 @@ pub(crate) const ICON_FOCUS_SCALE: f64 = 2.0;
 /// Headroom for the click pulse above the focused size.
 const ICON_MAX_SCALE: f64 = 2.2;
 /// Title reveal: height 0 -> 120 px in 200 ms on a 1920x1080 design.
-const TITLE_MS: u64 = 300;
 const TITLE_HEIGHT: f64 = 120.0;
 const TITLE_REFERENCE_WIDTH: f64 = 198.0;
 /// `RenderTransformOrigin="0.5,0.1"`.
@@ -69,10 +68,10 @@ pub(crate) struct Card {
     slot_h: Cell<i32>,
     scale: Cell<f64>,
     title_height: Cell<f64>,
+    title_fade: RefCell<Option<adw::TimedAnimation>>,
     selected: Cell<bool>,
     hovered: Cell<bool>,
     motion_token: Cell<u64>,
-    title_token: Cell<u64>,
     last_pulse: Cell<Option<Instant>>,
     last_status: Cell<GameStatus>,
     status_fade: RefCell<Option<adw::TimedAnimation>>,
@@ -153,7 +152,7 @@ impl Card {
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::Fill)
             .overflow(gtk::Overflow::Hidden)
-            .visible(false)
+            .opacity(0.0)
             .css_classes(["bp-card-title"])
             .build();
         let title_spacer = gtk::Box::builder().vexpand(true).build();
@@ -170,7 +169,6 @@ impl Card {
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .overflow(gtk::Overflow::Hidden)
-            .visible(false)
             .child(&title)
             .build();
 
@@ -203,10 +201,10 @@ impl Card {
             slot_h: Cell::new(286),
             scale: Cell::new(1.0),
             title_height: Cell::new(0.0),
+            title_fade: RefCell::new(None),
             selected: Cell::new(false),
             hovered: Cell::new(false),
             motion_token: Cell::new(0),
-            title_token: Cell::new(0),
             last_pulse: Cell::new(None),
             last_status: Cell::new(GameStatus::Idle),
             status_fade: RefCell::new(None),
@@ -302,6 +300,7 @@ impl Card {
             return;
         }
         *self.bound_key.borrow_mut() = Some(key);
+        self.ring.set_color(None);
 
         // A rebind must never show the previous game's cover while the new
         // thumbnail is being decoded.
@@ -325,6 +324,10 @@ impl Card {
 
     pub(crate) fn apply_thumbnail(&self, path: &Path) {
         self.picture.set_file(Some(&gio::File::for_path(path)));
+    }
+
+    pub(crate) fn set_ring_color(&self, color: Option<u32>) {
+        self.ring.set_color(color);
     }
 
     /// Rebinds after the stored cover changed. A plain `bind` intentionally
@@ -352,6 +355,7 @@ impl Card {
         self.game_id.borrow_mut().take();
         self.bound_key.borrow_mut().take();
         self.title_label.set_label("");
+        self.ring.set_color(None);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
@@ -369,9 +373,8 @@ impl Card {
         self.selected.set(false);
         self.hovered.set(false);
         self.motion_token.set(self.motion_token.get() + 1);
-        self.title_token.set(self.title_token.get() + 1);
-        self.title.set_visible(false);
-        self.title_view.set_visible(false);
+        stop_animation(&self.title_fade);
+        self.title.set_opacity(0.0);
         self.ring.set_selected(false);
         self.set_scale(1.0);
     }
@@ -472,54 +475,23 @@ impl Card {
     }
 
     fn reveal_title(self: &Rc<Self>, show: bool) {
-        if !show {
-            // The theme hides the title immediately when focus leaves.
-            self.title_token.set(self.title_token.get() + 1);
-            self.title_height.set(0.0);
-            self.set_title_height(0.0);
+        let target = if show { 1.0 } else { 0.0 };
+        if (self.title.opacity() - target).abs() < 0.01 {
             return;
         }
-        if self.title_height.get() > 0.0 && self.title.is_visible() {
-            return;
-        }
-        let token = self.title_token.get() + 1;
-        self.title_token.set(token);
-        let full = (TITLE_HEIGHT * self.base_w.get() as f64 / TITLE_REFERENCE_WIDTH)
-            .round()
-            .clamp(64.0, 320.0);
-        self.title_height.set(full);
-        self.title.set_visible(true);
-        self.title_view.set_visible(true);
-        let card = self.clone();
-        let start = Instant::now();
-        glib::timeout_add_local(FRAME, move || {
-            if card.title_token.get() != token {
-                return glib::ControlFlow::Break;
-            }
-            let progress = (start.elapsed().as_secs_f64() * 1000.0 / TITLE_MS as f64).min(1.0);
-            let height = full * ease_out_ps(progress);
-            card.set_title_height(height);
-            if progress >= 1.0 {
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
-    }
-
-    fn set_title_height(&self, height: f64) {
-        let height = height.clamp(0.0, self.slot_h.get() as f64);
-        self.title_view
-            .set_size_request(self.slot_w.get(), height.round() as i32);
-        self.slot.move_(
-            &self.title_view,
-            0.0,
-            (self.slot_h.get() as f64 - height).max(0.0),
+        stop_animation(&self.title_fade);
+        let title = self.title.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| title.set_opacity(value));
+        let duration = if show { 260 } else { 180 };
+        let animation = adw::TimedAnimation::new(
+            &self.title,
+            self.title.opacity(),
+            if show { 1.0 } else { 0.0 },
+            duration,
+            target,
         );
-        if height <= 0.0 {
-            self.title.set_visible(false);
-            self.title_view.set_visible(false);
-        }
+        animation.play();
+        *self.title_fade.borrow_mut() = Some(animation);
     }
 
     pub(crate) fn set_status(&self, lang: Lang, status: GameStatus, reduce_motion: bool) {
@@ -574,8 +546,15 @@ impl Card {
         self.slot_w.set(slot_w);
         self.slot_h.set(slot_h);
         self.slot.set_size_request(slot_w, slot_h);
-        self.title_view.set_size_request(slot_w, 0);
-        self.title_height.set(0.0);
+        let full = (TITLE_HEIGHT * width as f64 / TITLE_REFERENCE_WIDTH)
+            .round()
+            .clamp(64.0, 320.0);
+        self.title_height.set(full);
+        self.title_view.set_size_request(slot_w, full as i32);
+        self.slot
+            .move_(&self.title_view, 0.0, (slot_h as f64 - full).max(0.0));
+        self.title
+            .set_opacity(if self.active() { 1.0 } else { 0.0 });
         self.set_scale(self.scale.get());
     }
 
@@ -836,6 +815,10 @@ impl IconCard {
         self.picture.set_file(Some(&gio::File::for_path(path)));
     }
 
+    pub(crate) fn set_ring_color(&self, color: Option<u32>) {
+        self.ring.set_color(color);
+    }
+
     /// Uses the real square SteamGridDB icon instead of the cropped cover.
     pub(crate) fn apply_icon(&self, path: &Path) {
         if !path.is_file() {
@@ -972,10 +955,6 @@ fn ease_ps(t: f64) -> f64 {
 }
 
 /// `--ps-ease-out`: cubic-bezier(.16, 1, .3, 1).
-fn ease_out_ps(t: f64) -> f64 {
-    cubic_bezier(0.16, 1.0, 0.3, 1.0, t)
-}
-
 fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     let mut low = 0.0;

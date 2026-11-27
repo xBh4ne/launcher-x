@@ -230,17 +230,20 @@ accounts, no logins, no game installation/update management.
   panel change. The top Home rail is modular: unselected squares occupy 1×,
   the selected one grows to 2× and the
   row reflows horizontally, top-aligned (vertical space for the focused height
-  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a flat cream
-  outline inside the artwork with a short fade, and a title panel that grows
-  0 → 120 px in 200 ms. Tile radius is 20 px (18 px for the single-row icon
-  rail) at the 1920×1080 design size; the outline is painted by a Cairo
-  widget inside the cover bounds so selecting a card never changes its
-  measure or moves the grid. The Home rail is a fixed-cursor
+  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a flat outline
+  inside the artwork with a short fade (its colour is the cover's average,
+  lifted for contrast), and a title panel always allocated at its
+  final height that only fades its opacity. Tile radius is 20 px (18 px for
+  the single-row icon rail) at the 1920×1080 design size; the outline is
+  painted by a Cairo widget inside the cover bounds so selecting a card
+  never changes its measure or moves the grid. The Home rail is a fixed-cursor
   carousel: the selected card always stops on the same left anchor and the
   strip (with reserved trailing space, even after the last game) scrolls
   underneath it with a short eased tween. The Home page is full-bleed and the
   hero content (logo/title, metadata, buttons) shares
-  `content_padding(width) = clamp(48 px, 8%, 160 px)` with the card anchor; the
+  `content_padding(width)` with the card anchor: 8% of the width clamped to
+  48–160 px, then the content column is capped at 1600 px and centred, so wide
+  screens grow the margins instead of the covers; the
   padding lives inside the scrollable strip, so cards before the selection stay
   visible to its left up to the real window edge. The top bar, Library,
   Detail and Settings pages use the same `content_padding` as their symmetric

@@ -31,16 +31,22 @@ const RAIL_TOP: f64 = 30.0;
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
-/// Left padding shared by the hero content and the fixed card anchor. The Home
-/// rail and hero panel both start at this x; previous cards remain visible to
-/// its left because the scroller itself is full-bleed.
+/// Maximum width of the centered content column. The margins grow on wide
+/// screens instead of stretching covers indefinitely.
+const MAX_CONTENT_WIDTH: f64 = 1600.0;
+
+/// Left padding shared by the top bar, the hero content and the fixed card
+/// anchor. On very wide windows the content column stops growing, so the covers
+/// adapt to the column instead of driving its width.
 pub(crate) fn content_padding(window_width: i32) -> f64 {
     let width = if window_width > 0 {
         window_width as f64
     } else {
         1920.0
     };
-    (width * 0.08).clamp(48.0, 160.0)
+    let base = (width * 0.08).clamp(48.0, 160.0);
+    let content = (width - 2.0 * base).min(MAX_CONTENT_WIDTH);
+    ((width - content) / 2.0).max(base)
 }
 
 pub(crate) struct Home {
@@ -1016,13 +1022,19 @@ impl Home {
         }
     }
 
-    pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
-        let Some(path) = path else {
-            return;
-        };
+    pub(crate) fn apply_thumbnail(
+        &self,
+        game_id: &str,
+        generation: u64,
+        path: Option<&Path>,
+        color: Option<u32>,
+    ) {
         for card in self.cards.borrow().iter() {
             if card.game_id().as_deref() == Some(game_id) && card.generation() == generation {
-                card.apply_thumbnail(path);
+                if let Some(path) = path {
+                    card.apply_thumbnail(path);
+                }
+                card.set_ring_color(color);
             }
         }
     }

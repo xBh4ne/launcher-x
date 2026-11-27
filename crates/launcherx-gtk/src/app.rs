@@ -2540,7 +2540,8 @@ impl Ui {
                 target,
                 generation,
                 path,
-            } => self.apply_thumbnail(target, generation, path),
+                color,
+            } => self.apply_thumbnail(target, generation, path, color),
             Job::AnimationReady { token } => {
                 let key = {
                     let mut scheduler = self.animations.borrow_mut();
@@ -2789,6 +2790,7 @@ impl Ui {
         target: CoverTarget,
         generation: u64,
         path: Option<PathBuf>,
+        color: Option<u32>,
     ) {
         match target {
             CoverTarget::Grid(id) => {
@@ -2826,7 +2828,7 @@ impl Ui {
             }
             CoverTarget::BigPicture(id) => {
                 if let Some(bp) = self.big_picture() {
-                    bigpicture::apply_thumbnail(&bp, &id, generation, path);
+                    bigpicture::apply_thumbnail(&bp, &id, generation, path, color);
                 }
             }
         }

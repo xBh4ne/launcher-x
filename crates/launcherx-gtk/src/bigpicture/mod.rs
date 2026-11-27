@@ -263,11 +263,12 @@ pub(crate) fn apply_thumbnail(
     game_id: &str,
     generation: u64,
     path: Option<PathBuf>,
+    color: Option<u32>,
 ) {
     bp.home
-        .apply_thumbnail(game_id, generation, path.as_deref());
+        .apply_thumbnail(game_id, generation, path.as_deref(), color);
     bp.browser
-        .apply_thumbnail(game_id, generation, path.as_deref());
+        .apply_thumbnail(game_id, generation, path.as_deref(), color);
 }
 
 impl BigPicture {

@@ -927,14 +927,20 @@ impl Browser {
         }
     }
 
-    pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
-        let Some(path) = path else {
-            return;
-        };
+    pub(crate) fn apply_thumbnail(
+        &self,
+        game_id: &str,
+        generation: u64,
+        path: Option<&Path>,
+        color: Option<u32>,
+    ) {
         for cards in self.rendered.borrow().values() {
             for card in cards {
                 if card.game_id().as_deref() == Some(game_id) && card.generation() == generation {
-                    card.apply_thumbnail(path);
+                    if let Some(path) = path {
+                        card.apply_thumbnail(path);
+                    }
+                    card.set_ring_color(color);
                 }
             }
         }

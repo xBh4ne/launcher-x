@@ -17,7 +17,7 @@ use super::layers::stop_animation;
 
 const STROKE: f64 = 2.0;
 /// A little inset keeps the stroke readable over the artwork edge.
-const INSET: f64 = 1.0;
+const INSET: f64 = 0.0;
 /// Opacity 0 -> 0.95 in 320 ms after a short beat.
 const FADE_DELAY: Duration = Duration::from_millis(90);
 const FADE_IN: u32 = 320;
@@ -33,6 +33,7 @@ const RING: (f64, f64, f64) = (
 pub(crate) struct SelectionRing {
     pub(crate) area: gtk::DrawingArea,
     active: Rc<Cell<bool>>,
+    color: Rc<Cell<(f64, f64, f64)>>,
     delay_token: Cell<u64>,
     fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
 }
@@ -40,6 +41,7 @@ pub(crate) struct SelectionRing {
 impl SelectionRing {
     pub(crate) fn new(radius: f64) -> Self {
         let active = Rc::new(Cell::new(false));
+        let color = Rc::new(Cell::new(RING));
         let radius_cell = Rc::new(Cell::new(radius));
         // The area is always visible and always the same size as the artwork:
         // showing/hiding it must never change the card's measure.
@@ -51,16 +53,18 @@ impl SelectionRing {
             .build();
         {
             let active = active.clone();
+            let color = color.clone();
             let radius = radius_cell.clone();
             area.set_draw_func(move |_area, context, width, height| {
                 if active.get() {
-                    draw_ring(context, width, height, radius.get());
+                    draw_ring(context, width, height, radius.get(), color.get());
                 }
             });
         }
         Self {
             area,
             active,
+            color,
             delay_token: Cell::new(0),
             fade: Rc::new(RefCell::new(None)),
         }
@@ -124,9 +128,30 @@ impl SelectionRing {
     pub(crate) fn set_size(&self, width: i32, height: i32) {
         self.area.set_size_request(width.max(1), height.max(1));
     }
+
+    /// Uses the cover's sampled colour, or the flat cream default when the
+    /// thumbnail has not been decoded yet.
+    pub(crate) fn set_color(&self, color: Option<u32>) {
+        let rgb = match color {
+            Some(color) => (
+                ((color >> 16) & 0xff) as f64 / 255.0,
+                ((color >> 8) & 0xff) as f64 / 255.0,
+                (color & 0xff) as f64 / 255.0,
+            ),
+            None => RING,
+        };
+        self.color.set(rgb);
+        self.area.queue_draw();
+    }
 }
 
-fn draw_ring(context: &gtk::cairo::Context, width: i32, height: i32, radius: f64) {
+fn draw_ring(
+    context: &gtk::cairo::Context,
+    width: i32,
+    height: i32,
+    radius: f64,
+    color: (f64, f64, f64),
+) {
     let width = width as f64;
     let height = height as f64;
     if width < 4.0 || height < 4.0 {
@@ -143,7 +168,7 @@ fn draw_ring(context: &gtk::cairo::Context, width: i32, height: i32, radius: f64
     context.set_line_width(STROKE);
     context.set_line_cap(gtk::cairo::LineCap::Round);
     context.set_line_join(gtk::cairo::LineJoin::Round);
-    context.set_source_rgb(RING.0, RING.1, RING.2);
+    context.set_source_rgb(color.0, color.1, color.2);
 
     // Rounded rectangle path, drawn once with a flat colour.
     let pi = std::f64::consts::PI;

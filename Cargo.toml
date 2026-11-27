@@ -3,7 +3,7 @@ members = ["crates/launcherx-core", "crates/launcherx-gtk"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0-alpha.18"
+version = "0.1.0-alpha.19"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/xBh4ne/launcher-x"

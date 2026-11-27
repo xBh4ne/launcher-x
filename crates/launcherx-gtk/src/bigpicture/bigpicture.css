@@ -46,7 +46,7 @@
   font-size: 14px;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.66);
-  background-color: rgba(12, 14, 20, 0.42);
+  background-color: rgba(38, 42, 52, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -57,7 +57,7 @@
 
 .bp-nav-button:hover {
   color: #ffffff;
-  background-color: rgba(30, 34, 44, 0.62);
+  background-color: rgba(60, 65, 78, 0.74);
 }
 
 .bp-nav-button:checked {
@@ -73,7 +73,7 @@
   padding: 4px;
   border-radius: 9999px;
   color: rgba(255, 255, 255, 0.76);
-  background-color: rgba(12, 14, 20, 0.42);
+  background-color: rgba(38, 42, 52, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -82,7 +82,7 @@
 
 .bp-icon-button:hover {
   color: #ffffff;
-  background-color: rgba(30, 34, 44, 0.62);
+  background-color: rgba(60, 65, 78, 0.74);
 }
 
 .bp-icon-button:checked {
@@ -230,14 +230,14 @@
   min-width: 280px;
   min-height: 36px;
   border-radius: 9999px;
-  background-color: rgba(12, 14, 20, 0.48);
+  background-color: rgba(34, 38, 48, 0.56);
   background-image: none;
   border: none;
   color: #ffffff;
 }
 
 .bp-search:focus-within {
-  background-color: rgba(30, 34, 44, 0.66);
+  background-color: rgba(58, 63, 76, 0.74);
   box-shadow: 0 0 0 2px rgba(162, 137, 157, 0.45);
 }
 
@@ -246,14 +246,14 @@
   padding: 5px 13px;
   border-radius: 9999px;
   color: rgba(255, 255, 255, 0.72);
-  background-color: rgba(12, 14, 20, 0.42);
+  background-color: rgba(38, 42, 52, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
 }
 
 .bp-sort-button:hover {
-  background-color: rgba(30, 34, 44, 0.62);
+  background-color: rgba(60, 65, 78, 0.74);
   color: #ffffff;
 }
 
@@ -267,7 +267,7 @@
   min-height: 28px;
   border-radius: 9999px;
   color: rgba(255, 255, 255, 0.66);
-  background-color: rgba(12, 14, 20, 0.42);
+  background-color: rgba(38, 42, 52, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -278,7 +278,7 @@
 
 .bp-chip:hover {
   color: #ffffff;
-  background-color: rgba(30, 34, 44, 0.62);
+  background-color: rgba(60, 65, 78, 0.74);
 }
 
 .bp-chip:checked {
@@ -329,7 +329,7 @@
   font-size: 12px;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.82);
-  background-color: rgba(12, 14, 20, 0.48);
+  background-color: rgba(34, 38, 48, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -340,7 +340,7 @@
 
 .bp-secondary-button:hover {
   color: #ffffff;
-  background-color: rgba(30, 34, 44, 0.66);
+  background-color: rgba(58, 63, 76, 0.74);
 }
 
 .bp-detail-logo {
@@ -576,9 +576,9 @@
   border-radius: 9999px;
   font-size: 24px;
   font-weight: 800;
-  padding: 0 0 7px 0;
+  padding: 0;
   color: #ffffff;
-  background-color: rgba(12, 14, 20, 0.48);
+  background-color: rgba(255, 255, 255, 0.16);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -586,7 +586,7 @@
 }
 
 .bp-more-button:hover {
-  background-color: rgba(30, 34, 44, 0.66);
+  background-color: rgba(255, 255, 255, 0.24);
 }
 
 .bp-hero {

@@ -87,6 +87,7 @@ pub enum Job {
         target: CoverTarget,
         generation: u64,
         path: Option<PathBuf>,
+        color: Option<u32>,
     },
     /// An animation worker exited and released its frame budget slot.
     AnimationEnded { token: u64 },

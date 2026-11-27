@@ -66,7 +66,7 @@ impl ThumbPool {
                             // The UI dropped the pool: stop the worker.
                             return;
                         };
-                        let path = ensure_thumbnail(
+                        let (path, color) = ensure_thumbnail(
                             &cache_dir,
                             &request.source,
                             request.width,
@@ -82,6 +82,7 @@ impl ThumbPool {
                             target: request.target,
                             generation: request.generation,
                             path,
+                            color,
                         });
                     }
                 })
@@ -110,8 +111,15 @@ impl ThumbPool {
 
 /// Returns a cache path for the given cover and size, generating it when
 /// needed. `None` means the caller should fall back to the original file.
-fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) -> Option<PathBuf> {
-    let meta = fs::metadata(source).ok()?;
+fn ensure_thumbnail(
+    cache_dir: &Path,
+    source: &Path,
+    width: u32,
+    height: u32,
+) -> (Option<PathBuf>, Option<u32>) {
+    let Ok(meta) = fs::metadata(source) else {
+        return (None, None);
+    };
     let source_len = meta.len();
     let source_mtime = meta
         .modified()
@@ -131,19 +139,21 @@ fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) ->
     };
     for extension in ["jpg", "png"] {
         if let Some(path) = find_cached(extension) {
-            return Some(path);
+            let color = accent_from_file(&path);
+            return (Some(path), color);
         }
     }
 
-    let image = image::ImageReader::open(source)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
+    let Ok(image) = image::ImageReader::open(source)
+        .and_then(|reader| reader.with_guessed_format())
+        .and_then(|reader| reader.decode().ok().ok_or(std::io::Error::other("decode")))
+    else {
+        return (None, None);
+    };
+    let color = accent_from_image(&image);
     // Never enlarge: small covers keep their own resolution.
     if image.width() <= width && image.height() <= height {
-        return Some(source.to_path_buf());
+        return (Some(source.to_path_buf()), color);
     }
     // Preserve the aspect ratio and let GtkPicture crop with ContentFit::Cover.
     let ratio = (width as f64 / image.width() as f64).min(height as f64 / image.height() as f64);
@@ -166,9 +176,11 @@ fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) ->
         thumbnail.write_to(&mut bytes, ImageFormat::Png)
     };
     if encoded.is_err() {
-        return None;
+        return (None, None);
     }
-    fs::create_dir_all(dir).ok()?;
+    if fs::create_dir_all(dir).is_err() {
+        return (None, None);
+    }
     let path = dir.join(format!("{prefix}-{width}x{height}.{extension}"));
     let tmp = dir.join(format!(
         ".{prefix}-{width}x{height}.{}.{}.tmp",
@@ -177,14 +189,52 @@ fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) ->
     ));
     if fs::write(&tmp, bytes.into_inner()).is_err() {
         let _ = fs::remove_file(&tmp);
-        return None;
+        return (None, None);
     }
     if fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
-        return None;
+        return (None, None);
     }
     remove_stale(dir, &path_hash, width, height, &path);
-    Some(path)
+    (Some(path), color)
+}
+
+/// Average cover colour lifted toward white, used by the focus outline.
+fn accent_from_image(image: &image::DynamicImage) -> Option<u32> {
+    let small = image
+        .resize_exact(24, 36, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let (width, height) = small.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut sums = [0u64; 3];
+    for (_, _, pixel) in small.enumerate_pixels() {
+        for channel in 0..3 {
+            sums[channel] += pixel[channel] as u64;
+        }
+    }
+    let count = (width * height).max(1) as u64;
+    let mut rgb = [0u8; 3];
+    for channel in 0..3 {
+        let average = sums[channel] as f64 / count as f64;
+        // Lift dark artwork so the thin outline stays readable without losing
+        // the cover's hue.
+        rgb[channel] = (average + (255.0 - average) * 0.42)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    Some(((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32)
+}
+
+fn accent_from_file(path: &Path) -> Option<u32> {
+    let image = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    accent_from_image(&image)
 }
 
 /// Drops thumbnails generated from an older version of the same cover (the
@@ -224,13 +274,17 @@ mod tests {
         write_cover(&source, 600, 900);
         let cache = dir.path().join("cache");
 
-        let first = ensure_thumbnail(&cache, &source, 180, 270).expect("thumbnail");
+        let first = ensure_thumbnail(&cache, &source, 180, 270)
+            .0
+            .expect("thumbnail");
         assert!(first.starts_with(&cache));
         assert!(first.is_file());
         let size = image::image_dimensions(&first).unwrap();
         assert!(size.0 <= 180 && size.1 <= 270);
 
-        let second = ensure_thumbnail(&cache, &source, 180, 270).expect("cached thumbnail");
+        let second = ensure_thumbnail(&cache, &source, 180, 270)
+            .0
+            .expect("cached thumbnail");
         assert_eq!(first, second);
     }
 
@@ -240,7 +294,9 @@ mod tests {
         let source = dir.path().join("small.png");
         write_cover(&source, 120, 180);
         let cache = dir.path().join("cache");
-        let thumb = ensure_thumbnail(&cache, &source, 180, 270).expect("thumbnail");
+        let thumb = ensure_thumbnail(&cache, &source, 180, 270)
+            .0
+            .expect("thumbnail");
         assert_eq!(thumb, source);
         assert!(!cache.exists());
     }
