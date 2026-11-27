@@ -188,6 +188,11 @@ pub(crate) struct BigPicture {
     size: Cell<BpSize>,
     lang: Cell<Lang>,
     seen_generation: Cell<u64>,
+    /// While a screen is being remapped, GTK may focus its first card before
+    /// `focus_selected` restores the real selection. Focus-driven selection
+    /// changes are ignored for this short window.
+    restoring: Cell<bool>,
+    restore_token: Cell<u64>,
 
     gamepads: gamepad::Gamepads,
     controllers: RefCell<Vec<String>>,
@@ -410,6 +415,8 @@ impl BigPicture {
             size: Cell::new(size),
             lang: Cell::new(lang),
             seen_generation: Cell::new(ui.content_generation.get()),
+            restoring: Cell::new(false),
+            restore_token: Cell::new(0),
             gamepads: gamepad::Gamepads::start(),
             controllers: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
@@ -880,10 +887,29 @@ impl BigPicture {
         });
     }
 
+    /// Starts a short window where focus-driven selection changes are ignored.
+    /// GTK focuses the first focusable child of a page when the stack remaps
+    /// it; without this, returning from Detail reset the selection to the first
+    /// game before `focus_selected` could restore the real one.
+    fn begin_selection_restore(self: &Rc<Self>) {
+        let token = self.restore_token.get() + 1;
+        self.restore_token.set(token);
+        self.restoring.set(true);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            if let Some(bp) = weak.upgrade()
+                && bp.restore_token.get() == token
+            {
+                bp.restoring.set(false);
+            }
+        });
+    }
+
     fn show_screen(self: &Rc<Self>, screen: Screen) {
         if screen == Screen::Detail {
             return;
         }
+        self.begin_selection_restore();
         let old = self.screen.get();
         self.screen.set(screen);
         self.stack.set_transition_type(match (old, screen) {
@@ -936,6 +962,19 @@ impl BigPicture {
     }
 
     pub(crate) fn card_focused(self: &Rc<Self>, game_id: &str) {
+        // While a page is being remapped, GTK may focus its first card before
+        // the real selection is restored. Ignore only that mismatched focus;
+        // normal navigation updates the selection before grabbing focus.
+        if self.restoring.get() {
+            let selected = match self.screen.get() {
+                Screen::Home => self.home.selected_id(),
+                Screen::Library | Screen::Favorites | Screen::Search => self.browser.selected_id(),
+                _ => None,
+            };
+            if selected.as_deref() != Some(game_id) {
+                return;
+            }
+        }
         match self.screen.get() {
             Screen::Home => self.home.set_selected_by_id(self, game_id),
             Screen::Library | Screen::Favorites | Screen::Search => {
