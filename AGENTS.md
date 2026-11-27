@@ -292,6 +292,10 @@ accounts, no logins, no game installation/update management.
   Running/Stopping/Exited (or EarlyExit/Timeout) through the job channel, so
   the GTK main thread never scans `/proc`. `LaunchPlan::spawn` puts the child
   in its own process group and returns it to the caller.
+- The desktop and Big Picture both use the system-installed Google Sans
+  (`window { font-family: "Google Sans", sans-serif; }` in `style.css`, plus
+  the `.bp-root` rule in `bigpicture.css`). Do not introduce per-widget fonts
+  that bypass it.
 - Keep repository text and this file in English.
 
 ## Verification

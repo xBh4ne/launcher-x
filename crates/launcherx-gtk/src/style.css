@@ -1,3 +1,10 @@
+/* The whole application uses Google Sans (installed via fontconfig).
+   The top-level window rule also reaches dialogs and Big Picture, which are
+   children of the same window. */
+window {
+  font-family: "Google Sans", sans-serif;
+}
+
 .no-hover > flowboxchild:hover {
   background-color: transparent;
 }
