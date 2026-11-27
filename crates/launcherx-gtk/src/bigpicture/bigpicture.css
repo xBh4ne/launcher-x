@@ -94,15 +94,13 @@
   background-color: rgba(61, 139, 255, 0.22);
 }
 
-.bp-controller {
-  margin-left: 8px;
-  margin-right: 6px;
-  color: rgba(244, 247, 252, 0.66);
-}
-
-.bp-controller-label {
-  font-size: 11px;
-  color: rgba(244, 247, 252, 0.62);
+.bp-clock {
+  margin-left: 10px;
+  margin-right: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(244, 247, 252, 0.85);
+  font-feature-settings: "tnum" 1;
 }
 
 .bp-hint {
@@ -449,8 +447,16 @@
   font-size: 10px;
 }
 
+.bp-tier-1 .bp-clock {
+  font-size: 12px;
+}
+
 .bp-tier-3 .bp-hint {
   font-size: 13px;
+}
+
+.bp-tier-3 .bp-clock {
+  font-size: 17px;
 }
 
 .bp-tier-1 .bp-browser-title {

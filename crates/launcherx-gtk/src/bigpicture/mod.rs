@@ -135,8 +135,7 @@ struct TopBar {
     favorites: gtk::ToggleButton,
     search: gtk::ToggleButton,
     settings: gtk::ToggleButton,
-    controller_box: gtk::Box,
-    controller: gtk::Label,
+    clock: gtk::Label,
     exit: gtk::Button,
 }
 
@@ -605,7 +604,7 @@ impl BigPicture {
         self.home.mark_dirty();
         self.browser.mark_dirty();
         self.show_screen(Screen::Home);
-        self.update_controller_label();
+        self.update_clock();
         self.update_hints();
         self.start_ticks();
 
@@ -727,7 +726,6 @@ impl BigPicture {
                     controllers.push(name);
                 }
                 drop(controllers);
-                self.update_controller_label();
                 self.settings
                     .set_controller_status(&self.controller_status());
             }
@@ -735,7 +733,6 @@ impl BigPicture {
                 self.controllers.borrow_mut().retain(|item| item != &name);
                 self.held.borrow_mut().clear();
                 self.repeat.borrow_mut().clear();
-                self.update_controller_label();
                 self.settings
                     .set_controller_status(&self.controller_status());
             }
@@ -1090,6 +1087,7 @@ impl BigPicture {
     }
 
     fn slow_tick(self: &Rc<Self>) {
+        self.update_clock();
         let generation = self.ui.content_generation.get();
         if generation != self.seen_generation.get() {
             self.seen_generation.set(generation);
@@ -1592,14 +1590,16 @@ impl BigPicture {
         }
     }
 
-    fn update_controller_label(self: &Rc<Self>) {
-        let text = self.controller_status();
-        let connected = !self.controllers.borrow().is_empty();
-        self.topbar.controller_box.set_visible(connected);
-        self.topbar.controller.set_label(&text);
-        self.topbar
-            .controller_box
-            .set_tooltip_text(Some(i18n::tr(self.lang.get(), "bp_controller_mapping")));
+    fn update_clock(self: &Rc<Self>) {
+        let Ok(now) = glib::DateTime::now_local() else {
+            return;
+        };
+        let Ok(text) = now.format("%H:%M") else {
+            return;
+        };
+        if self.topbar.clock.label().as_str() != text.as_str() {
+            self.topbar.clock.set_label(&text);
+        }
     }
 
     fn text_input_focused(&self) -> bool {
@@ -1657,24 +1657,13 @@ fn build_topbar(lang: Lang) -> TopBar {
         .build();
     root.append(&settings);
 
-    let controller_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
+    let clock = gtk::Label::builder()
+        .label("")
+        .xalign(1.0)
         .valign(gtk::Align::Center)
-        .css_classes(["bp-controller"])
+        .css_classes(["bp-clock"])
         .build();
-    let controller_icon = gtk::Image::builder()
-        .icon_name("input-gaming-symbolic")
-        .pixel_size(18)
-        .build();
-    let controller = gtk::Label::builder()
-        .label(i18n::tr(lang, "bp_no_controller"))
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["bp-controller-label"])
-        .build();
-    controller_box.append(&controller_icon);
-    controller_box.append(&controller);
-    root.append(&controller_box);
+    root.append(&clock);
 
     let exit = gtk::Button::builder()
         .icon_name("application-exit-symbolic")
@@ -1690,8 +1679,7 @@ fn build_topbar(lang: Lang) -> TopBar {
         favorites,
         search,
         settings,
-        controller_box,
-        controller,
+        clock,
         exit,
     }
 }
