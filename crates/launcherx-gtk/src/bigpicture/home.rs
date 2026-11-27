@@ -26,6 +26,11 @@ use super::{BigPicture, format_timestamp};
 /// How many viewports of icons keep their covers decoded around the rail.
 const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
+/// Left edge of the focused card inside the rail viewport. The strip scrolls
+/// underneath it, so the selection always sits at the same point on screen.
+const RAIL_ANCHOR: f64 = 30.0;
+/// `.bp-icon-card` padding (2 px per side in bigpicture.css).
+const ICON_CARD_PADDING: f64 = 4.0;
 
 pub(crate) struct Home {
     pub(crate) page: gtk::Box,
@@ -87,7 +92,7 @@ impl Home {
             // Internal padding so the selected icon's ring and drop shadow
             // have room inside the scrolling viewport (the scroller must keep
             // clipping the covers themselves).
-            .margin_start(30)
+            .margin_start(RAIL_ANCHOR as i32)
             .margin_end(64)
             .margin_top(30)
             .margin_bottom(46)
@@ -243,14 +248,19 @@ impl Home {
         let weak = Rc::downgrade(bp);
         self.strip.connect_map(move |_| {
             if let Some(bp) = weak.upgrade() {
+                bp.home.update_end_margin(&bp);
+                bp.home.repin(&bp);
                 bp.home.schedule_load_visible(&bp);
             }
         });
-        // The viewport width (and therefore the prefetch window) is only known
-        // after allocation; load again when it settles.
+        // The viewport width (and therefore the prefetch window and the scroll
+        // range) is only known after allocation; recompute both when it
+        // settles.
         let weak = Rc::downgrade(bp);
         self.strip.connect_notify_local(Some("width"), move |_, _| {
             if let Some(bp) = weak.upgrade() {
+                bp.home.update_end_margin(&bp);
+                bp.home.repin(&bp);
                 bp.home.schedule_load_visible(&bp);
             }
         });
@@ -260,12 +270,26 @@ impl Home {
                 bp.home.schedule_load_visible(&bp);
             }
         });
-        // A mouse wheel over the horizontal rail should move it sideways.
+        // A mouse wheel over the horizontal rail moves the selection, so the
+        // fixed cursor and the scrolling strip behave like the D-pad even for
+        // mouse users.
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        let strip = self.strip.clone();
+        let weak = Rc::downgrade(bp);
+        let wheel_accumulator = Rc::new(Cell::new(0.0f64));
         wheel.connect_scroll(move |_, _dx, dy| {
-            let adjustment = strip.hadjustment();
-            adjustment.set_value(adjustment.value() + dy * 110.0);
+            let Some(bp) = weak.upgrade() else {
+                return glib::Propagation::Stop;
+            };
+            wheel_accumulator.set(wheel_accumulator.get() + dy);
+            while wheel_accumulator.get().abs() >= 1.0 {
+                let direction = if wheel_accumulator.get() > 0.0 {
+                    Direction::Right
+                } else {
+                    Direction::Left
+                };
+                wheel_accumulator.set(wheel_accumulator.get() - wheel_accumulator.get().signum());
+                bp.home.navigate(&bp, direction);
+            }
             glib::Propagation::Stop
         });
         self.strip.add_controller(wheel);
@@ -350,6 +374,7 @@ impl Home {
         // focused 2x height vertically so enlarging a square never clips it.
         let focus_size = (size.icon_size as f64 * ICON_FOCUS_SCALE).round() as i32;
         self.strip.set_height_request(focus_size + 76);
+        self.update_end_margin(bp);
         self.stack.set_visible_child_name("content");
         self.content.set_visible(true);
         self.empty.set_visible(false);
@@ -409,15 +434,26 @@ impl Home {
         if total == 0 {
             return;
         }
+        // The viewport width is only reliable after the first allocation; keep
+        // the trailing space in sync here, where map/scroll/width all converge.
+        let margin = self.strip_box.margin_end();
+        self.update_end_margin(bp);
+        if self.strip_box.margin_end() != margin {
+            // The scroll range just grew: put the selected card back on the
+            // anchor with the real viewport width.
+            self.repin(bp);
+        }
         let adjustment = self.strip.hadjustment();
         let page = adjustment.page_size().max(320.0);
         let left = (adjustment.value() - page * ICON_PREFETCH_VIEWPORTS).max(0.0);
         let right = adjustment.value() + page * (1.0 + ICON_PREFETCH_VIEWPORTS);
         // Unselected cards define the pitch; the selected one is wider, and
         // the generous prefetch absorbs the difference.
-        let pitch = (bp.size.get().icon_size + 10) as f64;
-        let first = ((left - 30.0) / pitch).floor().max(0.0) as usize;
-        let last = (((right - 30.0) / pitch).ceil() as usize).min(total - 1);
+        let pitch =
+            (bp.size.get().icon_size as f64 + ICON_CARD_PADDING + self.strip_box.spacing() as f64)
+                .max(1.0);
+        let first = ((left - RAIL_ANCHOR) / pitch).floor().max(0.0) as usize;
+        let last = (((right - RAIL_ANCHOR) / pitch).ceil() as usize).min(total - 1);
         let cards = self.cards.borrow();
         for card in cards.iter().take(last + 1).skip(first) {
             card.load_cover(bp);
@@ -472,10 +508,6 @@ impl Home {
         }
         let index = self.selected.get().min(total - 1);
         self.apply_selection(bp, index, true, false);
-        if let Some(card) = self.cards.borrow().get(index) {
-            card.button.grab_focus();
-            self.scroll_to(index, !bp.reduce_motion());
-        }
     }
 
     pub(crate) fn selected_id(&self) -> Option<String> {
@@ -516,26 +548,14 @@ impl Home {
         let Some(id) = self.ids.borrow().get(index).cloned() else {
             return;
         };
+        let motion = animate && !bp.reduce_motion();
         if let Some(card) = self.cards.borrow().get(index) {
-            card.set_selected(true, animate && !bp.reduce_motion());
+            card.set_selected(true, motion);
             if focus {
                 card.button.grab_focus();
-                self.scroll_to(index, !bp.reduce_motion());
             }
         }
-        if focus {
-            // The selected card grows to 2x after the focus animation; one
-            // deferred scroll keeps it fully inside the viewport afterwards.
-            let weak = Rc::downgrade(bp);
-            let selected = self.selected.clone();
-            glib::timeout_add_local_once(Duration::from_millis(150), move || {
-                if let Some(bp) = weak.upgrade()
-                    && selected.get() == index
-                {
-                    bp.home.scroll_to(index, false);
-                }
-            });
-        }
+        self.scroll_to_selection(bp, index, motion);
         self.show_info(bp, &id);
         if bp.screen.get() == super::Screen::Home {
             bp.preview_game(&id);
@@ -543,41 +563,53 @@ impl Home {
         }
     }
 
-    fn scroll_to(&self, index: usize, animate: bool) {
-        let Some(card) = self.cards.borrow().get(index).cloned() else {
-            return;
-        };
-        let Some(bounds) = card.button.compute_bounds(&self.strip_box) else {
-            return;
-        };
+    /// Scrolls the strip so the selected card lands exactly on the fixed
+    /// anchor. With only one card enlarged, the stable position of card `i` is
+    /// `i * pitch`, so the target does not depend on the transient reflow.
+    fn scroll_to_selection(&self, bp: &Rc<BigPicture>, index: usize, animate: bool) {
+        let size = bp.size.get();
+        let pitch =
+            (size.icon_size as f64 + ICON_CARD_PADDING + self.strip_box.spacing() as f64).max(1.0);
         let adjustment = self.strip.hadjustment();
-        let left = adjustment.value();
-        // The adjustment's page size is the actual visible viewport; the
-        // widget width can include the negative margins used to give the
-        // shadow room and would overshoot the target.
-        let width = adjustment.page_size().max(1.0);
-        let right = left + width;
-        let x = bounds.x() as f64;
-        let card_w = bounds.width() as f64;
-        // Leave enough room for the ring and the 30 px shadow at the edge.
-        let margin = 34.0;
-        let target = if x < left + margin {
-            (x - margin).max(adjustment.lower())
-        } else if x + card_w > right - margin {
-            (x + card_w - width + margin).min(adjustment.upper() - adjustment.page_size())
-        } else {
-            return;
-        };
+        let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        let target = (index as f64 * pitch).clamp(adjustment.lower(), upper);
         if animate {
-            self.animate_scroll(adjustment, target);
+            self.animate_adjustment(adjustment, target);
         } else {
             adjustment.set_value(target);
         }
     }
 
+    /// Re-applies the fixed anchor without animating, e.g. after a resize or
+    /// when the rail first gets its real viewport width.
+    fn repin(&self, bp: &Rc<BigPicture>) {
+        let total = self.cards.borrow().len();
+        if total == 0 {
+            return;
+        }
+        let index = self.selected.get().min(total - 1);
+        self.scroll_to_selection(bp, index, false);
+    }
+
+    /// Reserves enough trailing space for the last game to reach the fixed
+    /// anchor too, so the selected card never drifts at the end of the rail.
+    fn update_end_margin(&self, bp: &Rc<BigPicture>) {
+        let adjustment = self.strip.hadjustment();
+        let page = if adjustment.page_size() > 1.0 {
+            adjustment.page_size()
+        } else {
+            (bp.ui.window.width() as f64 - 2.0 * bp.size.get().margin as f64).max(320.0)
+        };
+        let base = bp.size.get().icon_size as f64 + ICON_CARD_PADDING;
+        let trailing = (page - RAIL_ANCHOR - base + 8.0).max(64.0) as i32;
+        if self.strip_box.margin_end() != trailing {
+            self.strip_box.set_margin_end(trailing);
+        }
+    }
+
     /// Smooth horizontal glide, matching the console feel. A token cancels the
     /// previous tween when the user moves again before it settles.
-    fn animate_scroll(&self, adjustment: gtk::Adjustment, target: f64) {
+    fn animate_adjustment(&self, adjustment: gtk::Adjustment, target: f64) {
         let token = self.scroll_token.get() + 1;
         self.scroll_token.set(token);
         let from = adjustment.value();

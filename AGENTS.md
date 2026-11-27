@@ -227,8 +227,11 @@ accounts, no logins, no game installation/update management.
   (`#2a3039 → #a2899d → #dbbda1`, 359° in 4 s) and a title panel that grows
   0 → 120 px in 200 ms. Tile radius is 20 px (18 px for the single-row icon
   rail) at the 1920×1080 design size; the ring is painted by a Cairo widget
-  because GTK CSS has no `transform`. The rail and grid scroll with short
-  eased tweens. D-pad/left stick navigate with dead zone, hysteresis and
+  because GTK CSS has no `transform`. The Home rail is a fixed-cursor
+  carousel: the selected card always stops on the same left anchor and the
+  strip (with reserved trailing space, even after the last game) scrolls
+  underneath it with a short eased tween. The library grid scrolls with the
+  same kind of tween. D-pad/left stick navigate with dead zone, hysteresis and
   repeat; A confirms, B/Back/Esc goes back or exits, X toggles favorite,
   Y opens search, LB/RB switch section, LT/RT cycle filter, Start opens
   settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and mouse remain fully
