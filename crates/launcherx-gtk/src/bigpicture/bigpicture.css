@@ -538,12 +538,13 @@
   color: rgba(244, 247, 252, 0.62);
 }
 
-/* Name of the selected game, drawn under the card inside the rail's reserved
-   bottom margin. The colour comes from the theme; the shadow keeps it readable
-   over any artwork. */
+/* Name of the selected game, drawn beside the card's lower-right corner.
+   The colour comes from the theme; the shadow keeps it readable over any
+   artwork. */
 .bp-card-caption {
-  font-size: 22px;
-  font-weight: 500;
+  font-size: 34px;
+  font-weight: 600;
+  padding-left: 8px;
   color: @window_fg_color;
   text-shadow: 0 1px 3px alpha(@shade_color, 0.9);
   background-color: transparent;
@@ -729,11 +730,11 @@
 }
 
 .bp-tier-1 .bp-card-caption {
-  font-size: 20px;
+  font-size: 28px;
 }
 
 .bp-tier-3 .bp-card-caption {
-  font-size: 26px;
+  font-size: 42px;
 }
 
 .bp-tier-1 .bp-play-pill {

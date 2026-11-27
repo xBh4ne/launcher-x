@@ -700,14 +700,14 @@ impl Home {
         });
     }
 
-    /// Vertical slot under the final 2x card footprint; horizontally the
-    /// caption hangs off the selected card's bottom-right corner and follows it
-    /// while the strip scrolls.
+    /// The caption sits beside the selected card and is anchored to the page
+    /// bottom with a 20 px inset from the card's lower edge, so it reads as
+    /// part of the card instead of hanging below it.
     fn layout_card_title(&self, bp: &Rc<BigPicture>) {
         let size = bp.size.get();
-        // Keep the caption on the right side, just below the selected card:
-        // only the vertical gap changes here.
-        let top = RAIL_TOP + size.icon_size as f64 * ICON_FOCUS_SCALE + ICON_CARD_PADDING + 2.0;
+        let card_bottom = RAIL_TOP + size.icon_size as f64 * ICON_FOCUS_SCALE + ICON_CARD_PADDING;
+        let label_h = self.card_title.measure(gtk::Orientation::Vertical, -1).1;
+        let top = (card_bottom - 20.0 - label_h as f64).max(0.0);
         self.card_title.set_margin_top(top.round() as i32);
         self.place_card_title();
     }
@@ -786,6 +786,9 @@ impl Home {
             return;
         }
         self.card_title.set_label(&name);
+        // The label has text now: re-place it so its measured line height
+        // anchors the readable edge the requested inset above the card bottom.
+        self.layout_card_title(bp);
         if bp.reduce_motion() || !self.page.is_mapped() {
             self.card_title.set_opacity(1.0);
             return;

@@ -237,9 +237,10 @@ accounts, no logins, no game installation/update management.
   padding lives inside the scrollable strip, so cards before the selection stay
   visible to its left up to the real window edge. The other screens keep their
   own page margins. The library grid scrolls with the same kind of tween. The
-  selected game's name is a single label on the page overlay, hung below the
-  selected card on its right side and faded in/out; it never participates in
-  the card layout. Returning from Detail restores the same selected game: while
+  selected game's name is a single label on the page overlay, hung beside the
+  selected card's lower-right corner (bottom edge 20 px above the card) and
+  faded in/out; it never participates in the card layout. Returning from Detail
+  restores the same selected game: while
   a page is remapped, a focus event for a card other than the selected one is
   ignored until the real selection is focused. D-pad/left stick
   navigate with dead zone, hysteresis and
