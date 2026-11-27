@@ -204,6 +204,7 @@ impl Home {
             .label("")
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_top(10)
             .css_classes(["bp-home-meta"])
             .build();
         let play = gtk::Button::builder()
@@ -226,8 +227,8 @@ impl Home {
         bottom.append(&status);
         bottom.append(&logo_clamp);
         bottom.append(&title);
-        bottom.append(&meta);
         bottom.append(&actions);
+        bottom.append(&meta);
         content.append(&bottom);
 
         let empty = gtk::Label::builder()
