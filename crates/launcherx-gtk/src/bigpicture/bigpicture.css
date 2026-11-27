@@ -92,8 +92,8 @@
 
 .bp-clock {
   margin-left: 10px;
-  margin-right: 2px;
-  font-size: 14px;
+  margin-right: 0;
+  font-size: 18px;
   font-weight: 600;
   color: rgba(244, 247, 252, 0.85);
   font-feature-settings: "tnum" 1;

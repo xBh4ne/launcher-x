@@ -28,10 +28,13 @@ const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
 /// Top margin of the rail content (matches `strip_box` below).
 const RAIL_TOP: f64 = 30.0;
-/// Wait this long after the last rail move before swapping the big cover,
-/// title logo and metadata. Keyboard/controller repeat is ~105 ms, so this
-/// keeps fast scrolling from rebuilding the hero on every step.
+/// Wait this long after the last rail move before swapping the title logo and
+/// metadata. Keyboard/controller repeat is ~105 ms, so this keeps fast
+/// scrolling from rebuilding the panel on every step.
 const PREVIEW_SETTLE: Duration = Duration::from_millis(170);
+/// The blurred cover/hero behind the rail is heavier: wait longer so even a
+/// scroll with a short pause between steps never swaps the background.
+const BACKGROUND_SETTLE: Duration = Duration::from_millis(450);
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
@@ -91,6 +94,10 @@ pub(crate) struct Home {
     scroll_token: Cell<u64>,
     load_source: RefCell<Option<glib::SourceId>>,
     preview_token: Cell<u64>,
+    background_token: Cell<u64>,
+    background_game: RefCell<Option<String>>,
+    hover_game: RefCell<Option<String>>,
+    hover_token: Cell<u64>,
 }
 
 impl Home {
@@ -269,6 +276,10 @@ impl Home {
             scroll_token: Cell::new(0),
             load_source: RefCell::new(None),
             preview_token: Cell::new(0),
+            background_token: Cell::new(0),
+            background_game: RefCell::new(None),
+            hover_game: RefCell::new(None),
+            hover_token: Cell::new(0),
         }
     }
 
@@ -598,6 +609,16 @@ impl Home {
             .or_else(|| self.selected_id())
     }
 
+    /// Game whose artwork is allowed behind the Home rail. It follows the
+    /// background settle, not the title preview, so a late artwork response
+    /// cannot swap the hero while the rail is still moving.
+    pub(crate) fn background_game_id(&self) -> Option<String> {
+        self.background_game
+            .borrow()
+            .clone()
+            .or_else(|| self.selected_id())
+    }
+
     pub(crate) fn set_selected_by_id(&self, bp: &Rc<BigPicture>, game_id: &str) {
         if self.selected_id().as_deref() == Some(game_id) {
             return;
@@ -640,9 +661,44 @@ impl Home {
                 self.clear_card_title();
             }
             self.schedule_preview(bp, &id);
+            self.schedule_background(bp, &id);
         } else {
             self.cancel_preview();
+            self.cancel_background();
             self.commit_preview(bp, &id, false);
+            self.commit_background(bp, &id);
+        }
+    }
+
+    fn schedule_background(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        self.cancel_background();
+        bp.cancel_pending_backdrop();
+        let token = self.background_token.get();
+        let weak = Rc::downgrade(bp);
+        let id = game_id.to_string();
+        glib::timeout_add_local_once(BACKGROUND_SETTLE, move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.home.background_token.get() != token
+                || bp.screen.get() != super::Screen::Home
+                || bp.home.selected_id().as_deref() != Some(id.as_str())
+            {
+                return;
+            }
+            bp.home.commit_background(&bp, &id);
+        });
+    }
+
+    fn cancel_background(&self) {
+        self.background_token.set(self.background_token.get() + 1);
+    }
+
+    fn commit_background(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        if bp.screen.get() == super::Screen::Home {
+            *self.background_game.borrow_mut() = Some(game_id.to_string());
+            bp.preview_game(game_id);
+            bp.ensure_artwork(game_id);
         }
     }
 
@@ -696,10 +752,9 @@ impl Home {
         } else {
             self.show_info_inner(bp, game_id, false);
         }
-        if bp.screen.get() == super::Screen::Home {
-            bp.preview_game(game_id);
-            bp.ensure_artwork(game_id);
-        }
+        // The cover/hero is handled by commit_background on its own, longer
+        // settle: the title panel may refresh while the background keeps the
+        // previous game.
     }
 
     /// Scrolls the strip so the selected card lands exactly on the fixed
@@ -898,6 +953,36 @@ impl Home {
 
     pub(crate) fn preview_info(&self, bp: &Rc<BigPicture>, game_id: &str) {
         self.show_info_inner(bp, game_id, false);
+    }
+
+    /// Hover previews are debounced like the rail: moving the mouse across a
+    /// scrolling strip must not rebuild the title panel for every card passed.
+    pub(crate) fn hover_info(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        *self.hover_game.borrow_mut() = Some(game_id.to_string());
+        let token = self.hover_token.get() + 1;
+        self.hover_token.set(token);
+        let weak = Rc::downgrade(bp);
+        let id = game_id.to_string();
+        glib::timeout_add_local_once(Duration::from_millis(180), move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.home.hover_token.get() != token
+                || bp.screen.get() != super::Screen::Home
+                || bp.home.hover_game.borrow().as_deref() != Some(id.as_str())
+            {
+                return;
+            }
+            bp.home.preview_info(&bp, &id);
+        });
+    }
+
+    pub(crate) fn end_hover_info(&self, bp: &Rc<BigPicture>) {
+        *self.hover_game.borrow_mut() = None;
+        self.hover_token.set(self.hover_token.get() + 1);
+        if let Some(id) = self.selected_id() {
+            self.preview_info(bp, &id);
+        }
     }
 
     fn show_info_inner(&self, bp: &Rc<BigPicture>, game_id: &str, animate: bool) {
@@ -1136,6 +1221,7 @@ impl Home {
         self.abort_info_transition();
         *self.info_game.borrow_mut() = None;
         *self.displayed_info.borrow_mut() = None;
+        *self.background_game.borrow_mut() = None;
         *self.pending_info.borrow_mut() = None;
         self.info_transition.set(false);
         self.clear_card_title();

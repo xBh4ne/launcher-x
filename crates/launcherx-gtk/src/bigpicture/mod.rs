@@ -1302,7 +1302,12 @@ impl BigPicture {
             }
         }
         match self.screen.get() {
-            Screen::Home => self.home.set_selected_by_id(self, game_id),
+            Screen::Home => {
+                // The rail's own settle updates the cover, hero and title once
+                // the selection stops; focus must not churn them.
+                self.home.set_selected_by_id(self, game_id);
+                return;
+            }
             Screen::Library | Screen::Search => self.browser.set_selected_by_id(self, game_id),
             _ => return,
         }
@@ -1312,9 +1317,9 @@ impl BigPicture {
 
     pub(crate) fn card_hover(self: &Rc<Self>, game_id: &str) {
         if self.screen.get() == Screen::Home {
-            // Hover only previews the text panel; the artwork follows the
-            // settled selection so moving the mouse across the rail stays calm.
-            self.home.preview_info(self, game_id);
+            // Hover only previews the text panel, and only after a short beat;
+            // the artwork follows the settled selection.
+            self.home.hover_info(self, game_id);
             return;
         }
         self.request_backdrop(game_id);
@@ -1324,7 +1329,7 @@ impl BigPicture {
     pub(crate) fn card_hover_end(self: &Rc<Self>) {
         if let Some(id) = self.selected_game_id() {
             if self.screen.get() == Screen::Home {
-                self.home.preview_info(self, &id);
+                self.home.end_hover_info(self);
                 return;
             }
             self.request_backdrop(&id);
@@ -1756,7 +1761,7 @@ impl BigPicture {
 
     fn current_presented_game(&self) -> Option<String> {
         match self.screen.get() {
-            Screen::Home => self.home.current_game_id(),
+            Screen::Home => self.home.background_game_id(),
             _ => self.selected_game_id(),
         }
     }
@@ -1930,6 +1935,12 @@ impl BigPicture {
             .hide(if reduce { 0 } else { BACKGROUND_FADE_MS });
     }
 
+    /// Drops an in-flight cover backdrop request without hiding what is
+    /// already on screen. Called when the Home selection starts moving again.
+    pub(crate) fn cancel_pending_backdrop(&self) {
+        self.bg_generation.set(self.bg_generation.get() + 1);
+    }
+
     pub(crate) fn apply_backdrop(
         self: &Rc<Self>,
         game_id: &str,
@@ -2015,7 +2026,7 @@ fn build_topbar(lang: Lang) -> TopBar {
 
     let nav_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(2)
+        .spacing(12)
         .css_classes(["bp-nav"])
         .build();
     let home = nav_button(i18n::tr(lang, "bp_home"));
@@ -2039,6 +2050,13 @@ fn build_topbar(lang: Lang) -> TopBar {
         .build();
     root.append(&settings);
 
+    let exit = gtk::Button::builder()
+        .icon_name("application-exit-symbolic")
+        .tooltip_text(i18n::tr(lang, "exit_big_picture"))
+        .css_classes(["bp-icon-button"])
+        .build();
+    root.append(&exit);
+
     let clock = gtk::Label::builder()
         .label("")
         .xalign(1.0)
@@ -2046,13 +2064,6 @@ fn build_topbar(lang: Lang) -> TopBar {
         .css_classes(["bp-clock"])
         .build();
     root.append(&clock);
-
-    let exit = gtk::Button::builder()
-        .icon_name("application-exit-symbolic")
-        .tooltip_text(i18n::tr(lang, "exit_big_picture"))
-        .css_classes(["bp-icon-button"])
-        .build();
-    root.append(&exit);
 
     TopBar {
         root,

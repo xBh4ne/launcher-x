@@ -65,7 +65,7 @@ impl RingStyle {
             "transparent".to_string()
         };
         let css = format!(
-            ".{0} {{ outline-style: solid; outline-width: 2px; outline-offset: 2px; outline-color: {1}; transition: outline-color 260ms ease; }}",
+            ".{0} {{ outline-style: solid; outline-width: 2px; outline-offset: 0; outline-color: {1}; transition: outline-color 260ms ease; }}",
             self.class, color
         );
         self.provider.load_from_string(&css);
