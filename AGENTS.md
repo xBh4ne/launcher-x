@@ -50,7 +50,7 @@ accounts, no logins, no game installation/update management.
   automatic but never required.
 - Big Picture uses only the existing library, settings, cover cache, launch
   planner and process tracker. Do not add a second database, launcher or process
-  monitor. Favorites are stored in `Game::meta[meta::FAVORITE]`.
+  monitor.
 - Controller support uses the Linux joystick API (`/dev/input/js*`) with no new
   crate. `LAUNCHERX_GAMEPAD_DEVICE` is a diagnostic override for self-contained
   tests. Keep controller reading off the GTK main thread.
@@ -198,8 +198,9 @@ accounts, no logins, no game installation/update management.
   `Ctrl+B`), dark palette with a cached blurred backdrop, a PS5-inspired Home
   (unfiltered icon rail with every visible game, most recently played first;
   SteamGridDB hero, transparent title logo fitted to a max size and aligned
-  with the Play pill, Play pill), virtualized library grid, favorites, search,
-  cinematic detail with GIOCA, Big Picture settings and a toast/banner surface.
+  with the Play pill, Play pill), virtualized library grid, search, cinematic
+  detail with GIOCA, Big Picture settings and a toast/banner surface. The top
+  bar has Home and Library sections only.
   The Home and Detail heroes have a real blurred copy behind a glass sheet on
   the left, faded into the sharp artwork at its right edge; the sheet is an
   extra cache entry produced by the backdrop worker. The blurred cover, the
@@ -217,8 +218,12 @@ accounts, no logins, no game installation/update management.
   (`stop_animation`): dropping an `AdwTimedAnimation` does not stop it. The
   Detail left column relies on the shared page inset and `overflow: visible`
   so focus outlines, borders and shadows are never clipped at the content
-  edge. Source filter chips exist only in Library,
-  never on Home, Favorites or Search. Tile motion follows the vendored PS5ish
+  edge. Source filter chips exist only in Library, never on Home or Search.
+  The Library and Search background is a flat two-stop gradient sampled from
+  the selected cover (`backdrop::PalettePool`); the blurred cover backdrop is
+  Home-only and Detail uses the hero. Buttons, chips, the search field and the
+  Play pill are flat, fully rounded, translucent dark pills with white text
+  (no glass gradients or inset highlights). Tile motion follows the vendored PS5ish
   v5.0.3 reference (`third_party/ps5ish`, MIT, commit c0659d8): grid tiles
   focus at 1 → 1.06 in 100 ms and back in 200 ms, while the top Home rail is
   modular: unselected squares occupy 1×, the selected one grows to 2× and the
@@ -246,13 +251,14 @@ accounts, no logins, no game installation/update management.
   a page is remapped, a focus event for a card other than the selected one is
   ignored until the real selection is focused. D-pad/left stick
   navigate with dead zone, hysteresis and
-  repeat; A confirms, B/Back/Esc goes back or exits, X toggles favorite,
-  Y opens search, LB/RB switch section, LT/RT cycle filter, Start opens
-  settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and mouse remain fully
+  repeat; A confirms, B/Back/Esc goes back or exits, Y opens search, LB/RB
+  switch between Home and Library, LT/RT cycle filter, Start opens
+  settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–4) and mouse remain fully
   usable. Focus is always visible, screens restore their selection, and
-  card/status/cover changes update only the affected game. Backdrops are
-  generated at 480×270 by a worker and cached in
-  `cache/backdrops`; heroes, logos and square icons come from SteamGridDB,
+  card/status/cover changes update only the affected game. Home backdrops are
+  generated at 480×270 by a worker and cached in `cache/backdrops`; Library
+  and Search sample two cover colours for their gradient in a coalescing
+  worker; heroes, logos and square icons come from SteamGridDB,
   are fetched by a dedicated worker, and are stored under `data/artwork` with
   an `index.json` negative cache. Big Picture cards use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons

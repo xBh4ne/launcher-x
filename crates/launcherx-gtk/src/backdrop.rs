@@ -55,10 +55,18 @@ pub struct HomeBlurPool {
     tx: Sender<Request>,
 }
 
+/// Extracts the two dominant colours of a cover for the flat Library backdrop.
+/// Covers are small, so this runs on its own coalescing worker and never blocks
+/// the UI thread.
+pub struct PalettePool {
+    tx: Sender<Request>,
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Backdrop,
     HomeBlur,
+    Palette,
 }
 
 fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Request> {
@@ -66,6 +74,7 @@ fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Req
     let name = match kind {
         Kind::Backdrop => "launcherx-backdrop",
         Kind::HomeBlur => "launcherx-home-blur",
+        Kind::Palette => "launcherx-palette",
     };
     std::thread::Builder::new()
         .name(name.into())
@@ -81,20 +90,21 @@ fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Req
                 while let Ok(newer) = rx.try_recv() {
                     request = newer;
                 }
-                let path = match kind {
-                    Kind::Backdrop => ensure_backdrop(&cache_dir, &request.source),
-                    Kind::HomeBlur => ensure_home_blur(&cache_dir, &request.source),
-                };
                 let job = match kind {
                     Kind::Backdrop => Job::Backdrop {
                         game_id: request.game_id,
                         generation: request.generation,
-                        path,
+                        path: ensure_backdrop(&cache_dir, &request.source),
                     },
                     Kind::HomeBlur => Job::HomeBlur {
                         game_id: request.game_id,
                         generation: request.generation,
-                        path,
+                        path: ensure_home_blur(&cache_dir, &request.source),
+                    },
+                    Kind::Palette => Job::CoverColors {
+                        game_id: request.game_id,
+                        generation: request.generation,
+                        colors: cover_colors(&request.source),
                     },
                 };
                 if jobs.send(job).is_err() {
@@ -126,6 +136,22 @@ impl HomeBlurPool {
     pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
         Self {
             tx: spawn_worker(cache_dir, jobs, Kind::HomeBlur),
+        }
+    }
+
+    pub fn request(&self, game_id: &str, generation: u64, source: &Path) {
+        let _ = self.tx.send(Request {
+            game_id: game_id.to_string(),
+            generation,
+            source: source.to_path_buf(),
+        });
+    }
+}
+
+impl PalettePool {
+    pub fn start(jobs: Sender<Job>) -> Self {
+        Self {
+            tx: spawn_worker(PathBuf::new(), jobs, Kind::Palette),
         }
     }
 
@@ -174,6 +200,55 @@ pub fn prune(cache_dir: &Path) {
             total = total.saturating_sub(len);
         }
     }
+}
+
+/// Average colour of the top and bottom thirds of a cover, as `0xRRGGBB`.
+/// Library uses them for a flat two-stop gradient instead of the blurred cover.
+fn cover_colors(source: &Path) -> Option<(u32, u32)> {
+    let image = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let small = image.resize_exact(32, 48, FilterType::Triangle).to_rgb8();
+    let (width, height) = small.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let band = |top: u32, bottom: u32| -> u32 {
+        let mut sums = [0u64; 3];
+        let mut count = 0u64;
+        for y in top..bottom.min(height) {
+            for x in 0..width {
+                let pixel = small.get_pixel(x, y);
+                for channel in 0..3 {
+                    sums[channel] += pixel[channel] as u64;
+                }
+                count += 1;
+            }
+        }
+        let count = count.max(1);
+        let average = [
+            (sums[0] / count) as f64,
+            (sums[1] / count) as f64,
+            (sums[2] / count) as f64,
+        ];
+        let gray = (average[0] + average[1] + average[2]) / 3.0;
+        let mut rgb = [0u8; 3];
+        for channel in 0..3 {
+            // Lift and saturate a little: the dim layer sits above this one and
+            // would otherwise flatten the hue into a muddy gray.
+            let value = (gray + (average[channel] - gray) * 1.18) * 1.28;
+            rgb[channel] = value.round().clamp(0.0, 255.0) as u8;
+        }
+        ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
+    };
+    let third = height / 3;
+    if third == 0 {
+        return None;
+    }
+    Some((band(0, third), band(height - third, height)))
 }
 
 fn ensure_backdrop(cache_dir: &Path, source: &Path) -> Option<PathBuf> {

@@ -464,7 +464,6 @@ impl Home {
             (b.last_played > 0)
                 .cmp(&(a.last_played > 0))
                 .then_with(|| b.last_played.cmp(&a.last_played))
-                .then_with(|| b.is_favorite().cmp(&a.is_favorite()))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         games.into_iter().map(|game| game.id.clone()).collect()

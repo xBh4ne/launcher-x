@@ -39,7 +39,6 @@ pub(crate) struct Detail {
     cover: gtk::Picture,
     cover_placeholder: gtk::Box,
     play: gtk::Button,
-    favorite: gtk::Button,
     edit: gtk::Button,
     cover_button: gtk::Button,
     folder: gtk::Button,
@@ -132,14 +131,9 @@ impl Detail {
             .spacing(8)
             .margin_top(6)
             .build();
-        let favorite = gtk::Button::builder()
-            .label(i18n::tr(lang, "bp_favorite"))
-            .css_classes(["bp-secondary-button"])
-            .build();
         let edit = secondary_button(i18n::tr(lang, "edit_game"), "document-edit-symbolic");
         let cover_button = secondary_button(i18n::tr(lang, "cover"), "folder-pictures-symbolic");
         let folder = secondary_button(i18n::tr(lang, "open_game_folder"), "folder-open-symbolic");
-        secondary.append(&favorite);
         secondary.append(&edit);
         secondary.append(&cover_button);
         secondary.append(&folder);
@@ -206,7 +200,6 @@ impl Detail {
         page.append(&cover_view);
         let actions = vec![
             play.clone(),
-            favorite.clone(),
             edit.clone(),
             cover_button.clone(),
             folder.clone(),
@@ -231,7 +224,6 @@ impl Detail {
             cover,
             cover_placeholder,
             play,
-            favorite,
             edit,
             cover_button,
             folder,
@@ -251,12 +243,6 @@ impl Detail {
                 && let Some(id) = bp.detail.current_id()
             {
                 bp.launch_game(&id);
-            }
-        });
-        let weak = Rc::downgrade(bp);
-        self.favorite.connect_clicked(move |_| {
-            if let Some(bp) = weak.upgrade() {
-                bp.toggle_favorite_for_detail();
             }
         });
         let weak = Rc::downgrade(bp);
@@ -355,11 +341,7 @@ impl Detail {
         });
         self.fix_badge.set_visible(game.online_fix);
         self.fix_badge.set_label(i18n::tr(lang, "online_fix"));
-        let mut meta = vec![game.launch_mode.label().to_string()];
-        if game.is_favorite() {
-            meta.push(i18n::tr(lang, "bp_favorites").to_string());
-        }
-        self.meta.set_label(&meta.join("  ·  "));
+        self.meta.set_label(game.launch_mode.label());
         self.last
             .set_label(&match format_timestamp(game.last_played, lang) {
                 Some(date) => format!("{}: {date}", i18n::tr(lang, "bp_last_played")),
@@ -370,12 +352,6 @@ impl Detail {
             i18n::tr(lang, "bp_added"),
             format_timestamp(game.added, lang).unwrap_or_default()
         ));
-        let favorite_label = if game.is_favorite() {
-            i18n::tr(lang, "bp_unfavorite")
-        } else {
-            i18n::tr(lang, "bp_favorite")
-        };
-        self.favorite.set_label(favorite_label);
         self.folder.set_sensitive(game.location().is_some());
     }
 

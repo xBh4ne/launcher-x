@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Library, favorites and search, rendered as a virtualized grid.
+//! Library and search, rendered as a virtualized grid.
 //!
 //! Only the rows around the viewport own card widgets. A library with
 //! thousands of games therefore keeps a constant number of textures alive and
@@ -26,7 +26,6 @@ use super::{BigPicture, BpSize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BrowserMode {
     Library,
-    Favorites,
     Search,
 }
 
@@ -168,7 +167,7 @@ impl Browser {
         let rows_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(ROW_GAP)
-            .halign(gtk::Align::Center)
+            .halign(gtk::Align::Fill)
             .margin_top(4)
             .margin_bottom(12)
             .build();
@@ -379,12 +378,10 @@ impl Browser {
             *self.query.borrow_mut() = next_query;
         }
         self.mode.set(mode);
-        // Source filters belong to the full library only; Home and Favorites
-        // always show everything (Home) or every favorite.
+        // Source filters belong to the full library only.
         self.chips_row.set_visible(mode == BrowserMode::Library);
         self.title.set_label(match mode {
             BrowserMode::Library => i18n::tr(bp.lang(), "bp_library"),
-            BrowserMode::Favorites => i18n::tr(bp.lang(), "bp_favorites"),
             BrowserMode::Search => i18n::tr(bp.lang(), "bp_search"),
         });
         self.sort_button
@@ -418,7 +415,6 @@ impl Browser {
                     Filter::Local => game.source == launcherx_core::model::Source::Local,
                     Filter::Fixed => game.online_fix,
                 })
-                .filter(|game| mode != BrowserMode::Favorites || game.is_favorite())
                 .filter(|game| {
                     needle.is_empty()
                         || game.name.to_lowercase().contains(&needle)
@@ -451,17 +447,6 @@ impl Browser {
             "bp_empty_library"
         } else if mode == BrowserMode::Search && needle.is_empty() {
             "bp_search_prompt"
-        } else if mode == BrowserMode::Favorites
-            && !bp
-                .ui
-                .state
-                .borrow()
-                .library
-                .games()
-                .iter()
-                .any(|game| game.is_favorite() && !game.hidden)
-        {
-            "bp_no_favorites"
         } else {
             "no_matches"
         };
@@ -512,7 +497,7 @@ impl Browser {
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(CARD_GAP)
-                .halign(gtk::Align::Center)
+                .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
                 .width_request(row_width)
                 .height_request(card_h)

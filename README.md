@@ -62,8 +62,10 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   horizontal rail with every game (most recently played first), a full-bleed
   SteamGridDB hero, a transparent title logo and a compact Play pill; the left
   side of the home hero sits behind a real blurred glass sheet so the title and
-  Play action stand out. The library, favorites, search and detail screens share
-  the same backend, and source filters live only in the library. Heroes, logos
+  Play action stand out. The library, search and detail screens share the same
+  backend, and source filters live only in the library. The library backdrop is
+  a flat gradient sampled from the selected cover, and controls are flat,
+  fully rounded translucent pills. Heroes, logos
   and square icons are downloaded on demand, cached under `data/artwork` and
   never block the UI thread. It is available from the header, the main menu,
   `Ctrl+B` or `--big-picture`. Controllers are read from the Linux joystick API

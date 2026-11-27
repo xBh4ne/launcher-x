@@ -58,8 +58,8 @@ pub(crate) struct Card {
     placeholder: gtk::Box,
     status: gtk::Box,
     status_label: gtk::Label,
-    favorite: gtk::Image,
     title: gtk::Box,
+    title_view: gtk::ScrolledWindow,
     title_label: gtk::Label,
     ring: SelectionRing,
     game_id: RefCell<Option<String>>,
@@ -132,15 +132,6 @@ impl Card {
             .build();
         status.append(&status_label);
 
-        let favorite = gtk::Image::builder()
-            .icon_name("starred-symbolic")
-            .pixel_size(18)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .css_classes(["bp-favorite"])
-            .build();
-
         // Title panel from the theme: a bottom gradient that grows from zero
         // height to 120 px while the tile is focused/hovered.
         let title_label = gtk::Label::builder()
@@ -166,14 +157,27 @@ impl Card {
         let title_spacer = gtk::Box::builder().vexpand(true).build();
         title.append(&title_spacer);
         title.append(&title_label);
+        // A scroller caps the title's natural width: a long game name must not
+        // widen the card and reflow the whole grid. The label still ellipsizes
+        // inside the card footprint.
+        let title_view = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(false)
+            .propagate_natural_height(false)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .overflow(gtk::Overflow::Hidden)
+            .visible(false)
+            .child(&title)
+            .build();
 
         let ring = SelectionRing::new(26.0);
 
         slot.put(&picture, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
-        slot.put(&title, 0.0, 0.0);
+        slot.put(&title_view, 0.0, 0.0);
         slot.put(&status, 0.0, 0.0);
-        slot.put(&favorite, 0.0, 0.0);
         slot.put(&ring.area, 0.0, 0.0);
         button.set_child(Some(&slot));
         button.set_focus_on_click(true);
@@ -185,8 +189,8 @@ impl Card {
             placeholder,
             status,
             status_label,
-            favorite,
             title,
+            title_view,
             title_label,
             ring,
             game_id: RefCell::new(None),
@@ -291,7 +295,6 @@ impl Card {
         *self.game_id.borrow_mut() = Some(game.id.clone());
         self.title_label.set_label(&game.name);
         self.button.set_tooltip_text(Some(&game.name));
-        self.favorite.set_visible(game.is_favorite());
         self.set_status(bp.lang(), bp.ui.game_status(&game.id), bp.reduce_motion());
         if same {
             return;
@@ -347,7 +350,6 @@ impl Card {
         self.game_id.borrow_mut().take();
         self.bound_key.borrow_mut().take();
         self.title_label.set_label("");
-        self.favorite.set_visible(false);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
@@ -367,6 +369,7 @@ impl Card {
         self.motion_token.set(self.motion_token.get() + 1);
         self.title_token.set(self.title_token.get() + 1);
         self.title.set_visible(false);
+        self.title_view.set_visible(false);
         self.ring.set_selected(false);
         self.set_scale(1.0);
     }
@@ -482,6 +485,7 @@ impl Card {
             .clamp(64.0, 320.0);
         self.title_height.set(full);
         self.title.set_visible(true);
+        self.title_view.set_visible(true);
         let card = self.clone();
         let start = Instant::now();
         glib::timeout_add_local(FRAME, move || {
@@ -501,15 +505,16 @@ impl Card {
 
     fn set_title_height(&self, height: f64) {
         let height = height.clamp(0.0, self.slot_h.get() as f64);
-        self.title
+        self.title_view
             .set_size_request(self.slot_w.get(), height.round() as i32);
         self.slot.move_(
-            &self.title,
+            &self.title_view,
             0.0,
             (self.slot_h.get() as f64 - height).max(0.0),
         );
         if height <= 0.0 {
             self.title.set_visible(false);
+            self.title_view.set_visible(false);
         }
     }
 
@@ -565,10 +570,7 @@ impl Card {
         self.slot_w.set(slot_w);
         self.slot_h.set(slot_h);
         self.slot.set_size_request(slot_w, slot_h);
-        self.title.set_size_request(slot_w, 0);
-        self.slot
-            .move_(&self.favorite, (slot_w - 30).max(0) as f64, 9.0);
-        self.favorite.set_size_request(24, 24);
+        self.title_view.set_size_request(slot_w, 0);
         self.title_height.set(0.0);
         self.set_scale(self.scale.get());
     }

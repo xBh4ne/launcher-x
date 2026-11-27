@@ -744,10 +744,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Library",
             It => "Libreria",
         },
-        "bp_favorites" => match lang {
-            En => "Favorites",
-            It => "Preferiti",
-        },
         "bp_search" => match lang {
             En => "Search",
             It => "Cerca",
@@ -760,17 +756,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Continue playing",
             It => "Riprendi a giocare",
         },
-        "bp_favorite_games" => match lang {
-            En => "Your favorites",
-            It => "I tuoi preferiti",
-        },
         "bp_recently_added" => match lang {
             En => "Recently added",
             It => "Aggiunti di recente",
-        },
-        "bp_no_favorites" => match lang {
-            En => "No favorites yet. Press X on a game to add it.",
-            It => "Nessun preferito. Premi X su un gioco per aggiungerlo.",
         },
         "bp_search_placeholder" => match lang {
             En => "Search your library",
@@ -803,14 +791,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_details" => match lang {
             En => "Details",
             It => "Dettagli",
-        },
-        "bp_favorite" => match lang {
-            En => "Add to favorites",
-            It => "Aggiungi ai preferiti",
-        },
-        "bp_unfavorite" => match lang {
-            En => "Remove from favorites",
-            It => "Rimuovi dai preferiti",
         },
         "bp_added" => match lang {
             En => "Added",
@@ -862,10 +842,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "bp_controller_mapping_desc" => match lang {
             En => {
-                "D-pad / left stick navigate · A confirm · B back · X secondary · Y search · LB/RB section · LT/RT filter · Start settings · Back exit."
+                "D-pad / left stick navigate · A confirm · B back · Y search · LB/RB section · LT/RT filter · Start settings · Back exit."
             }
             It => {
-                "D-pad / stick sinistro navigano · A conferma · B indietro · X secondario · Y cerca · LB/RB sezione · LT/RT filtro · Start impostazioni · Back esci."
+                "D-pad / stick sinistro navigano · A conferma · B indietro · Y cerca · LB/RB sezione · LT/RT filtro · Start impostazioni · Back esci."
             }
         },
         "bp_auto_start" => match lang {
@@ -913,16 +893,12 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Apri preferenze complete",
         },
         "bp_hint_home" => match lang {
-            En => "A Details · Down Play · X Favorite · LB/RB Section · Y Search · B Exit",
-            It => "A Dettagli · Giù Gioca · X Preferito · LB/RB Sezione · Y Cerca · B Esci",
+            En => "A Details · Down Play · LB/RB Section · Y Search · B Exit",
+            It => "A Dettagli · Giù Gioca · LB/RB Sezione · Y Cerca · B Esci",
         },
         "bp_hint_browser" => match lang {
-            En => "A Details · B Back · X Favorite · Y Search · LT/RT Filter · LB/RB Section",
-            It => "A Dettagli · B Indietro · X Preferito · Y Cerca · LT/RT Filtro · LB/RB Sezione",
-        },
-        "bp_hint_favorites" => match lang {
-            En => "A Details · B Back · X Favorite · Y Search · LB/RB Section",
-            It => "A Dettagli · B Indietro · X Preferito · Y Cerca · LB/RB Sezione",
+            En => "A Details · B Back · Y Search · LT/RT Filter · LB/RB Section",
+            It => "A Dettagli · B Indietro · Y Cerca · LT/RT Filtro · LB/RB Sezione",
         },
         "bp_hint_search" => match lang {
             En => "Type to search · Down results · B Back",
@@ -983,14 +959,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_error" => match lang {
             En => "LAUNCH ERROR",
             It => "ERRORE DI AVVIO",
-        },
-        "bp_focused_favorite" => match lang {
-            En => "Added to favorites",
-            It => "Aggiunto ai preferiti",
-        },
-        "bp_focused_unfavorite" => match lang {
-            En => "Removed from favorites",
-            It => "Rimosso dai preferiti",
         },
         "bp_sort_changed" => match lang {
             En => "Sort order updated",

@@ -40,58 +40,54 @@
 }
 
 .bp-nav-button {
-  padding: 7px 14px;
+  padding: 7px 16px;
   min-height: 32px;
-  border-radius: 13px;
+  border-radius: 9999px;
   font-size: 14px;
   font-weight: 600;
-  color: rgba(244, 247, 252, 0.58);
-  background-color: transparent;
+  color: rgba(255, 255, 255, 0.66);
+  background-color: rgba(12, 14, 20, 0.42);
   background-image: none;
+  border: none;
   box-shadow: none;
   transition:
     background-color 160ms ease,
-    color 160ms ease,
-    box-shadow 160ms ease;
+    color 160ms ease;
 }
 
 .bp-nav-button:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(30, 34, 44, 0.62);
 }
 
 .bp-nav-button:checked {
   color: #ffffff;
-  background-color: transparent;
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.055) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.20),
-    0 6px 18px rgba(0, 0, 0, 0.22);
+  background-color: rgba(255, 255, 255, 0.16);
+  background-image: none;
+  box-shadow: none;
 }
 
 .bp-icon-button {
-  min-width: 34px;
-  min-height: 34px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 4px;
-  border-radius: 10px;
-  color: rgba(244, 247, 252, 0.72);
-  background-color: transparent;
+  border-radius: 9999px;
+  color: rgba(255, 255, 255, 0.76);
+  background-color: rgba(12, 14, 20, 0.42);
+  background-image: none;
+  border: none;
   box-shadow: none;
   transition: background-color 160ms ease, color 160ms ease;
 }
 
 .bp-icon-button:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(30, 34, 44, 0.62);
 }
 
 .bp-icon-button:checked {
   color: #ffffff;
-  background-color: rgba(61, 139, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.16);
 }
 
 .bp-clock {
@@ -160,10 +156,6 @@
   font-size: 22px;
   font-weight: 600;
   color: #ebebeb;
-}
-
-.bp-favorite {
-  color: #ffd166;
 }
 
 .bp-status {
@@ -237,27 +229,31 @@
 .bp-search {
   min-width: 280px;
   min-height: 36px;
-  border-radius: 12px;
-  background-color: rgba(255, 255, 255, 0.055);
+  border-radius: 9999px;
+  background-color: rgba(12, 14, 20, 0.48);
+  background-image: none;
+  border: none;
   color: #ffffff;
 }
 
 .bp-search:focus-within {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(30, 34, 44, 0.66);
   box-shadow: 0 0 0 2px rgba(162, 137, 157, 0.45);
 }
 
 .bp-sort-button {
   font-size: 11px;
-  padding: 5px 11px;
-  border-radius: 10px;
-  color: rgba(244, 247, 252, 0.72);
-  background-color: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 5px 13px;
+  border-radius: 9999px;
+  color: rgba(255, 255, 255, 0.72);
+  background-color: rgba(12, 14, 20, 0.42);
+  background-image: none;
+  border: none;
+  box-shadow: none;
 }
 
 .bp-sort-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(30, 34, 44, 0.62);
   color: #ffffff;
 }
 
@@ -267,39 +263,30 @@
 
 .bp-chip {
   font-size: 11px;
-  padding: 4px 12px;
+  padding: 4px 14px;
   min-height: 28px;
-  border-radius: 18px;
-  color: rgba(244, 247, 252, 0.60);
-  background-color: rgba(255, 255, 255, 0.05);
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.055) 0%,
-    rgba(255, 255, 255, 0.02) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border-radius: 9999px;
+  color: rgba(255, 255, 255, 0.66);
+  background-color: rgba(12, 14, 20, 0.42);
+  background-image: none;
+  border: none;
+  box-shadow: none;
   transition:
     background-color 150ms ease,
-    color 150ms ease,
-    border-color 150ms ease;
+    color 150ms ease;
 }
 
 .bp-chip:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(30, 34, 44, 0.62);
 }
 
 .bp-chip:checked {
   color: #ffffff;
-  background-color: transparent;
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.20) 0%,
-    rgba(255, 255, 255, 0.07) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.16);
+  background-image: none;
+  border: none;
+  box-shadow: none;
 }
 
 .bp-empty {
@@ -337,29 +324,23 @@
 
 .bp-secondary-button {
   min-height: 40px;
-  padding: 7px 16px;
-  border-radius: 12px;
+  padding: 7px 18px;
+  border-radius: 9999px;
   font-size: 12px;
   font-weight: 600;
-  color: rgba(244, 247, 252, 0.82);
-  background-color: rgba(255, 255, 255, 0.045);
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.08) 0%,
-    rgba(255, 255, 255, 0.02) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.82);
+  background-color: rgba(12, 14, 20, 0.48);
+  background-image: none;
+  border: none;
+  box-shadow: none;
   transition:
     background-color 160ms ease,
-    color 160ms ease,
-    border-color 160ms ease;
+    color 160ms ease;
 }
 
 .bp-secondary-button:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(30, 34, 44, 0.66);
 }
 
 .bp-detail-logo {
@@ -564,91 +545,48 @@
   min-width: 260px;
   min-height: 52px;
   padding: 0 34px;
-  border-radius: 26px;
+  border-radius: 9999px;
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.4px;
   color: #ffffff;
-  background-color: transparent;
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.22) 0%,
-    rgba(255, 255, 255, 0.09) 55%,
-    rgba(255, 255, 255, 0.06) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.30),
-    0 12px 34px rgba(0, 0, 0, 0.32);
-  transition:
-    background-color 160ms ease,
-    background-image 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+  background-color: rgba(255, 255, 255, 0.16);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  transition: background-color 160ms ease;
 }
 
 .bp-play-pill:hover {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.32) 0%,
-    rgba(255, 255, 255, 0.14) 60%,
-    rgba(255, 255, 255, 0.09) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.40);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.38),
-    0 16px 42px rgba(0, 0, 0, 0.36);
+  background-color: rgba(255, 255, 255, 0.24);
 }
 
 .bp-play-pill:active {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.40) 0%,
-    rgba(255, 255, 255, 0.20) 100%
-  );
+  background-color: rgba(255, 255, 255, 0.30);
 }
 
 .bp-play-pill:disabled {
-  color: rgba(255, 255, 255, 0.62);
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.07) 0%,
-    rgba(255, 255, 255, 0.03) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.55);
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 .bp-more-button {
   min-width: 52px;
   min-height: 52px;
-  border-radius: 26px;
+  border-radius: 9999px;
   font-size: 24px;
   font-weight: 800;
   padding: 0 0 7px 0;
   color: #ffffff;
-  background-color: transparent;
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.18) 0%,
-    rgba(255, 255, 255, 0.06) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 12px 34px rgba(0, 0, 0, 0.30);
-  transition:
-    background-image 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+  background-color: rgba(12, 14, 20, 0.48);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  transition: background-color 160ms ease;
 }
 
 .bp-more-button:hover {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.28) 0%,
-    rgba(255, 255, 255, 0.10) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.34);
+  background-color: rgba(30, 34, 44, 0.66);
 }
 
 .bp-hero {
@@ -819,22 +757,20 @@
 
 .bp-launch-cancel {
   min-height: 36px;
-  padding: 5px 18px;
-  border-radius: 18px;
+  padding: 5px 20px;
+  border-radius: 9999px;
   font-size: 13px;
   font-weight: 600;
   color: @window_fg_color;
-  background-color: alpha(@window_fg_color, 0.08);
-  border: 1px solid alpha(@window_fg_color, 0.18);
+  background-color: alpha(@window_fg_color, 0.10);
+  background-image: none;
+  border: none;
   box-shadow: none;
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease;
+  transition: background-color 160ms ease;
 }
 
 .bp-launch-cancel:hover {
-  background-color: alpha(@window_fg_color, 0.14);
-  border-color: alpha(@window_fg_color, 0.28);
+  background-color: alpha(@window_fg_color, 0.18);
 }
 
 .bp-tier-1 .bp-launch-title {
@@ -843,4 +779,8 @@
 
 .bp-tier-3 .bp-launch-title {
   font-size: 38px;
+}
+
+.bp-cover-colors {
+  background-color: transparent;
 }

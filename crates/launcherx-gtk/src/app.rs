@@ -2648,6 +2648,15 @@ impl Ui {
                     bp.apply_home_blur(&game_id, generation, path);
                 }
             }
+            Job::CoverColors {
+                game_id,
+                generation,
+                colors,
+            } => {
+                if let Some(bp) = self.big_picture() {
+                    bp.apply_cover_colors(&game_id, generation, colors);
+                }
+            }
             Job::Artwork {
                 game_id,
                 paths,

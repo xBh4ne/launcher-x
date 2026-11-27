@@ -108,6 +108,12 @@ pub enum Job {
         generation: u64,
         path: Option<PathBuf>,
     },
+    /// Two colours sampled from a cover for the flat Library backdrop.
+    CoverColors {
+        game_id: String,
+        generation: u64,
+        colors: Option<(u32, u32)>,
+    },
     /// SteamGridDB hero/logo/icon assets were resolved (or failed).
     Artwork {
         game_id: String,

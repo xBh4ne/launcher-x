@@ -53,7 +53,6 @@ use settings_page::SettingsPage;
 pub(crate) enum Screen {
     Home,
     Library,
-    Favorites,
     Search,
     Settings,
     Detail,
@@ -63,7 +62,7 @@ impl Screen {
     fn stack_name(self) -> &'static str {
         match self {
             Screen::Home => "bp-home",
-            Screen::Library | Screen::Favorites | Screen::Search => "bp-browser",
+            Screen::Library | Screen::Search => "bp-browser",
             Screen::Settings => "bp-settings",
             Screen::Detail => "bp-detail",
         }
@@ -72,7 +71,6 @@ impl Screen {
     fn browser_mode(self) -> Option<BrowserMode> {
         match self {
             Screen::Library => Some(BrowserMode::Library),
-            Screen::Favorites => Some(BrowserMode::Favorites),
             Screen::Search => Some(BrowserMode::Search),
             _ => None,
         }
@@ -135,7 +133,6 @@ struct TopBar {
     root: gtk::Box,
     home: gtk::ToggleButton,
     library: gtk::ToggleButton,
-    favorites: gtk::ToggleButton,
     search: gtk::ToggleButton,
     settings: gtk::ToggleButton,
     clock: gtk::Label,
@@ -156,6 +153,14 @@ pub(crate) struct BigPicture {
     /// dimming gradient, sharp hero and its scrim. Both artwork layers dissolve
     /// between games and never expose a half-decoded texture.
     bg_base: gtk::Box,
+    /// Flat two-colour gradient sampled from the selected cover. Used by the
+    /// Library and Search pages, which do not show the blurred cover.
+    bg_colors: gtk::Box,
+    colors_fade: OpacityFade,
+    colors_generation: Cell<u64>,
+    colors_game: RefCell<Option<String>>,
+    palette_pool: backdrop::PalettePool,
+    color_provider: gtk::CssProvider,
     bg_cover: Rc<Crossfade>,
     bg_dim: gtk::Box,
     bg_hero: Rc<Crossfade>,
@@ -276,6 +281,12 @@ impl BigPicture {
             .vexpand(true)
             .css_classes(["bp-backdrop-base"])
             .build();
+        let bg_colors = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .opacity(0.0)
+            .css_classes(["bp-cover-colors"])
+            .build();
         let bg_cover = Crossfade::new("bp-backdrop");
         let bg_dim = gtk::Box::builder()
             .hexpand(true)
@@ -317,6 +328,7 @@ impl BigPicture {
             .build();
         let background = gtk::Grid::builder().hexpand(true).vexpand(true).build();
         background.attach(&bg_base, 0, 0, 1, 1);
+        background.attach(&bg_colors, 0, 0, 1, 1);
         background.attach(&bg_cover.area, 0, 0, 1, 1);
         background.attach(&bg_dim, 0, 0, 1, 1);
         background.attach(&bg_hero.area, 0, 0, 1, 1);
@@ -392,6 +404,16 @@ impl BigPicture {
         let hero_scrim_fade = OpacityFade::new(&bg_hero_scrim);
         let home_panel_fade = OpacityFade::new(&home_blur_panel);
         let home_scrim_fade = OpacityFade::new(&home_scrim);
+        let colors_fade = OpacityFade::new(&bg_colors);
+        let palette_pool = backdrop::PalettePool::start(ui.tx.clone());
+        let color_provider = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &color_provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+            );
+        }
 
         let bp = Rc::new(Self {
             ui: ui.clone(),
@@ -401,6 +423,12 @@ impl BigPicture {
             stack,
             topbar,
             bg_base,
+            bg_colors,
+            colors_fade,
+            colors_generation: Cell::new(0),
+            colors_game: RefCell::new(None),
+            palette_pool,
+            color_provider,
             bg_cover,
             bg_dim,
             bg_hero,
@@ -468,10 +496,6 @@ impl BigPicture {
             .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_screen(Screen::Library)));
         let weak = Rc::downgrade(self);
         self.topbar
-            .favorites
-            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_screen(Screen::Favorites)));
-        let weak = Rc::downgrade(self);
-        self.topbar
             .search
             .connect_clicked(move |_| upgrade(&weak, |bp| bp.open_search()));
         let weak = Rc::downgrade(self);
@@ -537,9 +561,8 @@ impl BigPicture {
                 let screen = match character {
                     '1' => Some(Screen::Home),
                     '2' => Some(Screen::Library),
-                    '3' => Some(Screen::Favorites),
-                    '4' => Some(Screen::Search),
-                    '5' => Some(Screen::Settings),
+                    '3' => Some(Screen::Search),
+                    '4' => Some(Screen::Settings),
                     _ => None,
                 };
                 if let Some(screen) = screen {
@@ -581,14 +604,6 @@ impl BigPicture {
                 gtk::gdk::Key::f | gtk::gdk::Key::F if control => {
                     bp.open_search();
                     glib::Propagation::Stop
-                }
-                gtk::gdk::Key::f | gtk::gdk::Key::F => {
-                    if editing {
-                        glib::Propagation::Proceed
-                    } else {
-                        bp.toggle_favorite();
-                        glib::Propagation::Stop
-                    }
                 }
                 _ => glib::Propagation::Proceed,
             }
@@ -818,7 +833,7 @@ impl BigPicture {
         match self.screen.get() {
             Screen::Home => self.home.focus_selected(self),
             Screen::Detail => self.detail.show(self, game_id),
-            Screen::Library | Screen::Favorites | Screen::Search => {
+            Screen::Library | Screen::Search => {
                 self.browser.set_selected_by_id(self, game_id);
                 self.browser.focus_selected(self);
             }
@@ -902,6 +917,7 @@ impl BigPicture {
         // Drop the large artwork textures while the desktop is on screen: the
         // interface is re-entered through the normal selection path anyway.
         self.bg_cover.hide(0);
+        self.clear_colors();
         self.bg_hero.hide(0);
         self.home_blur.hide(0);
         self.home_blur_panel.set_opacity(0.0);
@@ -1044,12 +1060,11 @@ impl BigPicture {
                 match button {
                     Button::South => self.confirm(),
                     Button::East | Button::Back => self.back(),
-                    Button::West => self.secondary(),
                     Button::North => self.open_search(),
                     Button::LeftBumper => self.cycle_section(-1),
                     Button::RightBumper => self.cycle_section(1),
                     Button::Start => self.toggle_settings(),
-                    Button::Guide | Button::LeftStick | Button::RightStick => {}
+                    Button::West | Button::Guide | Button::LeftStick | Button::RightStick => {}
                 }
             }
             PadEvent::Trigger { right, pressed } => {
@@ -1063,9 +1078,7 @@ impl BigPicture {
     fn navigate(self: &Rc<Self>, direction: Direction) {
         match self.screen.get() {
             Screen::Home => self.home.navigate(self, direction),
-            Screen::Library | Screen::Favorites | Screen::Search => {
-                self.browser.navigate(self, direction)
-            }
+            Screen::Library | Screen::Search => self.browser.navigate(self, direction),
             Screen::Detail => self.detail.navigate(self, direction),
             Screen::Settings => self.settings.navigate(self, direction),
         }
@@ -1084,7 +1097,7 @@ impl BigPicture {
                     self.open_detail(&id);
                 }
             }
-            Screen::Library | Screen::Favorites | Screen::Search => {
+            Screen::Library | Screen::Search => {
                 if self.browser.text_focused() {
                     self.browser.focus_results(self);
                 } else if let Some(id) = self.browser.selected_id() {
@@ -1096,20 +1109,10 @@ impl BigPicture {
         }
     }
 
-    fn secondary(self: &Rc<Self>) {
-        match self.screen.get() {
-            Screen::Home | Screen::Library | Screen::Favorites | Screen::Search => {
-                self.toggle_favorite();
-            }
-            Screen::Detail => self.toggle_favorite(),
-            Screen::Settings => {}
-        }
-    }
-
     fn back(self: &Rc<Self>) {
         match self.screen.get() {
             Screen::Home => self.deactivate(),
-            Screen::Library | Screen::Favorites => self.show_screen(Screen::Home),
+            Screen::Library => self.show_screen(Screen::Home),
             Screen::Search | Screen::Settings | Screen::Detail => {
                 let previous = self.previous.get();
                 if previous == self.screen.get() {
@@ -1125,12 +1128,7 @@ impl BigPicture {
         if self.screen.get() == Screen::Detail {
             return;
         }
-        let sections = [
-            Screen::Home,
-            Screen::Library,
-            Screen::Favorites,
-            Screen::Search,
-        ];
+        let sections = [Screen::Home, Screen::Library];
         let current = self.screen.get();
         let index = sections
             .iter()
@@ -1241,9 +1239,15 @@ impl BigPicture {
         } else if screen != Screen::Detail {
             self.refresh_hero_for_selection();
         }
+        if let Some(id) = self.selected_game_id() {
+            self.request_backdrop(&id);
+        } else {
+            self.clear_backdrop();
+            self.clear_colors();
+        }
         match screen {
             Screen::Home => self.home.focus_selected(self),
-            Screen::Library | Screen::Favorites => self.browser.focus_selected(self),
+            Screen::Library => self.browser.focus_selected(self),
             Screen::Search => {
                 if old == Screen::Detail {
                     self.browser.focus_results(self);
@@ -1259,9 +1263,7 @@ impl BigPicture {
     pub(crate) fn card_activated(self: &Rc<Self>, game_id: &str) {
         match self.screen.get() {
             Screen::Home => self.home.set_selected_by_id(self, game_id),
-            Screen::Library | Screen::Favorites | Screen::Search => {
-                self.browser.set_selected_by_id(self, game_id)
-            }
+            Screen::Library | Screen::Search => self.browser.set_selected_by_id(self, game_id),
             _ => {}
         }
         self.open_detail(game_id);
@@ -1274,7 +1276,7 @@ impl BigPicture {
         if self.restoring.get() {
             let selected = match self.screen.get() {
                 Screen::Home => self.home.selected_id(),
-                Screen::Library | Screen::Favorites | Screen::Search => self.browser.selected_id(),
+                Screen::Library | Screen::Search => self.browser.selected_id(),
                 _ => None,
             };
             if selected.as_deref() != Some(game_id) {
@@ -1283,9 +1285,7 @@ impl BigPicture {
         }
         match self.screen.get() {
             Screen::Home => self.home.set_selected_by_id(self, game_id),
-            Screen::Library | Screen::Favorites | Screen::Search => {
-                self.browser.set_selected_by_id(self, game_id)
-            }
+            Screen::Library | Screen::Search => self.browser.set_selected_by_id(self, game_id),
             _ => return,
         }
         self.request_backdrop(game_id);
@@ -1330,17 +1330,10 @@ impl BigPicture {
         });
     }
 
-    pub(crate) fn toggle_favorite_for_detail(self: &Rc<Self>) {
-        self.toggle_favorite();
-    }
-
     fn update_nav(self: &Rc<Self>) {
         let screen = self.screen.get();
         self.topbar.home.set_active(screen == Screen::Home);
         self.topbar.library.set_active(screen == Screen::Library);
-        self.topbar
-            .favorites
-            .set_active(screen == Screen::Favorites);
         self.topbar.search.set_active(screen == Screen::Search);
         self.topbar.settings.set_active(screen == Screen::Settings);
     }
@@ -1383,6 +1376,10 @@ impl BigPicture {
             // Force a new backdrop when the cover of the selected game changed.
             *self.bg_game.borrow_mut() = None;
             self.request_backdrop(game_id);
+        }
+        if self.colors_game.borrow().as_deref() == Some(game_id) {
+            *self.colors_game.borrow_mut() = None;
+            self.request_cover_colors(game_id);
         }
     }
 
@@ -1450,6 +1447,7 @@ impl BigPicture {
         let height = self.ui.window.height().max(1);
         for widget in [
             self.bg_base.clone().upcast::<gtk::Widget>(),
+            self.bg_colors.clone().upcast::<gtk::Widget>(),
             self.bg_dim.clone().upcast::<gtk::Widget>(),
             self.bg_hero_scrim.clone().upcast::<gtk::Widget>(),
         ] {
@@ -1504,13 +1502,28 @@ impl BigPicture {
     fn selected_game_id(&self) -> Option<String> {
         match self.screen.get() {
             Screen::Home => self.home.selected_id(),
-            Screen::Library | Screen::Favorites | Screen::Search => self.browser.selected_id(),
+            Screen::Library | Screen::Search => self.browser.selected_id(),
             Screen::Detail => self.detail.current_id(),
             Screen::Settings => None,
         }
     }
 
     pub(crate) fn request_backdrop(self: &Rc<Self>, game_id: &str) {
+        match self.screen.get() {
+            Screen::Home => self.request_cover_backdrop(game_id),
+            Screen::Library | Screen::Search => {
+                self.clear_backdrop();
+                self.request_cover_colors(game_id);
+            }
+            Screen::Detail | Screen::Settings => {
+                self.clear_backdrop();
+                self.clear_colors();
+            }
+        }
+    }
+
+    /// Blurred cover behind the Home hero. Library and Detail never show it.
+    fn request_cover_backdrop(&self, game_id: &str) {
         let dynamic = self
             .ui
             .state
@@ -1537,14 +1550,92 @@ impl BigPicture {
         self.backdrop_pool.request(game_id, generation, &path);
     }
 
+    /// Library/Search backdrop: a flat gradient sampled from the cover, so the
+    /// artwork never competes with the grid and only Home keeps the cover.
+    fn request_cover_colors(&self, game_id: &str) {
+        let dynamic = self
+            .ui
+            .state
+            .borrow()
+            .settings
+            .big_picture_dynamic_background;
+        if !dynamic {
+            self.clear_colors();
+            return;
+        }
+        if self.colors_game.borrow().as_deref() == Some(game_id) {
+            return;
+        }
+        let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
+            self.clear_colors();
+            return;
+        };
+        let Some(path) = self.ui.cover_path_for_game(&game, false) else {
+            self.clear_colors();
+            return;
+        };
+        *self.colors_game.borrow_mut() = Some(game_id.to_string());
+        let generation = self.colors_generation.get() + 1;
+        self.colors_generation.set(generation);
+        self.palette_pool.request(game_id, generation, &path);
+    }
+
+    pub(crate) fn apply_cover_colors(
+        &self,
+        game_id: &str,
+        generation: u64,
+        colors: Option<(u32, u32)>,
+    ) {
+        if generation != self.colors_generation.get()
+            || self.colors_game.borrow().as_deref() != Some(game_id)
+        {
+            return;
+        }
+        let Some((top, bottom)) = colors else {
+            self.clear_colors();
+            return;
+        };
+        let css = format!(
+            ".bp-cover-colors {{ background-image: linear-gradient(150deg, #{top:06x} 0%, #{bottom:06x} 100%); }}"
+        );
+        self.color_provider.load_from_string(&css);
+        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
+        self.colors_fade
+            .to(1.0, if reduce { 0 } else { BACKGROUND_FADE_MS });
+    }
+
+    fn clear_colors(&self) {
+        self.colors_generation.set(self.colors_generation.get() + 1);
+        *self.colors_game.borrow_mut() = None;
+        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
+        self.colors_fade
+            .to(0.0, if reduce { 0 } else { BACKGROUND_FADE_MS });
+    }
+
     pub(crate) fn preview_game(self: &Rc<Self>, game_id: &str) {
         self.request_backdrop(game_id);
+        match self.screen.get() {
+            Screen::Home => self.clear_colors(),
+            Screen::Library | Screen::Search => {
+                self.hide_hero();
+                self.update_home_layers();
+            }
+            Screen::Detail => {
+                self.clear_colors();
+                self.apply_cached_hero(game_id);
+            }
+            Screen::Settings => {
+                self.clear_colors();
+                self.hide_hero();
+            }
+        }
     }
 
     /// Returns to the neutral gradient when the current list has no games.
     pub(crate) fn clear_background(self: &Rc<Self>) {
         *self.bg_game.borrow_mut() = None;
         self.clear_backdrop();
+        self.clear_colors();
         self.hide_hero();
     }
 
@@ -1623,7 +1714,7 @@ impl BigPicture {
         self.home.apply_artwork(self, game_id, &paths);
         self.detail.apply_artwork(self, game_id, &paths);
         if self.current_presented_game().as_deref() == Some(game_id)
-            && self.screen.get() != Screen::Settings
+            && matches!(self.screen.get(), Screen::Home | Screen::Detail)
         {
             let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
             self.apply_hero(game_id, paths.hero.as_deref(), reduce);
@@ -1638,7 +1729,7 @@ impl BigPicture {
     }
 
     pub(crate) fn refresh_hero_for_selection(self: &Rc<Self>) {
-        if self.screen.get() == Screen::Settings {
+        if !matches!(self.screen.get(), Screen::Home | Screen::Detail) {
             self.hide_hero();
             return;
         }
@@ -1668,7 +1759,7 @@ impl BigPicture {
                 state.settings.big_picture_reduce_motion,
             )
         };
-        if self.screen.get() == Screen::Settings || !dynamic {
+        if !matches!(self.screen.get(), Screen::Home | Screen::Detail) || !dynamic {
             self.hide_hero();
             return;
         }
@@ -1799,7 +1890,7 @@ impl BigPicture {
         self.home_blur.hide(duration);
     }
 
-    fn clear_backdrop(self: &Rc<Self>) {
+    fn clear_backdrop(&self) {
         self.bg_generation.set(self.bg_generation.get() + 1);
         let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
         self.bg_cover
@@ -1832,49 +1923,6 @@ impl BigPicture {
             *self.bg_game.borrow_mut() = None;
             self.request_backdrop(game_id);
         }
-    }
-
-    fn toggle_favorite(self: &Rc<Self>) {
-        let Some(id) = self.selected_game_id() else {
-            return;
-        };
-        let changed = {
-            let mut state = self.ui.state.borrow_mut();
-            let Some(game) = state.library.game_mut(&id) else {
-                return;
-            };
-            let favorite = !game.is_favorite();
-            if !game.set_favorite(favorite) {
-                return;
-            }
-            if let Err(error) = state.library.save() {
-                tracing::error!("could not save favorite: {error}");
-            }
-            favorite
-        };
-        self.ui
-            .content_generation
-            .set(self.ui.content_generation.get() + 1);
-        self.refresh_game(&id);
-        if self.screen.get() == Screen::Home {
-            self.home.rebuild(self);
-        } else {
-            self.home.mark_dirty();
-        }
-        if self.screen.get().browser_mode().is_some() {
-            self.browser.refresh_items(self);
-        } else {
-            self.browser.mark_dirty();
-        }
-        if self.screen.get() == Screen::Detail {
-            self.detail.refresh(self);
-        }
-        let message = if changed {
-            i18n::tr(self.lang.get(), "bp_focused_favorite")
-        } else {
-            i18n::tr(self.lang.get(), "bp_focused_unfavorite")
-        };
-        self.ui.toast(message);
     }
 
     pub(crate) fn controller_status(&self) -> String {
@@ -1939,10 +1987,8 @@ fn build_topbar(lang: Lang) -> TopBar {
         .build();
     let home = nav_button(i18n::tr(lang, "bp_home"));
     let library = nav_button(i18n::tr(lang, "bp_library"));
-    let favorites = nav_button(i18n::tr(lang, "bp_favorites"));
     nav_box.append(&home);
     nav_box.append(&library);
-    nav_box.append(&favorites);
     root.append(&nav_box);
     let spacer = gtk::Box::builder().hexpand(true).build();
     root.append(&spacer);
@@ -1979,7 +2025,6 @@ fn build_topbar(lang: Lang) -> TopBar {
         root,
         home,
         library,
-        favorites,
         search,
         settings,
         clock,
