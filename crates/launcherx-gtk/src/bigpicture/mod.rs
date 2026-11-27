@@ -148,8 +148,6 @@ pub(crate) struct BigPicture {
     content: gtk::Box,
     stack: gtk::Stack,
     topbar: TopBar,
-    footer: gtk::Box,
-    hint: gtk::Label,
 
     /// Background composition, bottom to top: night gradient, blurred cover,
     /// dimming gradient, sharp hero and its scrim. Both artwork layers dissolve
@@ -307,17 +305,6 @@ impl BigPicture {
         background.attach(&bg_hero_scrim, 0, 0, 1, 1);
 
         let topbar = build_topbar(lang);
-        let hint = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["bp-hint"])
-            .build();
-        let keyboard_hint = gtk::Label::builder()
-            .label(i18n::tr(lang, "bp_keyboard_hint"))
-            .xalign(1.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["bp-hint", "bp-hint-dim"])
-            .build();
 
         let home = Home::new(lang);
         let browser = Browser::new(lang);
@@ -335,23 +322,12 @@ impl BigPicture {
         stack.add_named(&detail.page, Some("bp-detail"));
         stack.add_named(&settings.page, Some("bp-settings"));
 
-        let footer = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(24)
-            .build();
-        footer.append(&hint);
-        footer.append(&keyboard_hint);
-        hint.set_hexpand(true);
-        keyboard_hint.set_hexpand(true);
-
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(10)
             .build();
         content.append(&topbar.root);
         content.append(&stack);
-        content.append(&footer);
-
         let root = gtk::Overlay::builder().child(&background).build();
         root.add_overlay(&home_blur_panel);
         root.add_overlay(&home_scrim);
@@ -370,7 +346,6 @@ impl BigPicture {
             &home.page,
             &[
                 topbar.root.upcast_ref(),
-                footer.upcast_ref(),
                 browser.page.upcast_ref(),
                 detail.page.upcast_ref(),
                 settings.page.upcast_ref(),
@@ -404,8 +379,6 @@ impl BigPicture {
             content,
             stack,
             topbar,
-            footer,
-            hint,
             bg_base,
             bg_cover,
             bg_dim,
@@ -605,7 +578,6 @@ impl BigPicture {
         self.browser.mark_dirty();
         self.show_screen(Screen::Home);
         self.update_clock();
-        self.update_hints();
         self.start_ticks();
 
         // Fullscreen changes the allocation after the compositor answers.
@@ -770,7 +742,6 @@ impl BigPicture {
             PadEvent::Trigger { right, pressed } => {
                 if pressed && self.screen.get() == Screen::Library {
                     self.browser.shift_filter(self, if right { 1 } else { -1 });
-                    self.update_hints();
                 }
             }
         }
@@ -896,7 +867,6 @@ impl BigPicture {
         self.update_home_layers();
         self.refresh_hero_for_selection();
         self.update_nav();
-        self.update_hints();
         // Wait for the stack to map the page: opacity animations on an unmapped
         // widget would never receive a frame clock tick.
         let weak = Rc::downgrade(self);
@@ -934,7 +904,6 @@ impl BigPicture {
         self.stack.set_visible_child_name(screen.stack_name());
         self.update_home_layers();
         self.update_nav();
-        self.update_hints();
         if screen == Screen::Settings {
             self.hide_hero();
         } else if screen != Screen::Detail {
@@ -1031,19 +1000,6 @@ impl BigPicture {
         self.topbar.settings.set_active(screen == Screen::Settings);
     }
 
-    fn update_hints(self: &Rc<Self>) {
-        let lang = self.lang.get();
-        let key = match self.screen.get() {
-            Screen::Home => "bp_hint_home",
-            Screen::Library => "bp_hint_browser",
-            Screen::Favorites => "bp_hint_favorites",
-            Screen::Search => "bp_hint_search",
-            Screen::Settings => "bp_hint_settings",
-            Screen::Detail => "bp_hint_detail",
-        };
-        self.hint.set_label(i18n::tr(lang, key));
-    }
-
     pub(crate) fn refresh_content(self: &Rc<Self>) {
         let lang = self.ui.lang();
         self.lang.set(lang);
@@ -1064,7 +1020,6 @@ impl BigPicture {
             self.settings.refresh(self);
         }
         self.update_nav();
-        self.update_hints();
         if let Some(id) = self.selected_game_id() {
             self.refresh_backdrop_for(&id);
             self.refresh_hero_for_selection();
@@ -1127,7 +1082,6 @@ impl BigPicture {
             &self.home.page,
             &[
                 self.topbar.root.upcast_ref(),
-                self.footer.upcast_ref(),
                 self.browser.page.upcast_ref(),
                 self.detail.page.upcast_ref(),
                 self.settings.page.upcast_ref(),

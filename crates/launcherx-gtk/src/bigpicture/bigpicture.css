@@ -103,16 +103,6 @@
   font-feature-settings: "tnum" 1;
 }
 
-.bp-hint {
-  font-size: 11px;
-  color: rgba(244, 247, 252, 0.52);
-}
-
-.bp-hint-dim {
-  font-size: 10px;
-  color: rgba(244, 247, 252, 0.34);
-}
-
 /* ------------------------------------------------------------------ cards */
 
 .bp-card {
@@ -443,16 +433,8 @@
   font-size: 17px;
 }
 
-.bp-tier-1 .bp-hint {
-  font-size: 10px;
-}
-
 .bp-tier-1 .bp-clock {
   font-size: 12px;
-}
-
-.bp-tier-3 .bp-hint {
-  font-size: 13px;
 }
 
 .bp-tier-3 .bp-clock {
