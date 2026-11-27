@@ -20,7 +20,7 @@ use launcherx_core::i18n::{self, Lang};
 use crate::app::Filter;
 use crate::gamepad::Direction;
 
-use super::cards::{Card, FOCUS_SCALE};
+use super::cards::Card;
 use super::{BigPicture, BpSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -84,6 +84,8 @@ pub(crate) struct Browser {
     cols: Cell<i32>,
     card_w: Cell<i32>,
     card_h: Cell<i32>,
+    cover_w: Cell<i32>,
+    cover_h: Cell<i32>,
     rows: RefCell<Vec<gtk::Box>>,
     rendered: RefCell<HashMap<usize, Vec<Rc<Card>>>>,
     pool: RefCell<Vec<Rc<Card>>>,
@@ -201,7 +203,7 @@ impl Browser {
             .hexpand(true)
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(200)
+            .transition_duration(320)
             .build();
         grid_stack.add_named(&scroller, Some("results"));
         grid_stack.add_named(&empty_box, Some("empty"));
@@ -233,6 +235,8 @@ impl Browser {
             cols: Cell::new(0),
             card_w: Cell::new(220),
             card_h: Cell::new(350),
+            cover_w: Cell::new(198),
+            cover_h: Cell::new(297),
             rows: RefCell::new(Vec::new()),
             rendered: RefCell::new(HashMap::new()),
             pool: RefCell::new(Vec::new()),
@@ -246,6 +250,17 @@ impl Browser {
 
     pub(crate) fn connect(&self, bp: &Rc<BigPicture>) {
         *self.weak_bp.borrow_mut() = Some(Rc::downgrade(bp));
+        // The grid tracks the real content width, not only the card metrics,
+        // so covers keep filling both edges while the window is resized.
+        let weak = Rc::downgrade(bp);
+        self.scroller
+            .connect_notify_local(Some("width"), move |_, _| {
+                if let Some(bp) = weak.upgrade()
+                    && bp.browser.scroller.width() > 1
+                {
+                    bp.browser.layout_changed(&bp);
+                }
+            });
         let weak = Rc::downgrade(bp);
         self.search.connect_search_changed(move |entry| {
             let Some(bp) = weak.upgrade() else {
@@ -357,7 +372,7 @@ impl Browser {
             gtk::StackTransitionType::Crossfade
         });
         self.grid_stack
-            .set_transition_duration(if reduce { 0 } else { 200 });
+            .set_transition_duration(if reduce { 0 } else { 320 });
     }
 
     pub(crate) fn set_mode(&self, bp: &Rc<BigPicture>, mode: BrowserMode) {
@@ -478,11 +493,12 @@ impl Browser {
     fn rebuild_rows(&self, bp: &Rc<BigPicture>, total: usize) {
         self.unrender_all();
         let size = bp.size.get();
-        let cols = self.columns_for(bp, size);
-        let (card_w, card_h) = card_metrics(size);
+        let (cols, cover_w, cover_h, slot_w, slot_h, gap) = self.grid_metrics(bp, size);
         self.cols.set(cols);
-        self.card_w.set(card_w);
-        self.card_h.set(card_h);
+        self.card_w.set(slot_w);
+        self.card_h.set(slot_h);
+        self.cover_w.set(cover_w);
+        self.cover_h.set(cover_h);
         let rows_needed = total.div_ceil(cols.max(1) as usize);
 
         for child in self.rows.borrow_mut().drain(..) {
@@ -492,38 +508,64 @@ impl Browser {
         if rows_needed == 0 {
             return;
         }
-        let row_width = cols * card_w + (cols - 1) * CARD_GAP;
+        let row_width = cols * slot_w + (cols.saturating_sub(1)) * gap;
         for _ in 0..rows_needed {
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing(CARD_GAP)
+                .spacing(gap)
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
                 .width_request(row_width)
-                .height_request(card_h)
+                .height_request(slot_h)
                 .build();
             self.rows_box.append(&row);
             self.rows.borrow_mut().push(row);
         }
     }
 
-    fn columns_for(&self, bp: &Rc<BigPicture>, size: BpSize) -> i32 {
-        let (card_w, _) = card_metrics(size);
+    /// Fits the grid to the exact content width: the column count follows the
+    /// preferred cover size, then the covers grow or shrink so the row touches
+    /// both content edges.
+    fn grid_metrics(&self, bp: &Rc<BigPicture>, size: BpSize) -> (i32, i32, i32, i32, i32, i32) {
         let window_width = bp.ui.window.width();
-        let available = if self.scroller.width() > 1 {
-            self.scroller.width()
+        // Always derive the grid from the shared content axis. Using the
+        // scroller width here creates a feedback loop: the row raises the
+        // page minimum width, the page grows, the row grows again.
+        let available = (window_width as f64 - 2.0 * super::home::content_padding(window_width))
+            .round()
+            .max(320.0) as i32;
+        let available_f = available.max(320) as f64;
+        let target = (size.grid_w as f64).max(96.0);
+        let cols = (((available_f + CARD_GAP as f64) / (target + CARD_GAP as f64)).floor() as i32)
+            .clamp(1, 12);
+        let gap_total = (cols.saturating_sub(1)) as f64 * CARD_GAP as f64;
+        // Covers fill the content axis exactly: the visible artwork is the cell.
+        let slot_w = ((available_f - gap_total) / cols as f64).floor() as i32;
+        let cover_w = slot_w.max(84);
+        let cover_h = (cover_w as f64 * 1.5).floor() as i32;
+        let slot_h = cover_h;
+        // Spread the rounding remainder into the gaps so the last cover ends
+        // exactly on the right content edge.
+        let extra = available - (cols * slot_w + (cols.saturating_sub(1)) * CARD_GAP);
+        let gap = if cols > 1 {
+            (CARD_GAP as f64 + extra as f64 / (cols - 1) as f64)
+                .round()
+                .max(CARD_GAP as f64) as i32
         } else {
-            (window_width as f64 - 2.0 * super::home::content_padding(window_width) - 24.0)
-                .max(card_w as f64) as i32
+            0
         };
-        ((available + CARD_GAP) / (card_w + CARD_GAP)).clamp(1, 10)
+        (cols, cover_w, cover_h, slot_w, slot_h, gap)
     }
 
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
         let size = bp.size.get();
-        let cols = self.columns_for(bp, size);
-        let (card_w, card_h) = card_metrics(size);
-        if cols == self.cols.get() && card_w == self.card_w.get() && card_h == self.card_h.get() {
+        let (cols, cover_w, cover_h, slot_w, slot_h, _) = self.grid_metrics(bp, size);
+        if cols == self.cols.get()
+            && cover_w == self.cover_w.get()
+            && cover_h == self.cover_h.get()
+            && slot_w == self.card_w.get()
+            && slot_h == self.card_h.get()
+        {
             return;
         }
         let selected = self.selected_id();
@@ -744,7 +786,7 @@ impl Browser {
         }
         let cell = self.scroll_token.clone();
         let mut step = 0u32;
-        const STEPS: u32 = 12;
+        const STEPS: u32 = 20;
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if cell.get() != token {
                 return glib::ControlFlow::Break;
@@ -801,7 +843,6 @@ impl Browser {
             }
         }
 
-        let size = bp.size.get();
         for row_index in first..=last {
             if self.rendered.borrow().contains_key(&row_index) {
                 continue;
@@ -820,7 +861,7 @@ impl Browser {
                     continue;
                 };
                 let card = self.take_card(bp);
-                card.bind(bp, &game, size.grid_w, size.grid_h);
+                card.bind(bp, &game, self.cover_w.get(), self.cover_h.get());
                 card.set_selected(false, false);
                 row_box.append(&card.button);
                 cards.push(card);
@@ -912,12 +953,4 @@ impl Browser {
             }
         }
     }
-}
-
-/// Card footprint at the current size: the scale-1.06 slot plus the card
-/// button padding (8 px per side).
-fn card_metrics(size: BpSize) -> (i32, i32) {
-    let width = (size.grid_w as f64 * FOCUS_SCALE).round() as i32 + 16;
-    let height = (size.grid_h as f64 * FOCUS_SCALE).round() as i32 + 16;
-    (width, height)
 }

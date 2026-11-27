@@ -223,10 +223,12 @@ accounts, no logins, no game installation/update management.
   the selected cover (`backdrop::PalettePool`); the blurred cover backdrop is
   Home-only and Detail uses the hero. Buttons, chips, the search field and the
   Play pill are flat, fully rounded, translucent dark pills with white text
-  (no glass gradients or inset highlights). Tile motion follows the vendored PS5ish
-  v5.0.3 reference (`third_party/ps5ish`, MIT, commit c0659d8): grid tiles
-  focus at 1 → 1.06 in 100 ms and back in 200 ms, while the top Home rail is
-  modular: unselected squares occupy 1×, the selected one grows to 2× and the
+  (no glass gradients or inset highlights). Library/Search covers are sized to
+  fill the content axis exactly (column count from the preferred cover size,
+  then the covers stretch to both edges), and a selected grid card never
+  resizes, so the surrounding covers cannot move; only its ring and title
+  panel change. The top Home rail is modular: unselected squares occupy 1×,
+  the selected one grows to 2× and the
   row reflows horizontally, top-aligned (vertical space for the focused height
   is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a thin rotating ring
   (`#2a3039 → #a2899d → #dbbda1`, 359° in 4 s) and a title panel that grows

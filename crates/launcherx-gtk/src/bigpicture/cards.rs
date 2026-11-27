@@ -30,13 +30,12 @@ use super::layers::stop_animation;
 use super::ring::SelectionRing;
 
 /// `--ps-dur-in` / `--ps-dur-out`.
-const FOCUS_IN_MS: u64 = 100;
-const FOCUS_OUT_MS: u64 = 200;
+const FOCUS_IN_MS: u64 = 180;
+const FOCUS_OUT_MS: u64 = 320;
 /// `ps5-press`: 1 -> 1.5 -> 1, 75 ms per leg.
 const PRESS_MS: u64 = 75;
 const PRESS_SCALE: f64 = 1.5;
 /// Focus scale from `FocusedOn` / `FocusedOff`.
-pub(crate) const FOCUS_SCALE: f64 = 1.06;
 /// The Home rail is modular: an unselected card takes exactly 1x, the selected
 /// one grows to 2x and the row reflows around it. Vertical room is still
 /// reserved for the focused height by the rail itself.
@@ -44,7 +43,7 @@ pub(crate) const ICON_FOCUS_SCALE: f64 = 2.0;
 /// Headroom for the click pulse above the focused size.
 const ICON_MAX_SCALE: f64 = 2.2;
 /// Title reveal: height 0 -> 120 px in 200 ms on a 1920x1080 design.
-const TITLE_MS: u64 = 200;
+const TITLE_MS: u64 = 300;
 const TITLE_HEIGHT: f64 = 120.0;
 const TITLE_REFERENCE_WIDTH: f64 = 198.0;
 /// `RenderTransformOrigin="0.5,0.1"`.
@@ -87,6 +86,9 @@ impl Card {
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .build();
+        // The focus ring is painted 6 px outside the cover; let it spill into
+        // the grid gap instead of padding every card and breaking the alignment.
+        button.set_overflow(gtk::Overflow::Visible);
         let slot = gtk::Fixed::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
@@ -392,7 +394,9 @@ impl Card {
     }
 
     fn refresh_visuals(self: &Rc<Self>) {
-        let target = if self.active() { FOCUS_SCALE } else { 1.0 };
+        // The library grid is a list: selecting a card must not resize it and
+        // move the surrounding covers. The ring and title panel show focus.
+        let target = 1.0;
         let duration = if self.active() {
             FOCUS_IN_MS
         } else {
@@ -444,7 +448,7 @@ impl Card {
         let token = self.motion_token.get() + 1;
         self.motion_token.set(token);
         let from = self.scale.get();
-        let base = if self.active() { FOCUS_SCALE } else { 1.0 };
+        let base = 1.0;
         let card = self.clone();
         let start = Instant::now();
         glib::timeout_add_local(FRAME, move || {
@@ -565,8 +569,8 @@ impl Card {
         self.base_h.set(height);
         // The slot is the scale-1.06 footprint: the largest a focused cover
         // occupies. Unfocused covers are inset inside it.
-        let slot_w = (width as f64 * FOCUS_SCALE).round() as i32;
-        let slot_h = (height as f64 * FOCUS_SCALE).round() as i32;
+        let slot_w = width;
+        let slot_h = height;
         self.slot_w.set(slot_w);
         self.slot_h.set(slot_h);
         self.slot.set_size_request(slot_w, slot_h);

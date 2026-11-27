@@ -16,7 +16,7 @@ use adw::prelude::*;
 
 use super::layers::stop_animation;
 
-const LOGO_FADE_MS: u32 = 240;
+const LOGO_FADE_MS: u32 = 360;
 
 pub(crate) struct LogoView {
     /// Laid out by the parent screen next to its own margins.

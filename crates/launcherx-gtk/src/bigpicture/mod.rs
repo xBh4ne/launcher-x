@@ -79,9 +79,9 @@ impl Screen {
 
 /// Artwork dissolve durations: long enough to read as a blend, short enough to
 /// feel immediate while browsing quickly with the D-pad.
-const BACKGROUND_FADE_MS: u32 = 460;
-const HERO_FADE_MS: u32 = 420;
-const HOME_FADE_MS: u32 = 380;
+const BACKGROUND_FADE_MS: u32 = 900;
+const HERO_FADE_MS: u32 = 850;
+const HOME_FADE_MS: u32 = 700;
 
 /// Card geometry for the current screen. Recomputed when the window changes
 /// size so cards stay readable on 720p televisions and 4K monitors alike.
@@ -153,14 +153,15 @@ pub(crate) struct BigPicture {
     /// dimming gradient, sharp hero and its scrim. Both artwork layers dissolve
     /// between games and never expose a half-decoded texture.
     bg_base: gtk::Box,
-    /// Flat two-colour gradient sampled from the selected cover. Used by the
-    /// Library and Search pages, which do not show the blurred cover.
-    bg_colors: gtk::Box,
-    colors_fade: OpacityFade,
+    /// Two flat gradients sampled from the selected cover, alternated so a
+    /// change of game blends instead of flashing. Used by Library and Search.
+    bg_colors: [gtk::Box; 2],
+    colors_fades: [OpacityFade; 2],
+    colors_active: Cell<usize>,
     colors_generation: Cell<u64>,
     colors_game: RefCell<Option<String>>,
     palette_pool: backdrop::PalettePool,
-    color_provider: gtk::CssProvider,
+    color_providers: [gtk::CssProvider; 2],
     bg_cover: Rc<Crossfade>,
     bg_dim: gtk::Box,
     bg_hero: Rc<Crossfade>,
@@ -281,12 +282,20 @@ impl BigPicture {
             .vexpand(true)
             .css_classes(["bp-backdrop-base"])
             .build();
-        let bg_colors = gtk::Box::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .opacity(0.0)
-            .css_classes(["bp-cover-colors"])
-            .build();
+        let bg_colors = [
+            gtk::Box::builder()
+                .hexpand(true)
+                .vexpand(true)
+                .opacity(0.0)
+                .css_classes(["bp-cover-colors", "bp-cover-colors-a"])
+                .build(),
+            gtk::Box::builder()
+                .hexpand(true)
+                .vexpand(true)
+                .opacity(0.0)
+                .css_classes(["bp-cover-colors", "bp-cover-colors-b"])
+                .build(),
+        ];
         let bg_cover = Crossfade::new("bp-backdrop");
         let bg_dim = gtk::Box::builder()
             .hexpand(true)
@@ -328,7 +337,9 @@ impl BigPicture {
             .build();
         let background = gtk::Grid::builder().hexpand(true).vexpand(true).build();
         background.attach(&bg_base, 0, 0, 1, 1);
-        background.attach(&bg_colors, 0, 0, 1, 1);
+        for layer in &bg_colors {
+            background.attach(layer, 0, 0, 1, 1);
+        }
         background.attach(&bg_cover.area, 0, 0, 1, 1);
         background.attach(&bg_dim, 0, 0, 1, 1);
         background.attach(&bg_hero.area, 0, 0, 1, 1);
@@ -346,7 +357,7 @@ impl BigPicture {
             .hexpand(true)
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(220)
+            .transition_duration(380)
             .build();
         stack.add_named(&home.page, Some("bp-home"));
         stack.add_named(&browser.page, Some("bp-browser"));
@@ -404,15 +415,20 @@ impl BigPicture {
         let hero_scrim_fade = OpacityFade::new(&bg_hero_scrim);
         let home_panel_fade = OpacityFade::new(&home_blur_panel);
         let home_scrim_fade = OpacityFade::new(&home_scrim);
-        let colors_fade = OpacityFade::new(&bg_colors);
+        let colors_fades = [
+            OpacityFade::new(&bg_colors[0]),
+            OpacityFade::new(&bg_colors[1]),
+        ];
         let palette_pool = backdrop::PalettePool::start(ui.tx.clone());
-        let color_provider = gtk::CssProvider::new();
+        let color_providers = [gtk::CssProvider::new(), gtk::CssProvider::new()];
         if let Some(display) = gtk::gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &color_provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-            );
+            for provider in &color_providers {
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+                );
+            }
         }
 
         let bp = Rc::new(Self {
@@ -424,11 +440,12 @@ impl BigPicture {
             topbar,
             bg_base,
             bg_colors,
-            colors_fade,
+            colors_fades,
+            colors_active: Cell::new(1),
             colors_generation: Cell::new(0),
             colors_game: RefCell::new(None),
             palette_pool,
-            color_provider,
+            color_providers,
             bg_cover,
             bg_dim,
             bg_hero,
@@ -1445,12 +1462,13 @@ impl BigPicture {
         // centred thumbnail.
         let width = width.max(1);
         let height = self.ui.window.height().max(1);
-        for widget in [
+        let mut sized = vec![
             self.bg_base.clone().upcast::<gtk::Widget>(),
-            self.bg_colors.clone().upcast::<gtk::Widget>(),
             self.bg_dim.clone().upcast::<gtk::Widget>(),
             self.bg_hero_scrim.clone().upcast::<gtk::Widget>(),
-        ] {
+        ];
+        sized.extend(self.bg_colors.iter().cloned().map(|layer| layer.upcast()));
+        for widget in sized {
             widget.set_size_request(width, height);
         }
         self.bg_cover.set_size_request(width, height);
@@ -1478,7 +1496,7 @@ impl BigPicture {
             self.stack.set_transition_duration(0);
         } else {
             self.root.remove_css_class("bp-reduce-motion");
-            self.stack.set_transition_duration(220);
+            self.stack.set_transition_duration(380);
         }
         self.browser.set_motion(reduce);
         self.bg_dim.set_opacity(dim.clamp(0.0, 0.95));
@@ -1595,21 +1613,31 @@ impl BigPicture {
             self.clear_colors();
             return;
         };
+        let incoming = 1 - self.colors_active.get();
+        let class = if incoming == 0 {
+            "bp-cover-colors-a"
+        } else {
+            "bp-cover-colors-b"
+        };
         let css = format!(
-            ".bp-cover-colors {{ background-image: linear-gradient(150deg, #{top:06x} 0%, #{bottom:06x} 100%); }}"
+            ".{class} {{ background-image: linear-gradient(150deg, #{top:06x} 0%, #{bottom:06x} 100%); }}"
         );
-        self.color_provider.load_from_string(&css);
+        self.color_providers[incoming].load_from_string(&css);
         let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
-        self.colors_fade
-            .to(1.0, if reduce { 0 } else { BACKGROUND_FADE_MS });
+        let duration = if reduce { 0 } else { BACKGROUND_FADE_MS };
+        self.colors_fades[incoming].to(1.0, duration);
+        self.colors_fades[self.colors_active.get()].to(0.0, duration);
+        self.colors_active.set(incoming);
     }
 
     fn clear_colors(&self) {
         self.colors_generation.set(self.colors_generation.get() + 1);
         *self.colors_game.borrow_mut() = None;
         let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
-        self.colors_fade
-            .to(0.0, if reduce { 0 } else { BACKGROUND_FADE_MS });
+        let duration = if reduce { 0 } else { BACKGROUND_FADE_MS };
+        for fade in &self.colors_fades {
+            fade.to(0.0, duration);
+        }
     }
 
     pub(crate) fn preview_game(self: &Rc<Self>, game_id: &str) {

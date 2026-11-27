@@ -323,7 +323,7 @@ impl Detail {
             left.set_opacity(value);
             cover.set_opacity(value);
         });
-        let animation = adw::TimedAnimation::new(&self.left, 0.0, 1.0, 260, target);
+        let animation = adw::TimedAnimation::new(&self.left, 0.0, 1.0, 400, target);
         animation.play();
         *self.enter_fade.borrow_mut() = Some(animation);
     }
@@ -451,7 +451,7 @@ impl Detail {
             self.status.set_opacity(0.0);
             let status = self.status.clone();
             let target = adw::CallbackAnimationTarget::new(move |value| status.set_opacity(value));
-            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 180, target);
+            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 280, target);
             animation.play();
             *self.status_fade.borrow_mut() = Some(animation);
         }

@@ -102,7 +102,7 @@
 /* ------------------------------------------------------------------ cards */
 
 .bp-card {
-  padding: 8px;
+  padding: 0;
   border-radius: 16px;
   background-color: transparent;
   background-image: none;

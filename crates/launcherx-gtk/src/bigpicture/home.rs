@@ -87,7 +87,7 @@ impl Home {
             .hexpand(true)
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(160)
+            .transition_duration(260)
             .build();
         // The caption hangs off the bottom-right corner of the selected card,
         // inside the page overlay. It never participates in the layout of the
@@ -683,7 +683,7 @@ impl Home {
         }
         let cell = self.scroll_token.clone();
         let mut step = 0u32;
-        const STEPS: u32 = 14;
+        const STEPS: u32 = 22;
         glib::timeout_add_local(SCROLL_FRAME, move || {
             if cell.get() != token {
                 return glib::ControlFlow::Break;
@@ -762,7 +762,7 @@ impl Home {
             &self.card_title,
             self.card_title.opacity(),
             0.0,
-            110,
+            240,
             target,
         );
         let weak = Rc::downgrade(bp);
@@ -802,7 +802,7 @@ impl Home {
         self.card_title.set_opacity(0.0);
         let label = self.card_title.clone();
         let target = adw::CallbackAnimationTarget::new(move |value| label.set_opacity(value));
-        let animation = adw::TimedAnimation::new(&self.card_title, 0.0, 1.0, 150, target);
+        let animation = adw::TimedAnimation::new(&self.card_title, 0.0, 1.0, 300, target);
         animation.play();
         *self.card_title_fade.borrow_mut() = Some(animation);
     }
@@ -870,7 +870,7 @@ impl Home {
         let bottom = self.bottom.clone();
         let target = adw::CallbackAnimationTarget::new(move |value| bottom.set_opacity(value));
         let animation =
-            adw::TimedAnimation::new(&self.bottom, self.bottom.opacity(), 0.0, 120, target);
+            adw::TimedAnimation::new(&self.bottom, self.bottom.opacity(), 0.0, 240, target);
         let cell = self.fade_token.clone();
         let weak = Rc::downgrade(bp);
         animation.connect_done(move |_| {
@@ -924,7 +924,7 @@ impl Home {
             bottom.set_opacity(value);
             bottom.set_margin_bottom(base + ((1.0 - value) * 18.0).round() as i32);
         });
-        let animation = adw::TimedAnimation::new(&self.bottom, 0.0, 1.0, 240, target);
+        let animation = adw::TimedAnimation::new(&self.bottom, 0.0, 1.0, 400, target);
         let weak = Rc::downgrade(bp);
         let cell = self.fade_token.clone();
         animation.connect_done(move |_| {
@@ -986,7 +986,7 @@ impl Home {
             self.status.set_opacity(0.0);
             let status = self.status.clone();
             let target = adw::CallbackAnimationTarget::new(move |value| status.set_opacity(value));
-            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 180, target);
+            let animation = adw::TimedAnimation::new(&self.status, 0.0, 1.0, 280, target);
             animation.play();
             *self.status_fade.borrow_mut() = Some(animation);
         }
