@@ -90,7 +90,6 @@ pub(crate) struct Home {
     fade_token: Cell<u64>,
     scroll_token: Cell<u64>,
     load_source: RefCell<Option<glib::SourceId>>,
-    preview_source: RefCell<Option<glib::SourceId>>,
     preview_token: Cell<u64>,
 }
 
@@ -269,7 +268,6 @@ impl Home {
             fade_token: Cell::new(0),
             scroll_token: Cell::new(0),
             load_source: RefCell::new(None),
-            preview_source: RefCell::new(None),
             preview_token: Cell::new(0),
         }
     }
@@ -654,7 +652,10 @@ impl Home {
         let token = self.preview_token.get();
         let weak = Rc::downgrade(bp);
         let id = game_id.to_string();
-        let source = glib::timeout_add_local_once(PREVIEW_SETTLE, move || {
+        // The timeout is one-shot and owns no stored SourceId: the token is
+        // enough to ignore a stale callback, and removing an already-fired
+        // source would panic in glib.
+        glib::timeout_add_local_once(PREVIEW_SETTLE, move || {
             let Some(bp) = weak.upgrade() else {
                 return;
             };
@@ -666,14 +667,10 @@ impl Home {
             }
             bp.home.commit_preview(&bp, &id, true);
         });
-        *self.preview_source.borrow_mut() = Some(source);
     }
 
     fn cancel_preview(&self) {
         self.preview_token.set(self.preview_token.get() + 1);
-        if let Some(source) = self.preview_source.borrow_mut().take() {
-            source.remove();
-        }
     }
 
     /// Stops an in-flight info fade and puts the last fully displayed game
