@@ -29,15 +29,22 @@ const SCROLL_FRAME: Duration = Duration::from_millis(16);
 /// Left edge of the focused card inside the rail viewport. The strip scrolls
 /// underneath it, so the selection always sits at the same point on screen.
 const RAIL_ANCHOR: f64 = 30.0;
+/// Top margin of the rail content (matches `strip_box` below).
+const RAIL_TOP: f64 = 30.0;
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
 pub(crate) struct Home {
-    pub(crate) page: gtk::Box,
+    pub(crate) page: gtk::Overlay,
     stack: gtk::Stack,
     content: gtk::Box,
     strip: gtk::ScrolledWindow,
     strip_box: gtk::Box,
+    card_title: gtk::Label,
+    card_title_game: RefCell<Option<String>>,
+    card_title_pending: RefCell<Option<String>>,
+    card_title_fade: RefCell<Option<adw::TimedAnimation>>,
+    card_title_token: Cell<u64>,
     cards: RefCell<Vec<Rc<IconCard>>>,
     ids: RefCell<Vec<String>>,
     selected: Cell<usize>,
@@ -66,18 +73,34 @@ pub(crate) struct Home {
 
 impl Home {
     pub(crate) fn new(lang: Lang) -> Self {
-        let page = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
         let stack = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
             .transition_duration(160)
             .build();
-        page.append(&stack);
+        // The caption hangs off the bottom-right corner of the selected card,
+        // inside the page overlay. It never participates in the layout of the
+        // rail or the info panel, so showing or hiding it cannot move a card.
+        let card_title = gtk::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .lines(1)
+            .max_width_chars(60)
+            .can_target(false)
+            .can_focus(false)
+            .opacity(0.0)
+            .css_classes(["bp-card-caption"])
+            .build();
+        let page = gtk::Overlay::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .child(&stack)
+            .build();
+        page.add_overlay(&card_title);
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -94,7 +117,7 @@ impl Home {
             // clipping the covers themselves).
             .margin_start(RAIL_ANCHOR as i32)
             .margin_end(64)
-            .margin_top(30)
+            .margin_top(RAIL_TOP as i32)
             .margin_bottom(46)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
@@ -194,6 +217,11 @@ impl Home {
             content,
             strip,
             strip_box,
+            card_title,
+            card_title_game: RefCell::new(None),
+            card_title_pending: RefCell::new(None),
+            card_title_fade: RefCell::new(None),
+            card_title_token: Cell::new(0),
             cards: RefCell::new(Vec::new()),
             ids: RefCell::new(Vec::new()),
             selected: Cell::new(0),
@@ -242,6 +270,9 @@ impl Home {
         let weak = Rc::downgrade(bp);
         self.strip.hadjustment().connect_value_changed(move |_| {
             if let Some(bp) = weak.upgrade() {
+                // While the strip glides the caption stays glued to the card's
+                // bottom-right corner.
+                bp.home.place_card_title();
                 bp.home.schedule_load_visible(&bp);
             }
         });
@@ -250,6 +281,7 @@ impl Home {
             if let Some(bp) = weak.upgrade() {
                 bp.home.update_end_margin(&bp);
                 bp.home.repin(&bp);
+                bp.home.layout_card_title(&bp);
                 bp.home.schedule_load_visible(&bp);
             }
         });
@@ -261,6 +293,7 @@ impl Home {
             if let Some(bp) = weak.upgrade() {
                 bp.home.update_end_margin(&bp);
                 bp.home.repin(&bp);
+                bp.home.layout_card_title(&bp);
                 bp.home.schedule_load_visible(&bp);
             }
         });
@@ -375,6 +408,7 @@ impl Home {
         let focus_size = (size.icon_size as f64 * ICON_FOCUS_SCALE).round() as i32;
         self.strip.set_height_request(focus_size + 76);
         self.update_end_margin(bp);
+        self.layout_card_title(bp);
         self.stack.set_visible_child_name("content");
         self.content.set_visible(true);
         self.empty.set_visible(false);
@@ -443,6 +477,9 @@ impl Home {
             // anchor with the real viewport width.
             self.repin(bp);
         }
+        // The card's real bounds are only known after allocation; attach the
+        // caption now that they exist.
+        self.place_card_title();
         let adjustment = self.strip.hadjustment();
         let page = adjustment.page_size().max(320.0);
         let left = (adjustment.value() - page * ICON_PREFETCH_VIEWPORTS).max(0.0);
@@ -556,6 +593,8 @@ impl Home {
             }
         }
         self.scroll_to_selection(bp, index, motion);
+        self.place_card_title();
+        self.set_card_title(bp, &id);
         self.show_info(bp, &id);
         if bp.screen.get() == super::Screen::Home {
             bp.preview_game(&id);
@@ -634,6 +673,113 @@ impl Home {
                 glib::ControlFlow::Continue
             }
         });
+    }
+
+    /// Vertical slot under the final 2x card footprint; horizontally the
+    /// caption hangs off the selected card's bottom-right corner and follows it
+    /// while the strip scrolls.
+    fn layout_card_title(&self, bp: &Rc<BigPicture>) {
+        let size = bp.size.get();
+        // Keep the caption on the right side, just below the selected card:
+        // only the vertical gap changes here.
+        let top = RAIL_TOP + size.icon_size as f64 * ICON_FOCUS_SCALE + ICON_CARD_PADDING + 2.0;
+        self.card_title.set_margin_top(top.round() as i32);
+        self.place_card_title();
+    }
+
+    fn place_card_title(&self) {
+        let Some(card) = self.cards.borrow().get(self.selected.get()).cloned() else {
+            return;
+        };
+        let Some(bounds) = card.button.compute_bounds(&self.page) else {
+            return;
+        };
+        let x = bounds.x() as f64 + bounds.width() as f64 + 10.0;
+        self.card_title.set_margin_start(x.round() as i32);
+    }
+
+    fn set_card_title(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        let name = match bp.ui.state.borrow().library.game(game_id) {
+            Some(game) => game.name.clone(),
+            None => String::new(),
+        };
+        if self.card_title_game.borrow().as_deref() == Some(game_id)
+            && self.card_title.text() == name
+        {
+            return;
+        }
+        *self.card_title_game.borrow_mut() = Some(game_id.to_string());
+        if name.is_empty() {
+            self.clear_card_title();
+            return;
+        }
+        *self.card_title_pending.borrow_mut() = Some(name);
+        let token = self.card_title_token.get() + 1;
+        self.card_title_token.set(token);
+        stop_animation(&self.card_title_fade);
+        if bp.reduce_motion()
+            || !self.page.is_mapped()
+            || self.card_title.opacity() < 0.01
+            || self.card_title.text().is_empty()
+        {
+            self.commit_card_title(bp, token);
+            return;
+        }
+        let label = self.card_title.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| label.set_opacity(value));
+        let animation = adw::TimedAnimation::new(
+            &self.card_title,
+            self.card_title.opacity(),
+            0.0,
+            110,
+            target,
+        );
+        let weak = Rc::downgrade(bp);
+        let cell = self.card_title_token.clone();
+        animation.connect_done(move |_| {
+            if cell.get() != token {
+                return;
+            }
+            if let Some(bp) = weak.upgrade() {
+                bp.home.commit_card_title(&bp, token);
+            }
+        });
+        animation.play();
+        *self.card_title_fade.borrow_mut() = Some(animation);
+    }
+
+    fn commit_card_title(&self, bp: &Rc<BigPicture>, token: u64) {
+        if token != self.card_title_token.get() {
+            return;
+        }
+        let Some(name) = self.card_title_pending.borrow_mut().take() else {
+            return;
+        };
+        if name.is_empty() {
+            self.card_title.set_label("");
+            self.card_title.set_opacity(0.0);
+            return;
+        }
+        self.card_title.set_label(&name);
+        if bp.reduce_motion() || !self.page.is_mapped() {
+            self.card_title.set_opacity(1.0);
+            return;
+        }
+        self.card_title.set_opacity(0.0);
+        let label = self.card_title.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| label.set_opacity(value));
+        let animation = adw::TimedAnimation::new(&self.card_title, 0.0, 1.0, 150, target);
+        animation.play();
+        *self.card_title_fade.borrow_mut() = Some(animation);
+    }
+
+    fn clear_card_title(&self) {
+        self.card_title_token.set(self.card_title_token.get() + 1);
+        stop_animation(&self.card_title_fade);
+        *self.card_title_game.borrow_mut() = None;
+        *self.card_title_pending.borrow_mut() = None;
+        self.card_title.set_label("");
+        self.card_title.set_opacity(0.0);
     }
 
     pub(crate) fn show_info(&self, bp: &Rc<BigPicture>, game_id: &str) {
@@ -863,12 +1009,16 @@ impl Home {
         if self.info_game.borrow().as_deref() == Some(game_id) {
             self.show_info_inner(bp, game_id, false);
         }
+        if self.selected_id().as_deref() == Some(game_id) {
+            self.set_card_title(bp, game_id);
+        }
     }
 
     fn clear_info(&self) {
         *self.info_game.borrow_mut() = None;
         *self.pending_info.borrow_mut() = None;
         self.info_transition.set(false);
+        self.clear_card_title();
         self.fade_token.set(self.fade_token.get() + 1);
         stop_animation(&self.fade);
         self.title.set_label("");

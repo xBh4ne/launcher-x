@@ -550,6 +550,17 @@
   color: rgba(244, 247, 252, 0.62);
 }
 
+/* Name of the selected game, drawn under the card inside the rail's reserved
+   bottom margin. The colour comes from the theme; the shadow keeps it readable
+   over any artwork. */
+.bp-card-caption {
+  font-size: 22px;
+  font-weight: 500;
+  color: @window_fg_color;
+  text-shadow: 0 1px 3px alpha(@shade_color, 0.9);
+  background-color: transparent;
+}
+
 .bp-home-status {
   font-size: 10px;
   font-weight: 800;
@@ -727,6 +738,14 @@
 
 .bp-tier-3 .bp-home-meta {
   font-size: 15px;
+}
+
+.bp-tier-1 .bp-card-caption {
+  font-size: 20px;
+}
+
+.bp-tier-3 .bp-card-caption {
+  font-size: 26px;
 }
 
 .bp-tier-1 .bp-play-pill {

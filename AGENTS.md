@@ -231,7 +231,10 @@ accounts, no logins, no game installation/update management.
   carousel: the selected card always stops on the same left anchor and the
   strip (with reserved trailing space, even after the last game) scrolls
   underneath it with a short eased tween. The library grid scrolls with the
-  same kind of tween. D-pad/left stick navigate with dead zone, hysteresis and
+  same kind of tween. The selected game's name is a single label on the page
+  overlay, hung below the selected card on its right side and faded in/out; it
+  never participates in the card layout. D-pad/left stick
+  navigate with dead zone, hysteresis and
   repeat; A confirms, B/Back/Esc goes back or exits, X toggles favorite,
   Y opens search, LB/RB switch section, LT/RT cycle filter, Start opens
   settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–5) and mouse remain fully
