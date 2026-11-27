@@ -250,8 +250,7 @@ impl Detail {
             if let Some(bp) = weak.upgrade()
                 && let Some(id) = bp.detail.current_id()
             {
-                bp.ui.launch_game(&id);
-                bp.detail.update_status(&bp);
+                bp.launch_game(&id);
             }
         });
         let weak = Rc::downgrade(bp);

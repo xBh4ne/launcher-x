@@ -264,7 +264,7 @@ impl Home {
             if let Some(bp) = weak.upgrade()
                 && let Some(id) = bp.home.current_game_id()
             {
-                bp.ui.launch_game(&id);
+                bp.launch_game(&id);
             }
         });
         let weak = Rc::downgrade(bp);

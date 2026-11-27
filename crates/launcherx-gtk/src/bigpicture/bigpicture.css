@@ -767,3 +767,79 @@
   outline-offset: 0;
   border-color: rgba(219, 189, 161, 0.95);
 }
+
+/* ------------------------------------------------------- launch overlay */
+
+.bp-launch-overlay {
+  background-color: transparent;
+}
+
+.bp-launch-scrim {
+  background-color: alpha(@window_bg_color, 0.94);
+}
+
+.bp-launch-panel {
+  background-color: transparent;
+}
+
+.bp-launch-cover {
+  border-radius: 20px;
+  background-color: alpha(@window_fg_color, 0.06);
+  box-shadow: 0 30px 80px alpha(@shade_color, 0.7);
+}
+
+.bp-launch-cover-image {
+  border-radius: 20px;
+}
+
+.bp-launch-logo-slot {
+  background-color: transparent;
+}
+
+.bp-launch-logo {
+  background-color: transparent;
+}
+
+.bp-launch-title {
+  font-size: 30px;
+  font-weight: 800;
+  color: @window_fg_color;
+  text-shadow: 0 2px 14px alpha(@shade_color, 0.65);
+}
+
+.bp-launch-status {
+  font-size: 15px;
+  color: alpha(@window_fg_color, 0.78);
+}
+
+.bp-launch-spinner {
+  color: @accent_color;
+}
+
+.bp-launch-cancel {
+  min-height: 36px;
+  padding: 5px 18px;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: @window_fg_color;
+  background-color: alpha(@window_fg_color, 0.08);
+  border: 1px solid alpha(@window_fg_color, 0.18);
+  box-shadow: none;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.bp-launch-cancel:hover {
+  background-color: alpha(@window_fg_color, 0.14);
+  border-color: alpha(@window_fg_color, 0.28);
+}
+
+.bp-tier-1 .bp-launch-title {
+  font-size: 24px;
+}
+
+.bp-tier-3 .bp-launch-title {
+  font-size: 38px;
+}

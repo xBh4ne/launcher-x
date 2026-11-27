@@ -235,6 +235,41 @@ pub fn process_running_under_root(root: &ProcessRoot) -> bool {
     false
 }
 
+/// True while any process command line contains `marker`. Used for launchers
+/// whose game runs outside the known install root (e.g. Steam's
+/// `AppId=<id>` reaper) or when only the executable path is known.
+pub fn process_running_with_marker(marker: &str) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    let needle = marker.as_bytes();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let own_pid = std::process::id();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == own_pid {
+            continue;
+        }
+        if matches!(process_state(pid), Some(ProcessState::Zombie)) {
+            continue;
+        }
+        if let Ok(cmd) = std::fs::read(entry.path().join("cmdline"))
+            && contains_bytes(&cmd, needle)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
         && haystack.len() >= needle.len()
@@ -279,5 +314,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = ProcessRoot::new(dir.path());
         assert!(!process_running_under_root(&root));
+    }
+
+    #[test]
+    fn finds_a_process_by_command_line_marker() {
+        use std::time::{Duration, Instant};
+
+        let marker = format!("launcherx-marker-test-{}", std::process::id());
+        // `:` keeps the shell itself alive after `sleep`, so the marker stays
+        // in its command line (dash would otherwise exec the last command).
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 5; :", "sh", &marker])
+            .spawn()
+            .expect("spawn marker process");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !process_running_with_marker(&marker) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(process_running_with_marker(&marker));
+        let _ = child.kill();
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && process_running_with_marker(&marker) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!process_running_with_marker(&marker));
     }
 }

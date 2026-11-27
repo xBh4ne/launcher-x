@@ -32,6 +32,7 @@ use crate::bigpicture::{self, BigPicture};
 use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
+use crate::game_session;
 use crate::jobs::{self, CoverPhase, CoverProgress, CoverSummary, CoverTarget, Job};
 use crate::thumbs;
 use crate::widgets::{cover_dims, icon_name, list_thumb_dims, make_row, make_tile, source_icon};
@@ -69,10 +70,6 @@ impl Filter {
 
 struct TrackedGame {
     status: GameStatus,
-    pid: Option<u32>,
-    root: Option<ProcessRoot>,
-    launched_at: Option<std::time::Instant>,
-    store_launch: bool,
 }
 
 pub(crate) struct TileHandle {
@@ -257,6 +254,9 @@ pub struct Ui {
     /// Debounced settings/library writes triggered by the dialogs.
     settings_save: RefCell<Option<glib::SourceId>>,
     library_save: RefCell<Option<glib::SourceId>>,
+    /// Launches the user cancelled on purpose, so their failure is not shown as
+    /// an error.
+    cancelled_sessions: RefCell<HashSet<String>>,
 }
 
 pub fn activate(
@@ -670,6 +670,7 @@ pub fn activate(
         app_stack,
         settings_save: RefCell::new(None),
         library_save: RefCell::new(None),
+        cancelled_sessions: RefCell::new(HashSet::new()),
     });
 
     cursors::apply_on_map(&ui.window);
@@ -794,15 +795,6 @@ pub fn activate(
             return glib::ControlFlow::Break;
         };
         ui.poll_jobs();
-        glib::ControlFlow::Continue
-    });
-
-    let weak = Rc::downgrade(&ui);
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        let Some(ui) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        ui.sweep_running();
         glib::ControlFlow::Continue
     });
 }
@@ -2174,63 +2166,6 @@ impl Ui {
         *fade.borrow_mut() = Some(id);
     }
 
-    /// Advances the lifecycle state based on real process checks.
-    fn sweep_running(self: &Rc<Self>) {
-        let mut transitions: Vec<(String, GameStatus)> = Vec::new();
-        {
-            let mut state = self.state.borrow_mut();
-            let mut done: Vec<String> = Vec::new();
-            for (id, tracked) in state.running.iter_mut() {
-                let root_running = tracked
-                    .root
-                    .as_ref()
-                    .is_some_and(util::process_running_under_root);
-                let top_alive = tracked.pid.is_some_and(util::pid_alive);
-                match tracked.status {
-                    GameStatus::Launching => {
-                        if root_running {
-                            tracked.status = GameStatus::Running;
-                            transitions.push((id.clone(), GameStatus::Running));
-                        } else if tracked.store_launch {
-                            if tracked
-                                .launched_at
-                                .is_some_and(|at| at.elapsed() > Duration::from_secs(60))
-                            {
-                                tracked.status = GameStatus::Error;
-                                transitions.push((id.clone(), GameStatus::Error));
-                            }
-                        } else if !top_alive {
-                            tracked.status = GameStatus::Error;
-                            transitions.push((id.clone(), GameStatus::Error));
-                        }
-                    }
-                    GameStatus::Running => {
-                        if !root_running && !top_alive {
-                            tracked.status = GameStatus::Stopping;
-                            transitions.push((id.clone(), GameStatus::Stopping));
-                        }
-                    }
-                    GameStatus::Stopping => {
-                        if !root_running {
-                            tracked.status = GameStatus::Idle;
-                            transitions.push((id.clone(), GameStatus::Idle));
-                        }
-                    }
-                    GameStatus::Idle | GameStatus::Error => {}
-                }
-                if tracked.status == GameStatus::Idle {
-                    done.push(id.clone());
-                }
-            }
-            for id in done {
-                state.running.remove(&id);
-            }
-        }
-        for (id, status) in transitions {
-            self.set_tile_status(&id, status);
-        }
-    }
-
     pub fn setup_monitors(self: &Rc<Self>) {
         let mut paths = Vec::new();
         {
@@ -2405,26 +2340,30 @@ impl Ui {
         let Some(game) = state.library.game(game_id).cloned() else {
             return;
         };
+        let busy = state.running.get(game_id).is_some_and(|tracked| {
+            matches!(
+                tracked.status,
+                GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
+            )
+        });
+        if busy {
+            return;
+        }
         let settings = state.settings.clone();
         let dirs = state.dirs.clone();
         drop(state);
 
         tracing::info!("launch requested: {} ({})", game.name, game.id);
+        // A previous cancelled launch may never have reported its terminal
+        // event (for example when the game ignored SIGTERM); do not let that
+        // stale flag suppress a real failure now.
+        self.cancelled_sessions.borrow_mut().remove(game_id);
         {
             let mut state = self.state.borrow_mut();
-            let root = game
-                .meta_path(meta::STEAM_INSTALL_DIR)
-                .or_else(|| game.location())
-                .map(|path| ProcessRoot::new(&path));
-            let store_launch = matches!(game.launch_mode, LaunchMode::Steam | LaunchMode::Epic);
             state.running.insert(
                 game_id.to_string(),
                 TrackedGame {
                     status: GameStatus::Launching,
-                    pid: None,
-                    root,
-                    launched_at: Some(std::time::Instant::now()),
-                    store_launch,
                 },
             );
         }
@@ -2438,21 +2377,46 @@ impl Ui {
             {
                 tracing::warn!("could not ensure Steam is running: {error}");
             }
-            let result = LaunchPlan::build(&game, &settings, &dirs).and_then(|plan| {
-                plan.spawn(&dirs)
-                    .map_err(|error| launcherx_core::launch::LaunchError::Spawn(error.to_string()))
-            });
-            let mut pid = None;
-            let error = match result {
-                Ok(p) => {
-                    tracing::info!("started {name} (pid {p})");
-                    pid = Some(p);
-                    None
+            let mode = game.launch_mode;
+            let root = game
+                .meta_path(meta::STEAM_INSTALL_DIR)
+                .or_else(|| game.location())
+                .map(|path| ProcessRoot::new(&path));
+            let marker = match mode {
+                LaunchMode::Steam => game
+                    .app_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| format!("AppId={id}")),
+                _ => game
+                    .executable
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+            };
+            let store_launch = matches!(mode, LaunchMode::Steam | LaunchMode::Epic);
+            let direct = mode == LaunchMode::Native;
+            let result =
+                LaunchPlan::build(&game, &settings, &dirs).and_then(|plan| plan.spawn(&dirs));
+            let (error, pid) = match result {
+                Ok((pid, child)) => {
+                    tracing::info!("started {name} (pid {pid})");
+                    game_session::start(
+                        game_session::Session {
+                            game_id: id.clone(),
+                            root,
+                            marker,
+                            store_launch,
+                            direct,
+                        },
+                        child,
+                        tx.clone(),
+                    );
+                    (None, Some(pid))
                 }
                 Err(error) => {
                     let message = error.to_string();
                     tracing::error!("could not start {name}: {message}");
-                    Some(message)
+                    (Some(message), None)
                 }
             };
             let _ = tx.send(Job::Launched {
@@ -2715,6 +2679,11 @@ impl Ui {
                         tracked.status = GameStatus::Error;
                     }
                     self.set_tile_status(&game_id, GameStatus::Error);
+                    if let Some(bp) = self.big_picture()
+                        && bp.is_active()
+                    {
+                        bp.launch_failed(&game_id);
+                    }
                     return;
                 }
                 let mut state = self.state.borrow_mut();
@@ -2724,19 +2693,84 @@ impl Ui {
                     .map(|game| game.name.clone())
                     .unwrap_or_default();
                 state.library.mark_played(&game_id);
-                if let Some(tracked) = state.running.get_mut(&game_id) {
-                    tracked.pid = pid;
-                }
                 let _ = state.library.save();
                 drop(state);
                 let message = match self.lang() {
                     Lang::It => format!("Avvio di {name}"),
                     Lang::En => format!("Launching {name}"),
                 };
-                self.toast(&message);
+                if let Some(bp) = self.big_picture()
+                    && bp.is_active()
+                {
+                    bp.launch_spawned(&game_id, pid);
+                } else {
+                    self.toast(&message);
+                }
                 self.rebuild();
             }
+            Job::GameSession(event) => self.handle_session_event(event),
         }
+    }
+
+    fn handle_session_event(self: &Rc<Self>, event: game_session::SessionEvent) {
+        match event {
+            game_session::SessionEvent::Running { game_id } => {
+                if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
+                    tracked.status = GameStatus::Running;
+                }
+                self.set_tile_status(&game_id, GameStatus::Running);
+                if let Some(bp) = self.big_picture() {
+                    bp.session_running(&game_id);
+                }
+            }
+            game_session::SessionEvent::Stopping { game_id } => {
+                if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
+                    tracked.status = GameStatus::Stopping;
+                }
+                self.set_tile_status(&game_id, GameStatus::Stopping);
+            }
+            game_session::SessionEvent::Exited { game_id, code } => {
+                tracing::info!("game session ended: {game_id} (code {code:?})");
+                let cancelled = self.cancelled_sessions.borrow_mut().remove(&game_id);
+                self.state.borrow_mut().running.remove(&game_id);
+                self.set_tile_status(&game_id, GameStatus::Idle);
+                if cancelled {
+                    self.toast(i18n::tr(self.lang(), "bp_launch_cancelled"));
+                }
+                if let Some(bp) = self.big_picture() {
+                    bp.session_exited(&game_id);
+                }
+            }
+            game_session::SessionEvent::Failed { game_id, reason } => {
+                let cancelled = self.cancelled_sessions.borrow_mut().remove(&game_id);
+                if cancelled {
+                    self.state.borrow_mut().running.remove(&game_id);
+                    self.set_tile_status(&game_id, GameStatus::Idle);
+                    self.toast(i18n::tr(self.lang(), "bp_launch_cancelled"));
+                } else {
+                    if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
+                        tracked.status = GameStatus::Error;
+                    }
+                    self.set_tile_status(&game_id, GameStatus::Error);
+                    let key = match reason {
+                        game_session::SessionFailure::EarlyExit => "bp_launch_early_exit",
+                        game_session::SessionFailure::Timeout => "bp_launch_timeout",
+                    };
+                    self.toast(i18n::tr(self.lang(), key));
+                }
+                if let Some(bp) = self.big_picture() {
+                    bp.session_failed(&game_id);
+                }
+            }
+        }
+    }
+
+    /// Marks a launch as intentionally cancelled so the session monitor's
+    /// failure event does not show an error toast.
+    pub(crate) fn cancel_game_session(&self, game_id: &str) {
+        self.cancelled_sessions
+            .borrow_mut()
+            .insert(game_id.to_string());
     }
 
     /// Applies a generated thumbnail to the view that requested it, unless the

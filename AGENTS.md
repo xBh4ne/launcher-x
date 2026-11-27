@@ -76,7 +76,8 @@ accounts, no logins, no game installation/update management.
     cards, virtualized browser, home, detail, settings); `gamepad.rs` reads
     controllers, `backdrop.rs` builds cached blurred backdrops and
     `artwork_fetch.rs` downloads SteamGridDB heroes/logos/icons. Core
-    `artwork.rs` owns the asset cache.
+    `artwork.rs` owns the asset cache. `game_session.rs` owns each spawned
+    game child on a worker and reports its lifecycle.
 - The desktop and Big Picture are two pages of one `gtk::Stack` in the same
   window. `Ui` owns the shared state; both modes read the same `Library`,
   `Settings`, cover cache, `running` tracker and launch code.
@@ -254,6 +255,22 @@ accounts, no logins, no game installation/update management.
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.
+- Big Picture launches are console-style: a full-page overlay (themed scrim,
+  cover, title logo or name, localized "Launching <game>…", spinner and a
+  Cancel action) fades in, then the window is unmapped once the game is
+  confirmed running (1.8 s minimum, 8 s grace). When the session ends the
+  window is restored fullscreen with the same screen, game and focus selected.
+  A 30 s fallback restores the launcher with a localized slow toast.
+  Closing the launcher while a game runs never kills the game. Cancel (B/Esc)
+  only terminates direct launches (their own process group, SIGTERM); Steam
+  and Epic launches are left alone. Input is ignored while the launcher is
+  hidden and while the overlay is up.
+- Game sessions are tracked by a background monitor (`game_session.rs`) that
+  owns the spawned `Child` and watches the install root or a command-line
+  marker (`AppId=...` or the executable path). It reports
+  Running/Stopping/Exited (or EarlyExit/Timeout) through the job channel, so
+  the GTK main thread never scans `/proc`. `LaunchPlan::spawn` puts the child
+  in its own process group and returns it to the caller.
 - Keep repository text and this file in English.
 
 ## Verification

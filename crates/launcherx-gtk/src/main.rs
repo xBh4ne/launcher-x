@@ -8,6 +8,7 @@ mod bigpicture;
 mod cover_index;
 mod cursors;
 mod dialogs;
+mod game_session;
 mod gamepad;
 mod jobs;
 mod thumbs;
@@ -343,7 +344,7 @@ fn launch_now(id: &str) {
         println!("command: {}", plan.command_line());
         plan.spawn(&dirs)
     }) {
-        Ok(pid) => println!("started pid {pid}"),
+        Ok((pid, _child)) => println!("started pid {pid}"),
         Err(error) => println!("launch error: {error}"),
     }
 }

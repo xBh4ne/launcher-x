@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -295,7 +296,10 @@ impl LaunchPlan {
     }
 
     /// Starts the process, redirecting its output to the launcher log file.
-    pub fn spawn(&self, dirs: &AppDirs) -> Result<u32, LaunchError> {
+    /// The child is returned to the caller, which owns the lifecycle monitor;
+    /// it is placed in its own process group so a cancelled direct launch can
+    /// be terminated together with its Proton/Wine children.
+    pub fn spawn(&self, dirs: &AppDirs) -> Result<(u32, std::process::Child), LaunchError> {
         if let Some(fix) = &self.fix {
             match fixes::patch_for_launch(fix) {
                 Ok(true) => tracing::info!("patched online-fix ini: swapped RealAppId to fake id"),
@@ -318,26 +322,18 @@ impl LaunchPlan {
             .args(&self.args)
             .envs(&self.env)
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr));
+            .stderr(Stdio::from(stderr))
+            .process_group(0);
         if let Some(dir) = &self.working_dir
             && dir.is_dir()
         {
             command.current_dir(dir);
         }
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|error| LaunchError::Spawn(format!("{}: {error}", self.program.display())))?;
         let pid = child.id();
-        // Reap the child when it exits. Dropping a std Child leaves a zombie
-        // on Unix, which made the lifecycle tracker believe the game was still
-        // running. The thread only waits; it does not block the UI.
-        std::thread::Builder::new()
-            .name("launcherx-reaper".into())
-            .spawn(move || {
-                let _ = child.wait();
-            })
-            .ok();
-        Ok(pid)
+        Ok((pid, child))
     }
 
     /// Human readable command, for the game editor preview.

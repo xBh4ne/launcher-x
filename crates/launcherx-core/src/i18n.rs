@@ -956,6 +956,26 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "LAUNCHING",
             It => "AVVIO IN CORSO",
         },
+        "bp_launching_game" => match lang {
+            En => "Launching",
+            It => "Avvio di",
+        },
+        "bp_launch_slow" => match lang {
+            En => "The game may take longer to start",
+            It => "Il gioco potrebbe richiedere più tempo",
+        },
+        "bp_launch_early_exit" => match lang {
+            En => "The game closed right after starting",
+            It => "Il gioco si è chiuso subito dopo l'avvio",
+        },
+        "bp_launch_timeout" => match lang {
+            En => "The game did not start in time",
+            It => "Il gioco non si è avviato in tempo",
+        },
+        "bp_launch_cancelled" => match lang {
+            En => "Launch cancelled",
+            It => "Avvio annullato",
+        },
         "bp_stopping" => match lang {
             En => "CLOSING",
             It => "CHIUSURA",

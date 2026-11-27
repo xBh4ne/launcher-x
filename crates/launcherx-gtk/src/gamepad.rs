@@ -101,6 +101,11 @@ impl Gamepads {
         }
         events
     }
+
+    /// Discards events queued while the launcher was hidden behind a game.
+    pub fn drain(&self) {
+        while self.events.try_recv().is_ok() {}
+    }
 }
 
 /// Poll interval for new or removed controllers.

@@ -9,6 +9,8 @@ use std::time::Duration;
 use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::import::ImportReport;
 
+use crate::game_session::SessionEvent;
+
 /// One decoded animation frame, ready to become a `GdkMemoryTexture`.
 #[derive(Debug, Clone)]
 pub struct CoverFrame {
@@ -122,6 +124,8 @@ pub enum Job {
         error: Option<String>,
         pid: Option<u32>,
     },
+    /// Background game-session monitor transition.
+    GameSession(SessionEvent),
     /// A generic message to show as a toast (from background workers).
     Message(String),
 }

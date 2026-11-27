@@ -16,6 +16,7 @@ mod browser;
 mod cards;
 mod detail;
 mod home;
+mod launch;
 mod layers;
 mod logo;
 mod ring;
@@ -33,14 +34,16 @@ use adw::prelude::*;
 use launcherx_core::artwork::{ArtworkCache, ArtworkPaths};
 use launcherx_core::i18n::{self, Lang};
 
-use crate::app::Ui;
+use crate::app::{GameStatus, Ui};
 use crate::artwork_fetch::ArtworkFetcher;
 use crate::backdrop;
 use crate::gamepad::{self, Button, Direction, Event as PadEvent};
+use launcherx_core::model::LaunchMode;
 
 use browser::{Browser, BrowserMode};
 use detail::Detail;
 use home::Home;
+use launch::LaunchOverlay;
 use layers::{Crossfade, OpacityFade};
 use settings_page::SettingsPage;
 
@@ -182,6 +185,16 @@ pub(crate) struct BigPicture {
     pub(crate) detail: Detail,
     pub(crate) settings: SettingsPage,
 
+    launch_overlay: LaunchOverlay,
+    session_game: RefCell<Option<String>>,
+    session_running: Cell<bool>,
+    session_hidden: Cell<bool>,
+    session_store: Cell<bool>,
+    session_pid: Cell<Option<u32>>,
+    session_started: Cell<Option<Instant>>,
+    session_tick: RefCell<Option<glib::SourceId>>,
+    session_token: Cell<u64>,
+
     pub(crate) active: Cell<bool>,
     pub(crate) screen: Cell<Screen>,
     previous: Cell<Screen>,
@@ -315,6 +328,7 @@ impl BigPicture {
         let browser = Browser::new(lang);
         let detail = Detail::new(lang);
         let settings = SettingsPage::new(lang);
+        let launch_overlay = LaunchOverlay::new(lang);
 
         let stack = gtk::Stack::builder()
             .hexpand(true)
@@ -337,6 +351,7 @@ impl BigPicture {
         root.add_overlay(&home_blur_panel);
         root.add_overlay(&home_scrim);
         root.add_overlay(&content);
+        root.add_overlay(&launch_overlay.root);
         root.add_css_class("bp-root");
         let page = adw::ToastOverlay::new();
         page.set_child(Some(&root));
@@ -409,6 +424,15 @@ impl BigPicture {
             browser,
             detail,
             settings,
+            launch_overlay,
+            session_game: RefCell::new(None),
+            session_running: Cell::new(false),
+            session_hidden: Cell::new(false),
+            session_store: Cell::new(false),
+            session_pid: Cell::new(None),
+            session_started: Cell::new(None),
+            session_tick: RefCell::new(None),
+            session_token: Cell::new(0),
             active: Cell::new(false),
             screen: Cell::new(Screen::Home),
             previous: Cell::new(Screen::Home),
@@ -458,6 +482,15 @@ impl BigPicture {
             .exit
             .connect_clicked(move |_| upgrade(&weak, |bp| bp.deactivate()));
 
+        let weak = Rc::downgrade(self);
+        self.launch_overlay
+            .cancel_button()
+            .connect_clicked(move |_| {
+                if let Some(bp) = weak.upgrade() {
+                    bp.cancel_launch();
+                }
+            });
+
         // Keyboard fallback: arrows, Enter, Escape and shortcuts. Events going
         // to a text field are left alone so typing never navigates.
         let key = gtk::EventControllerKey::new();
@@ -469,6 +502,15 @@ impl BigPicture {
             };
             if !bp.active.get() {
                 return glib::Propagation::Proceed;
+            }
+            if bp.session_hidden.get() {
+                return glib::Propagation::Stop;
+            }
+            if bp.launch_overlay.is_visible() || bp.session_game.borrow().is_some() {
+                if key == gtk::gdk::Key::Escape {
+                    bp.cancel_launch();
+                }
+                return glib::Propagation::Stop;
             }
             let editing = bp.text_input_focused();
             let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
@@ -564,6 +606,252 @@ impl BigPicture {
 
     pub(crate) fn toast(&self, message: &str) {
         self.page.add_toast(adw::Toast::new(message));
+    }
+
+    pub(crate) fn launch_game(self: &Rc<Self>, game_id: &str) {
+        let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
+            return;
+        };
+        if matches!(
+            self.ui.game_status(game_id),
+            GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
+        ) {
+            return;
+        }
+        let cover = self.ui.cover_path_for_game(&game, false);
+        let logo = self.asset_paths(game_id).logo;
+        let size = self.size.get();
+        let cover_w = ((size.home_w as f64 * 1.4).round() as i32).clamp(220, 420);
+        let cover_h = ((cover_w as f64 * 1.5).round() as i32).clamp(330, 630);
+        let store = matches!(game.launch_mode, LaunchMode::Steam | LaunchMode::Epic);
+        self.launch_overlay.show(
+            &game,
+            cover.as_deref(),
+            logo.as_deref(),
+            (cover_w, cover_h),
+            self.lang.get(),
+            self.reduce_motion(),
+        );
+        self.launch_overlay.set_cancel_visible(!store);
+        self.launch_overlay.set_cancel_sensitive(false);
+        *self.session_game.borrow_mut() = Some(game_id.to_string());
+        self.session_running.set(false);
+        self.session_hidden.set(false);
+        self.session_store.set(store);
+        self.session_pid.set(None);
+        self.session_started.set(Some(Instant::now()));
+        let token = self.session_token.get() + 1;
+        self.session_token.set(token);
+        self.start_session_tick();
+        self.schedule_session_timeout(token);
+        self.ui.launch_game(game_id);
+    }
+
+    pub(crate) fn launch_spawned(self: &Rc<Self>, game_id: &str, pid: Option<u32>) {
+        if self.session_game.borrow().as_deref() != Some(game_id) {
+            return;
+        }
+        self.session_pid.set(pid);
+        if !self.session_store.get() {
+            self.launch_overlay.set_cancel_sensitive(pid.is_some());
+        }
+    }
+
+    pub(crate) fn launch_failed(self: &Rc<Self>, game_id: &str) {
+        if self.session_game.borrow().as_deref() == Some(game_id) {
+            self.finish_session(game_id);
+        }
+    }
+
+    pub(crate) fn session_running(self: &Rc<Self>, game_id: &str) {
+        if self.session_game.borrow().as_deref() == Some(game_id) {
+            self.session_running.set(true);
+        }
+    }
+
+    pub(crate) fn session_exited(self: &Rc<Self>, game_id: &str) {
+        if self.session_game.borrow().as_deref() == Some(game_id) {
+            self.finish_session(game_id);
+        }
+    }
+
+    pub(crate) fn session_failed(self: &Rc<Self>, game_id: &str) {
+        if self.session_game.borrow().as_deref() == Some(game_id) {
+            self.finish_session(game_id);
+        }
+    }
+
+    pub(crate) fn cancel_launch(self: &Rc<Self>) {
+        let Some(game_id) = self.session_game.borrow().clone() else {
+            return;
+        };
+        if self.session_hidden.get() {
+            return;
+        }
+        // Store launches cannot be terminated safely: only dismiss the console
+        // overlay and let the store client finish its work.
+        if !self.session_store.get() {
+            let Some(pid) = self.session_pid.get() else {
+                return;
+            };
+            kill_process_group(pid);
+            self.ui.cancel_game_session(&game_id);
+        }
+        self.launch_overlay.hide(self.reduce_motion());
+        self.clear_session();
+    }
+
+    fn start_session_tick(self: &Rc<Self>) {
+        self.stop_session_tick();
+        let weak = Rc::downgrade(self);
+        let token = self.session_token.get();
+        let id = glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(bp) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if bp.session_token.get() != token
+                || bp.session_game.borrow().is_none()
+                || bp.session_hidden.get()
+            {
+                return glib::ControlFlow::Break;
+            }
+            let elapsed = bp
+                .session_started
+                .get()
+                .map(|at| at.elapsed())
+                .unwrap_or_default();
+            if bp.session_running.get() && elapsed >= Duration::from_millis(1800) {
+                bp.hide_for_game();
+                return glib::ControlFlow::Break;
+            }
+            if elapsed >= Duration::from_secs(8) {
+                bp.hide_for_game();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.session_tick.borrow_mut() = Some(id);
+    }
+
+    fn stop_session_tick(&self) {
+        if let Some(id) = self.session_tick.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// If a launch neither resolves nor fails within 30 s, restore the launcher
+    /// instead of leaving the user without a window.
+    fn schedule_session_timeout(self: &Rc<Self>, token: u64) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(30), move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.session_token.get() != token || bp.session_game.borrow().is_none() {
+                return;
+            }
+            if bp.session_running.get() {
+                return;
+            }
+            bp.abandon_session();
+        });
+    }
+
+    fn hide_for_game(self: &Rc<Self>) {
+        if self.session_hidden.replace(true) {
+            return;
+        }
+        self.stop_session_tick();
+        self.stop_ticks();
+        self.held.borrow_mut().clear();
+        self.repeat.borrow_mut().clear();
+        self.gamepads.drain();
+        self.ui.pause_animations();
+        // Minimize is ignored for fullscreen surfaces by some Wayland
+        // compositors; unmapping the launcher is the reliable way to bring the
+        // game forward. The fullscreen request is re-issued on restore.
+        self.ui.window.set_visible(false);
+    }
+
+    fn restore_window(self: &Rc<Self>) {
+        // Apply the fullscreen state while the surface is still unmapped: the
+        // compositor then maps it directly in fullscreen, which works on
+        // Wayland where a fullscreen request after mapping may be refused.
+        if self.active.get() {
+            self.ui.window.fullscreen();
+        }
+        self.ui.window.set_visible(true);
+        self.ui.window.present();
+        if self.active.get() {
+            self.start_ticks();
+            // Fullscreen can only be granted once the compositor gives the
+            // launcher focus again; try once more after the game window has
+            // released it.
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(350), move || {
+                if let Some(bp) = weak.upgrade()
+                    && bp.active.get()
+                {
+                    bp.ui.window.present();
+                    bp.ui.window.fullscreen();
+                }
+            });
+        }
+        self.ui.resume_animations();
+        self.gamepads.drain();
+    }
+
+    fn finish_session(self: &Rc<Self>, game_id: &str) {
+        if self.session_game.borrow().as_deref() != Some(game_id) {
+            return;
+        }
+        let hidden = self.session_hidden.get();
+        self.clear_session();
+        if hidden {
+            self.restore_window();
+        }
+        self.launch_overlay.hide(self.reduce_motion());
+        // Leave the user on the screen they launched from, with the same game
+        // selected and focused, so retrying or browsing is immediate.
+        self.home.set_selected_by_id(self, game_id);
+        match self.screen.get() {
+            Screen::Home => self.home.focus_selected(self),
+            Screen::Detail => self.detail.show(self, game_id),
+            Screen::Library | Screen::Favorites | Screen::Search => {
+                self.browser.set_selected_by_id(self, game_id);
+                self.browser.focus_selected(self);
+            }
+            Screen::Settings => {}
+        }
+    }
+
+    fn abandon_session(self: &Rc<Self>) {
+        let Some(game_id) = self.session_game.borrow().clone() else {
+            return;
+        };
+        let hidden = self.session_hidden.get();
+        self.clear_session();
+        if hidden {
+            self.restore_window();
+        }
+        self.launch_overlay.hide(self.reduce_motion());
+        self.toast(i18n::tr(self.lang.get(), "bp_launch_slow"));
+        match self.screen.get() {
+            Screen::Home => self.home.focus_selected(self),
+            Screen::Detail => self.detail.show(self, &game_id),
+            _ => {}
+        }
+    }
+
+    fn clear_session(&self) {
+        self.stop_session_tick();
+        self.session_token.set(self.session_token.get() + 1);
+        *self.session_game.borrow_mut() = None;
+        self.session_running.set(false);
+        self.session_hidden.set(false);
+        self.session_store.set(false);
+        self.session_pid.set(None);
+        self.session_started.set(None);
     }
 
     fn activate(self: &Rc<Self>) {
@@ -676,6 +964,10 @@ impl BigPicture {
     }
 
     fn input_tick(self: &Rc<Self>) {
+        if self.session_hidden.get() {
+            self.gamepads.drain();
+            return;
+        }
         for event in self.gamepads.poll() {
             self.handle_pad_event(event);
         }
@@ -698,6 +990,19 @@ impl BigPicture {
     }
 
     fn handle_pad_event(self: &Rc<Self>, event: PadEvent) {
+        if self.session_hidden.get() {
+            return;
+        }
+        if self.launch_overlay.is_visible() || self.session_game.borrow().is_some() {
+            if let PadEvent::Button {
+                button: Button::East | Button::Back,
+                pressed: true,
+            } = event
+            {
+                self.cancel_launch();
+            }
+            return;
+        }
         match event {
             PadEvent::Connected { name } => {
                 let mut controllers = self.controllers.borrow_mut();
@@ -1154,6 +1459,7 @@ impl BigPicture {
         self.home_blur_panel.set_size_request(panel_width, height);
         self.home_blur.set_size_request(panel_width, height);
         self.home_scrim.set_size_request(width, height);
+        self.launch_overlay.root.set_size_request(width, height);
     }
 
     fn apply_visual_settings(self: &Rc<Self>) {
@@ -1712,6 +2018,23 @@ fn apply_tier(root: &gtk::Overlay, tier: u8) {
 fn upgrade<F: FnOnce(&Rc<BigPicture>)>(weak: &std::rc::Weak<BigPicture>, f: F) {
     if let Some(bp) = weak.upgrade() {
         f(&bp);
+    }
+}
+
+/// Terminates a direct launch and its Proton/Wine children. Only used for
+/// non-store launches, which are spawned as their own process group.
+fn kill_process_group(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    // SAFETY: kill(2) only reads the integer arguments; the negative pid targets
+    // the process group created by `LaunchPlan::spawn` and does not touch memory.
+    let result = unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+    if result != 0 {
+        tracing::warn!(
+            "could not terminate launch group {pid}: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }
 

@@ -3,7 +3,7 @@ members = ["crates/launcherx-core", "crates/launcherx-gtk"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/xBh4ne/launcher-x"
@@ -17,6 +17,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "6.0"
 shlex = "1.3"
+libc = "0.2"
 ureq = "3.5"
 rust-ini = "0.21"
 clap = { version = "4.6", features = ["derive"] }
