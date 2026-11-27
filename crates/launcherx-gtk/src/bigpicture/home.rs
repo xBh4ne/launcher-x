@@ -706,8 +706,14 @@ impl Home {
     fn layout_card_title(&self, bp: &Rc<BigPicture>) {
         let size = bp.size.get();
         let card_bottom = RAIL_TOP + size.icon_size as f64 * ICON_FOCUS_SCALE + ICON_CARD_PADDING;
-        let label_h = self.card_title.measure(gtk::Orientation::Vertical, -1).1;
-        let top = (card_bottom - 20.0 - label_h as f64).max(0.0);
+        // `measure` includes the widget margins in this GTK version, and the
+        // margin we set last time is exactly what we are about to replace:
+        // subtracting it keeps the measured line height stable instead of
+        // oscillating between the text height and text + old margin.
+        let measured = self.card_title.measure(gtk::Orientation::Vertical, -1).1;
+        let margins = self.card_title.margin_top() + self.card_title.margin_bottom();
+        let label_h = (measured - margins).max(0) as f64;
+        let top = (card_bottom - 20.0 - label_h).max(0.0);
         self.card_title.set_margin_top(top.round() as i32);
         self.place_card_title();
     }
