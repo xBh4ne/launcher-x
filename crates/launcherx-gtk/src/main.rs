@@ -8,6 +8,7 @@ mod bigpicture;
 mod cover_index;
 mod cursors;
 mod dialogs;
+mod dynamic_theme;
 mod game_session;
 mod gamepad;
 mod jobs;

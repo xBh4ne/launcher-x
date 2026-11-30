@@ -2,10 +2,11 @@
 
 //! Background worker that resolves SteamGridDB heroes, logos and icons.
 //!
-//! Navigation can move faster than the network. The worker keeps only the
-//! latest pending request, so scrolling through the home strip never builds a
-//! queue of stale downloads. Completed assets are cached in core and delivered
-//! to the main loop as a `Job::Artwork`.
+//! Navigation can move faster than the network. Focused requests therefore
+//! keep only the latest one, so scrolling through the home strip never builds
+//! a queue of stale downloads. Automatic fetches for freshly imported games
+//! are marked as batch requests and are never dropped: they fill the asset
+//! cache in the background, long before Big Picture is opened.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -15,11 +16,24 @@ use launcherx_core::model::Game;
 
 use crate::jobs::Job;
 
+#[derive(Clone)]
 struct Request {
-    game: Game,
+    games: Vec<Game>,
     api_key: String,
+    coalesce: bool,
 }
 
+/// Keeps focused navigation requests cheap without losing background work.
+fn queue_requests(mut pending: Vec<Request>, incoming: Request) -> Vec<Request> {
+    if incoming.coalesce && pending.last().is_some_and(|previous| previous.coalesce) {
+        *pending.last_mut().expect("checked above") = incoming;
+    } else {
+        pending.push(incoming);
+    }
+    pending
+}
+
+#[derive(Clone)]
 pub struct ArtworkFetcher {
     tx: Sender<Request>,
 }
@@ -32,32 +46,37 @@ impl ArtworkFetcher {
             .spawn(move || {
                 let mut cache = ArtworkCache::open(&index);
                 loop {
-                    let Ok(mut request) = rx.recv() else {
+                    let Ok(first) = rx.recv() else {
                         return;
                     };
+                    let mut pending = vec![first];
                     while let Ok(newer) = rx.try_recv() {
-                        request = newer;
+                        pending = queue_requests(pending, newer);
                     }
-                    let paths = fetch_artwork(
-                        &request.game,
-                        &request.api_key,
-                        &artwork_root,
-                        &mut cache,
-                        false,
-                    );
-                    if let Some(logo) = paths.logo.as_deref() {
-                        trim_logo(logo);
-                    }
-                    let error = paths.is_empty().then(|| "no artwork found".to_string());
-                    if jobs
-                        .send(Job::Artwork {
-                            game_id: request.game.id,
-                            paths,
-                            error,
-                        })
-                        .is_err()
-                    {
-                        return;
+                    for request in pending {
+                        for game in request.games {
+                            let paths = fetch_artwork(
+                                &game,
+                                &request.api_key,
+                                &artwork_root,
+                                &mut cache,
+                                false,
+                            );
+                            if let Some(logo) = paths.logo.as_deref() {
+                                trim_logo(logo);
+                            }
+                            let error = paths.is_empty().then(|| "no artwork found".to_string());
+                            if jobs
+                                .send(Job::Artwork {
+                                    game_id: game.id,
+                                    paths,
+                                    error,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
                     }
                 }
             })
@@ -65,10 +84,27 @@ impl ArtworkFetcher {
         Self { tx }
     }
 
+    /// A focused request from Big Picture navigation: superseded by a newer
+    /// focus change without wasting network work.
     pub fn request(&self, game: &Game, api_key: &str) {
         let _ = self.tx.send(Request {
-            game: game.clone(),
+            games: vec![game.clone()],
             api_key: api_key.to_string(),
+            coalesce: true,
+        });
+    }
+
+    /// Background requests for newly imported games. Every game is processed;
+    /// games whose assets are already cached are skipped by the core cache.
+    pub fn request_batch(&self, games: Vec<Game>, api_key: &str) {
+        if games.is_empty() {
+            return;
+        }
+        tracing::debug!("queued {} game(s) for background artwork", games.len());
+        let _ = self.tx.send(Request {
+            games,
+            api_key: api_key.to_string(),
+            coalesce: false,
         });
     }
 }
@@ -116,5 +152,47 @@ fn trim_logo(path: &Path) {
         let _ = std::fs::remove_file(&tmp);
     } else {
         tracing::debug!("trimmed logo {}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcherx_core::model::{LaunchMode, Source};
+
+    fn focused(name: &str) -> Request {
+        Request {
+            games: vec![Game::new(name, name, Source::Local, LaunchMode::Umu)],
+            api_key: "key".into(),
+            coalesce: true,
+        }
+    }
+
+    fn batch(names: &[&str]) -> Request {
+        Request {
+            games: names
+                .iter()
+                .map(|name| Game::new(*name, *name, Source::Local, LaunchMode::Umu))
+                .collect(),
+            api_key: "key".into(),
+            coalesce: false,
+        }
+    }
+
+    #[test]
+    fn focused_requests_coalesce_to_the_latest() {
+        let pending = queue_requests(vec![focused("old")], focused("new"));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].games[0].id, "new");
+    }
+
+    #[test]
+    fn automatic_batches_are_never_dropped() {
+        let pending = queue_requests(vec![focused("nav")], batch(&["a", "b"]));
+        let pending = queue_requests(pending, focused("later"));
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0].games[0].id, "nav");
+        assert_eq!(pending[1].games.len(), 2);
+        assert_eq!(pending[2].games[0].id, "later");
     }
 }

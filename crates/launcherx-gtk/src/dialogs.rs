@@ -694,7 +694,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             let _ = sources.save();
             let game = ui.state.borrow().library.game(&id).cloned();
             if let Some(game) = game {
-                ui.start_cover_download(vec![game], true);
+                ui.start_cover_download(vec![game], true, false);
             }
         });
     }
@@ -894,7 +894,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 if sources.is_manual(&game_id) {
                     ui.toast(i18n::tr(ui.lang(), "manual_cover_kept"));
                 } else {
-                    ui.start_cover_download(vec![game], true);
+                    ui.start_cover_download(vec![game], true, false);
                 }
             }
         }
@@ -1804,6 +1804,7 @@ pub fn open_settings(ui: Rc<Ui>) {
                     let paths = state.settings.local_library_dirs.clone();
                     drop(state);
                     rebuild_folder_rows(&group, &paths, ui.clone());
+                    ui.setup_monitors();
                     ui.start_scan();
                 }
             },
@@ -2104,7 +2105,7 @@ pub fn open_settings(ui: Rc<Ui>) {
                 .filter(|game| !game.has_valid_cover())
                 .cloned()
                 .collect();
-            ui.start_cover_download(games, true);
+            ui.start_cover_download(games, true, false);
             ui.toast("Retrying covers…");
         });
     }
@@ -2210,6 +2211,7 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
             if let Some(group) = group_weak.upgrade() {
                 rebuild_folder_rows(&group, &paths, ui.clone());
             }
+            ui.setup_monitors();
             ui.rebuild();
         });
         group.add(&row);

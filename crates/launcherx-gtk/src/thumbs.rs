@@ -66,7 +66,7 @@ impl ThumbPool {
                             // The UI dropped the pool: stop the worker.
                             return;
                         };
-                        let (path, color) = ensure_thumbnail(
+                        let path = ensure_thumbnail(
                             &cache_dir,
                             &request.source,
                             request.width,
@@ -82,7 +82,6 @@ impl ThumbPool {
                             target: request.target,
                             generation: request.generation,
                             path,
-                            color,
                         });
                     }
                 })
@@ -111,14 +110,10 @@ impl ThumbPool {
 
 /// Returns a cache path for the given cover and size, generating it when
 /// needed. `None` means the caller should fall back to the original file.
-fn ensure_thumbnail(
-    cache_dir: &Path,
-    source: &Path,
-    width: u32,
-    height: u32,
-) -> (Option<PathBuf>, Option<u32>) {
+fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) -> Option<PathBuf> {
     let Ok(meta) = fs::metadata(source) else {
-        return (None, None);
+        tracing::warn!("cover not found: {}", source.display());
+        return None;
     };
     let source_len = meta.len();
     let source_mtime = meta
@@ -139,24 +134,27 @@ fn ensure_thumbnail(
     };
     for extension in ["jpg", "png"] {
         if let Some(path) = find_cached(extension) {
-            let color = accent_from_file(&path);
-            return (Some(path), color);
+            return Some(path);
         }
     }
 
-    let Ok(image) = image::ImageReader::open(source)
+    let image = match image::ImageReader::open(source)
         .and_then(|reader| reader.with_guessed_format())
         .and_then(|reader| reader.decode().ok().ok_or(std::io::Error::other("decode")))
-    else {
-        return (None, None);
+    {
+        Ok(image) => image,
+        Err(error) => {
+            tracing::warn!("cover decode failed for {}: {error}", source.display());
+            return None;
+        }
     };
-    let color = accent_from_image(&image);
-    // Never enlarge: small covers keep their own resolution.
-    if image.width() <= width && image.height() <= height {
-        return (Some(source.to_path_buf()), color);
-    }
-    // Preserve the aspect ratio and let GtkPicture crop with ContentFit::Cover.
-    let ratio = (width as f64 / image.width() as f64).min(height as f64 / image.height() as f64);
+    // Always hand GtkPicture a decoded, static file. Returning the original
+    // for small images also returned animated WebP/GIF files, which GtkPicture
+    // cannot render: it silently substitutes a broken-image icon instead.
+    // Never enlarge, though: small covers keep their own resolution.
+    let ratio = (width as f64 / image.width() as f64)
+        .min(height as f64 / image.height() as f64)
+        .min(1.0);
     let target_width = (image.width() as f64 * ratio).round().max(1.0) as u32;
     let target_height = (image.height() as f64 * ratio).round().max(1.0) as u32;
     let thumbnail = image.resize(
@@ -176,10 +174,10 @@ fn ensure_thumbnail(
         thumbnail.write_to(&mut bytes, ImageFormat::Png)
     };
     if encoded.is_err() {
-        return (None, None);
+        return None;
     }
     if fs::create_dir_all(dir).is_err() {
-        return (None, None);
+        return None;
     }
     let path = dir.join(format!("{prefix}-{width}x{height}.{extension}"));
     let tmp = dir.join(format!(
@@ -189,52 +187,14 @@ fn ensure_thumbnail(
     ));
     if fs::write(&tmp, bytes.into_inner()).is_err() {
         let _ = fs::remove_file(&tmp);
-        return (None, None);
+        return None;
     }
     if fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
-        return (None, None);
-    }
-    remove_stale(dir, &path_hash, width, height, &path);
-    (Some(path), color)
-}
-
-/// Average cover colour lifted toward white, used by the focus outline.
-fn accent_from_image(image: &image::DynamicImage) -> Option<u32> {
-    let small = image
-        .resize_exact(24, 36, image::imageops::FilterType::Triangle)
-        .to_rgb8();
-    let (width, height) = small.dimensions();
-    if width == 0 || height == 0 {
         return None;
     }
-    let mut sums = [0u64; 3];
-    for (_, _, pixel) in small.enumerate_pixels() {
-        for channel in 0..3 {
-            sums[channel] += pixel[channel] as u64;
-        }
-    }
-    let count = (width * height).max(1) as u64;
-    let mut rgb = [0u8; 3];
-    for channel in 0..3 {
-        let average = sums[channel] as f64 / count as f64;
-        // Lift dark artwork so the thin outline stays readable without losing
-        // the cover's hue.
-        rgb[channel] = (average + (255.0 - average) * 0.42)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-    Some(((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32)
-}
-
-fn accent_from_file(path: &Path) -> Option<u32> {
-    let image = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
-    accent_from_image(&image)
+    remove_stale(dir, &path_hash, width, height, &path);
+    Some(path)
 }
 
 /// Drops thumbnails generated from an older version of the same cover (the
@@ -274,30 +234,30 @@ mod tests {
         write_cover(&source, 600, 900);
         let cache = dir.path().join("cache");
 
-        let first = ensure_thumbnail(&cache, &source, 180, 270)
-            .0
-            .expect("thumbnail");
+        let first = ensure_thumbnail(&cache, &source, 180, 270).expect("thumbnail");
         assert!(first.starts_with(&cache));
         assert!(first.is_file());
         let size = image::image_dimensions(&first).unwrap();
         assert!(size.0 <= 180 && size.1 <= 270);
 
-        let second = ensure_thumbnail(&cache, &source, 180, 270)
-            .0
-            .expect("cached thumbnail");
+        let second = ensure_thumbnail(&cache, &source, 180, 270).expect("cached thumbnail");
         assert_eq!(first, second);
     }
 
     #[test]
-    fn small_covers_are_used_directly() {
+    fn small_covers_still_get_a_static_thumbnail() {
+        // A source smaller than the requested size must not be passed through
+        // unchanged: animated WebP/GIF files would reach GtkPicture, which
+        // replaces them with a broken-image icon.
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("small.png");
         write_cover(&source, 120, 180);
         let cache = dir.path().join("cache");
-        let thumb = ensure_thumbnail(&cache, &source, 180, 270)
-            .0
-            .expect("thumbnail");
-        assert_eq!(thumb, source);
-        assert!(!cache.exists());
+        let thumb = ensure_thumbnail(&cache, &source, 180, 270).expect("thumbnail");
+        assert!(thumb.starts_with(&cache));
+        assert!(thumb.is_file());
+        let size = image::image_dimensions(&thumb).unwrap();
+        assert!(size.0 <= 120 && size.1 <= 180);
+        assert_eq!(thumb, ensure_thumbnail(&cache, &source, 180, 270).unwrap());
     }
 }

@@ -20,6 +20,7 @@ use image::{DynamicImage, RgbImage};
 
 use launcherx_core::util::fnv1a_hex;
 
+use crate::dynamic_theme::Palette;
 use crate::jobs::Job;
 
 const BACKDROP_WIDTH: u32 = 480;
@@ -32,7 +33,7 @@ const RENDER_VERSION: u32 = 4;
 const CACHE_BUDGET: u64 = 192 * 1024 * 1024;
 
 /// Bump when the Home blur rendering changes.
-const HOME_BLUR_VERSION: u32 = 5;
+const HOME_BLUR_VERSION: u32 = 7;
 
 #[derive(Debug)]
 struct Request {
@@ -101,11 +102,15 @@ fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Req
                         generation: request.generation,
                         path: ensure_home_blur(&cache_dir, &request.source),
                     },
-                    Kind::Palette => Job::CoverColors {
-                        game_id: request.game_id,
-                        generation: request.generation,
-                        colors: cover_colors(&request.source),
-                    },
+                    Kind::Palette => {
+                        let (colors, palette) = cover_theme(&request.source);
+                        Job::CoverColors {
+                            game_id: request.game_id,
+                            generation: request.generation,
+                            colors,
+                            palette,
+                        }
+                    }
                 };
                 if jobs.send(job).is_err() {
                     return;
@@ -202,15 +207,26 @@ pub fn prune(cache_dir: &Path) {
     }
 }
 
+/// Decodes a cover once and derives both the Library gradient and the
+/// per-game Big Picture palette. This runs on the palette worker.
+fn cover_theme(source: &Path) -> (Option<(u32, u32)>, Option<Palette>) {
+    let Ok(reader) = image::ImageReader::open(source) else {
+        return (None, None);
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return (None, None);
+    };
+    let Ok(image) = reader.decode() else {
+        return (None, None);
+    };
+    let colors = cover_colors(&image);
+    let palette = Palette::from_image(&image);
+    (colors, palette)
+}
+
 /// Average colour of the top and bottom thirds of a cover, as `0xRRGGBB`.
 /// Library uses them for a flat two-stop gradient instead of the blurred cover.
-fn cover_colors(source: &Path) -> Option<(u32, u32)> {
-    let image = image::ImageReader::open(source)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
+fn cover_colors(image: &DynamicImage) -> Option<(u32, u32)> {
     let small = image.resize_exact(32, 48, FilterType::Triangle).to_rgb8();
     let (width, height) = small.dimensions();
     if width == 0 || height == 0 {
@@ -317,16 +333,27 @@ fn ensure_home_blur(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
         .decode()
         .ok()?;
     let blurred = render(&image)?;
-    let mut rgba = DynamicImage::ImageRgb8(blurred).to_rgba8();
-    // The sheet is a portrait crop of a 16:9 image, so only the central ~46%
-    // of the source width is visible. Finish the fade before that crop edge.
-    const FADE_START: f64 = 0.52;
-    const FADE_END: f64 = 0.74;
+    // The frosted sheet must show the *same* region the sharp hero shows under
+    // it: the left part of the artwork. Re-cropping the centre (as it used to)
+    // made the blur look like a clone of another part of the image. Crop the
+    // left sheet here, then fade its right edge into the hero.
+    const SHEET_FRACTION: f64 = 0.58;
+    // Long, eased dissolve: a short linear ramp read as a visible seam between
+    // the frosted sheet and the sharp hero.
+    const FADE_START: f64 = 0.46;
+    const FADE_END: f64 = 0.98;
+    let sheet_w =
+        ((blurred.width() as f64 * SHEET_FRACTION).round() as u32).clamp(1, blurred.width());
+    let sheet = image::imageops::crop_imm(&blurred, 0, 0, sheet_w, blurred.height()).to_image();
+    let mut rgba = DynamicImage::ImageRgb8(sheet).to_rgba8();
     let width = rgba.width().max(1) as f64;
     for (x, _y, pixel) in rgba.enumerate_pixels_mut() {
         let position = x as f64 / width;
         if position > FADE_START {
-            let alpha = ((FADE_END - position) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
+            let t = ((FADE_END - position) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
+            // smoothstep: soft start and end, no hard edge where the sheet meets
+            // the sharp artwork.
+            let alpha = t * t * (3.0 - 2.0 * t);
             pixel[3] = (pixel[3] as f64 * alpha).round() as u8;
         }
     }

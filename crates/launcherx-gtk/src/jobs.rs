@@ -87,7 +87,6 @@ pub enum Job {
         target: CoverTarget,
         generation: u64,
         path: Option<PathBuf>,
-        color: Option<u32>,
     },
     /// An animation worker exited and released its frame budget slot.
     AnimationEnded { token: u64 },
@@ -109,11 +108,12 @@ pub enum Job {
         generation: u64,
         path: Option<PathBuf>,
     },
-    /// Two colours sampled from a cover for the flat Library backdrop.
+    /// Two colours sampled from a cover plus the per-game Big Picture palette.
     CoverColors {
         game_id: String,
         generation: u64,
         colors: Option<(u32, u32)>,
+        palette: Option<crate::dynamic_theme::Palette>,
     },
     /// SteamGridDB hero/logo/icon assets were resolved (or failed).
     Artwork {

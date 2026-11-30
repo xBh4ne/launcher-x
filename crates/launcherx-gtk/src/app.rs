@@ -28,6 +28,7 @@ use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
 use launcherx_core::util::{self, ProcessRoot};
 
 use crate::animated;
+use crate::artwork_fetch::ArtworkFetcher;
 use crate::bigpicture::{self, BigPicture};
 use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
@@ -220,7 +221,15 @@ pub struct Ui {
     pub cover_progress_source: gtk::Label,
     pub cover_cancel_button: gtk::Button,
     cover_running: Cell<bool>,
+    /// Automatic cover searches stay quiet: they must not steal the progress
+    /// panel or show a summary while the user is just adding games.
+    cover_quiet: Cell<bool>,
+    /// Scans that arrive while another update runs are replayed afterwards.
+    pending_auto_covers: RefCell<Vec<Game>>,
     cover_cancel: RefCell<Arc<AtomicBool>>,
+    /// Single asset worker, shared with Big Picture so newly imported games
+    /// get heroes/logos/icons even before the console view is opened.
+    pub(crate) artwork_fetcher: ArtworkFetcher,
     exe_prompt_queue: RefCell<Vec<String>>,
     exe_prompt_open: Cell<bool>,
     pub editor_cover_rows:
@@ -600,11 +609,12 @@ pub fn activate(
 
     let overlay = adw::ToastOverlay::new();
     overlay.set_child(Some(&toolbar));
+    // Same simple fade as every Big Picture screen change.
     let app_stack = gtk::Stack::builder()
         .hexpand(true)
         .vexpand(true)
         .transition_type(gtk::StackTransitionType::Crossfade)
-        .transition_duration(140)
+        .transition_duration(240)
         .build();
     app_stack.add_named(&overlay, Some("desktop"));
     window.set_content(Some(&app_stack));
@@ -613,6 +623,8 @@ pub fn activate(
     let cover_index = CoverIndex::scan(&dirs.covers_dir());
     let thumbs = thumbs::ThumbPool::start(dirs.cover_thumbs_dir(), tx.clone());
     let anim_cache_dir = dirs.animation_cache_dir();
+    let artwork_fetcher =
+        ArtworkFetcher::start(dirs.artwork_index_file(), dirs.artwork_dir(), tx.clone());
     let ui = Rc::new(Ui {
         state: RefCell::new(state),
         window,
@@ -647,7 +659,10 @@ pub fn activate(
         cover_progress_source,
         cover_cancel_button,
         cover_running: Cell::new(false),
+        cover_quiet: Cell::new(false),
+        pending_auto_covers: RefCell::new(Vec::new()),
         cover_cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
+        artwork_fetcher,
         exe_prompt_queue: RefCell::new(Vec::new()),
         exe_prompt_open: Cell::new(false),
         editor_cover_rows: RefCell::new(std::collections::HashMap::new()),
@@ -836,6 +851,11 @@ impl Ui {
             .get(id)
             .map(|tracked| tracked.status)
             .unwrap_or(GameStatus::Idle)
+    }
+
+    /// True while any game process is still tracked by the launcher.
+    pub fn has_running_game(&self) -> bool {
+        !self.state.borrow().running.is_empty()
     }
 
     pub(crate) fn cover_path_for_game(&self, game: &Game, animated: bool) -> Option<PathBuf> {
@@ -2170,7 +2190,21 @@ impl Ui {
         let mut paths = Vec::new();
         {
             let state = self.state.borrow();
-            paths.extend(state.settings.local_library_dirs.clone());
+            for root in &state.settings.local_library_dirs {
+                if !root.is_dir() {
+                    continue;
+                }
+                paths.push(root.clone());
+                // A game folder is often copied in stages: watch its children
+                // too, so the executable arriving later still triggers a scan.
+                if let Ok(entries) = std::fs::read_dir(root) {
+                    for entry in entries.flatten() {
+                        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                            paths.push(entry.path());
+                        }
+                    }
+                }
+            }
             for root in launcherx_core::import::steam::steam_roots() {
                 let steamapps = root.join("steamapps");
                 if steamapps.is_dir() {
@@ -2183,6 +2217,8 @@ impl Ui {
                 paths.push(home.join(".local/share/com.epicgames.eglv2"));
             }
         }
+        paths.sort();
+        paths.dedup();
 
         let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         let mut monitors = Vec::new();
@@ -2279,17 +2315,24 @@ impl Ui {
         });
     }
 
-    pub fn start_cover_download(self: &Rc<Self>, games: Vec<Game>, force: bool) {
+    pub fn start_cover_download(self: &Rc<Self>, games: Vec<Game>, force: bool, quiet: bool) {
         if self.cover_running.get() {
-            self.toast(i18n::tr(self.lang(), "cover_update_running"));
+            if quiet {
+                // A manual update is already using the worker. Replay these
+                // games as soon as it finishes instead of showing a toast.
+                self.pending_auto_covers.borrow_mut().extend(games);
+            } else {
+                self.toast(i18n::tr(self.lang(), "cover_update_running"));
+            }
             return;
         }
-        let (dirs, configs, fallback) = {
+        let (dirs, configs, fallback, grid) = {
             let state = self.state.borrow();
             (
                 state.dirs.clone(),
                 state.settings.providers.clone(),
                 state.settings.cover_fallback,
+                state.settings.cover_type.grid_type(),
             )
         };
         let sources_path = launcherx_core::cover_sources::sources_file(&dirs);
@@ -2302,37 +2345,61 @@ impl Ui {
             .filter(|game| sources.should_query(&game.id, force, now))
             .collect();
         if games.is_empty() {
-            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            if !quiet {
+                self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            }
             return;
         }
         let providers_ready = configs
             .iter()
             .any(|config| config.enabled && config.has_credentials());
         if !providers_ready && games.iter().all(|game| game.cover_url.is_none()) {
-            self.toast(i18n::tr(self.lang(), "cover_no_providers"));
+            if !quiet {
+                self.toast(i18n::tr(self.lang(), "cover_no_providers"));
+            }
             return;
         }
 
         let total = games.len();
+        self.cover_quiet.set(quiet);
         self.cover_running.set(true);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cover_cancel.replace(cancel.clone());
-        self.cover_cancel_button.set_sensitive(true);
-        self.cover_progress.set_reveal_child(true);
-        self.update_cover_progress(&CoverProgress {
-            done: 0,
-            total,
-            found: 0,
-            not_found: 0,
-            errors: 0,
-            current_game: None,
-            current_provider: None,
-            phase: CoverPhase::Searching,
-        });
+        if !quiet {
+            self.cover_cancel_button.set_sensitive(true);
+            self.cover_progress.set_reveal_child(true);
+            self.update_cover_progress(&CoverProgress {
+                done: 0,
+                total,
+                found: 0,
+                not_found: 0,
+                errors: 0,
+                current_game: None,
+                current_provider: None,
+                phase: CoverPhase::Searching,
+            });
+        }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            run_cover_update(games, dirs, configs, fallback, cancel, tx);
+            run_cover_update(games, dirs, configs, fallback, grid, cancel, tx);
         });
+    }
+
+    /// Called after a scan merges freshly discovered games. Both the cover
+    /// providers and the Big Picture asset worker are filled in the background
+    /// with the user's current settings; no dialog is disturbed.
+    fn auto_fetch_new_games(self: &Rc<Self>, games: Vec<Game>) {
+        if games.is_empty() {
+            return;
+        }
+        tracing::info!(
+            "fetching covers and Big Picture assets for {} new game(s)",
+            games.len()
+        );
+        if let Some(key) = self.state.borrow().settings.sgdb_key() {
+            self.artwork_fetcher.request_batch(games.clone(), &key);
+        }
+        self.start_cover_download(games, false, true);
     }
 
     pub fn launch_game(&self, game_id: &str) {
@@ -2447,6 +2514,12 @@ impl Ui {
         match job {
             Job::Scanned(report) => {
                 let mut state = self.state.borrow_mut();
+                let before: HashSet<String> = state
+                    .library
+                    .games()
+                    .iter()
+                    .map(|game| game.id.clone())
+                    .collect();
                 let stats = state.library.upsert_imported(report.games);
                 let roots = state.settings.local_library_dirs.clone();
                 let removed = if state.settings.scan_local {
@@ -2471,6 +2544,7 @@ impl Ui {
                 for id in tool_ids {
                     state.library.remove(&id);
                 }
+                let added = games_added_by(&before, state.library.games().iter());
                 if let Err(error) = state.library.save() {
                     tracing::error!("could not save library: {error}");
                 }
@@ -2506,6 +2580,11 @@ impl Ui {
                     .map(|game| game.id.clone())
                     .collect();
                 self.queue_executable_prompts(pending);
+                // New games must not wait for a manual "Update covers": fetch
+                // their art and Big Picture assets on the existing workers,
+                // then watch their folders in case files arrive in stages.
+                self.setup_monitors();
+                self.auto_fetch_new_games(added);
             }
             Job::Message(message) => self.toast(&message),
             Job::CoverFrame(frame) => {
@@ -2540,8 +2619,7 @@ impl Ui {
                 target,
                 generation,
                 path,
-                color,
-            } => self.apply_thumbnail(target, generation, path, color),
+            } => self.apply_thumbnail(target, generation, path),
             Job::AnimationReady { token } => {
                 let key = {
                     let mut scheduler = self.animations.borrow_mut();
@@ -2653,9 +2731,10 @@ impl Ui {
                 game_id,
                 generation,
                 colors,
+                palette,
             } => {
                 if let Some(bp) = self.big_picture() {
-                    bp.apply_cover_colors(&game_id, generation, colors);
+                    bp.apply_cover_colors(&game_id, generation, colors, palette);
                 }
             }
             Job::Artwork {
@@ -2667,12 +2746,25 @@ impl Ui {
                     bp.apply_artwork(&game_id, paths, error);
                 }
             }
-            Job::CoverProgress(progress) => self.update_cover_progress(&progress),
+            Job::CoverProgress(progress) => {
+                if !self.cover_quiet.get() {
+                    self.update_cover_progress(&progress);
+                }
+            }
             Job::CoverSummary(summary) => {
+                let quiet = self.cover_quiet.replace(false);
                 self.cover_running.set(false);
                 self.cover_cancel_button.set_sensitive(true);
+                // Always collapse the progress panel: a quiet run must never
+                // leave a stale "searching" bar from an earlier update.
                 self.cover_progress.set_reveal_child(false);
-                self.show_cover_summary(&summary);
+                if !quiet {
+                    self.show_cover_summary(&summary);
+                }
+                let pending = std::mem::take(&mut *self.pending_auto_covers.borrow_mut());
+                if !pending.is_empty() {
+                    self.auto_fetch_new_games(pending);
+                }
             }
             Job::Launched {
                 game_id,
@@ -2790,7 +2882,6 @@ impl Ui {
         target: CoverTarget,
         generation: u64,
         path: Option<PathBuf>,
-        color: Option<u32>,
     ) {
         match target {
             CoverTarget::Grid(id) => {
@@ -2828,7 +2919,7 @@ impl Ui {
             }
             CoverTarget::BigPicture(id) => {
                 if let Some(bp) = self.big_picture() {
-                    bigpicture::apply_thumbnail(&bp, &id, generation, path, color);
+                    bigpicture::apply_thumbnail(&bp, &id, generation, path);
                 }
             }
         }
@@ -2861,7 +2952,7 @@ impl Ui {
             };
             self.toast(&message);
         }
-        self.start_cover_download(games, true);
+        self.start_cover_download(games, true, false);
     }
 
     fn show_cover_summary(self: &Rc<Self>, summary: &CoverSummary) {
@@ -2944,7 +3035,7 @@ impl Ui {
                     .filter_map(|id| state.library.game(id).cloned())
                     .collect()
             };
-            ui.start_cover_download(games, true);
+            ui.start_cover_download(games, true, false);
         });
         dialog.present(Some(&self.window));
     }
@@ -3012,11 +3103,24 @@ fn emit_cover_progress(
     }));
 }
 
+/// Games present after a scan that were not in the library before it.
+/// Used to fetch covers and Big Picture assets only for genuinely new games.
+fn games_added_by<'a>(
+    before: &HashSet<String>,
+    games: impl Iterator<Item = &'a Game>,
+) -> Vec<Game> {
+    games
+        .filter(|game| !before.contains(&game.id))
+        .cloned()
+        .collect()
+}
+
 fn run_cover_update(
     games: Vec<Game>,
     dirs: AppDirs,
     configs: Vec<launcherx_core::providers::ProviderConfig>,
     fallback: bool,
+    grid: launcherx_core::sgdb::GridType,
     cancel: Arc<AtomicBool>,
     tx: jobs::Sender,
 ) {
@@ -3066,8 +3170,13 @@ fn run_cover_update(
         let mut active_provider: Option<String> = None;
         emit_cover_progress(&tx, &tally, Some(&game.name), None, CoverPhase::Searching);
         let search_game = providers::cover_search_game(&game);
-        let result =
-            providers::fetch_with_fallback(&search_game, &configs, fallback, &cancel, |event| {
+        let result = providers::fetch_with_fallback_for_grid(
+            &search_game,
+            &configs,
+            fallback,
+            &cancel,
+            grid,
+            |event| {
                 if let ProviderEvent::Started(kind) = event {
                     active_provider = Some(kind.label().to_string());
                     emit_cover_progress(
@@ -3078,7 +3187,8 @@ fn run_cover_update(
                         CoverPhase::Searching,
                     );
                 }
-            });
+            },
+        );
 
         // Stop before starting another download: cancellation must not launch
         // new work just because the previous request had already completed.
@@ -3296,4 +3406,20 @@ fn show_about(window: &adw::ApplicationWindow) {
     );
     cursors::apply_on_map(&dialog);
     dialog.present(Some(window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_only_returns_games_that_were_not_known_before() {
+        let old = Game::new("old", "Old", Source::Local, LaunchMode::Umu);
+        let fresh = Game::new("fresh", "Fresh", Source::Local, LaunchMode::Umu);
+        let before: HashSet<String> = [old.id.clone()].into_iter().collect();
+        let after = [old, fresh];
+        let added = games_added_by(&before, after.iter());
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].id, "fresh");
+    }
 }
