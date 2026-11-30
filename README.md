@@ -26,6 +26,26 @@ path.
 
 ## Media
 
+### Desktop
+
+<p align="center">
+  <img src="docs/screenshots/desktop-grid.jpg" width="49%" alt="Desktop grid">
+  <img src="docs/screenshots/desktop-list.jpg" width="49%" alt="Desktop list">
+  <br>
+  <sub><b>Grid</b>: Cartridges-style tiles and the category sidebar</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>List</b>: large covers and one-click play/edit actions</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
+  <img src="docs/screenshots/desktop-cover-picker.jpg" width="49%" alt="Cover picker">
+  <br>
+  <sub><b>Preferences</b>: engine, folders, sources and covers</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>Cover picker</b>: every provider, with source and resolution</sub>
+</p>
+
 ### Big Picture
 
 <p align="center">
@@ -50,26 +70,6 @@ path.
   <img src="docs/screenshots/big-picture-settings.jpg" width="49%" alt="Big Picture Settings">
   <br>
   <sub><b>Settings</b>: dynamic background, dimming, cover size and motion</sub>
-</p>
-
-### Desktop
-
-<p align="center">
-  <img src="docs/screenshots/desktop-grid.jpg" width="49%" alt="Desktop grid">
-  <img src="docs/screenshots/desktop-list.jpg" width="49%" alt="Desktop list">
-  <br>
-  <sub><b>Grid</b>: Cartridges-style tiles and the category sidebar</sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>List</b>: large covers and one-click play/edit actions</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
-  <img src="docs/screenshots/desktop-cover-picker.jpg" width="49%" alt="Cover picker">
-  <br>
-  <sub><b>Preferences</b>: engine, folders, sources and covers</sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>Cover picker</b>: every provider, with source and resolution</sub>
 </p>
 
 ## Features
@@ -144,6 +144,37 @@ path.
   variables, game folders, WINEPREFIX parent, import sources, online-fix
   behavior, covers (animated/static, size, refresh all), cover providers, and
   UI language (English/Italian, auto-detected from the system locale).
+
+## Performance
+
+These numbers come from the 1.0 release build on a 1920x1080 Wayland session
+(GTK 4.22, Libadwaita 1.9), measured with `/proc` sampling over 20 seconds
+after 40 seconds of settling. The launcher is event driven: when nothing is
+happening it does not poll.
+
+| Scenario | CPU | Main loop wakeups | RAM (RSS) | Startup |
+| --- | --- | --- | --- | --- |
+| Big Picture, settled Home | 0.0 % | 0 /s | ~212 MiB | ~240 ms |
+| Desktop grid, static covers | 0.0 % | 0 /s | ~143 MiB | ~60 ms |
+| Desktop grid, animated covers | ~11 % | ~680 /s | ~193 MiB | ~60 ms |
+| Game running (window hidden, playback paused) | ~0 % | 0 /s | stable | n/a |
+
+- Animated covers are the only idle load: the visible loops render at 30-50
+  fps and their frame timers account for the wakeups in that row. Static covers
+  and Big Picture settle at zero main loop wakeups.
+- The first seconds after start can wake the loop 2-4 times per second while
+  thumbnails, palettes and artwork arrive, then the process goes quiet.
+- 33 threads in Big Picture and 29 on the desktop, including worker pools that
+  sleep when idle.
+- Release binary: about 7.5 MB. AppImage: about 3.6 MB.
+- Startup: about 60 ms until the desktop window is ready with warm caches.
+  Big Picture takes about 240 ms because it waits for the compositor's
+  fullscreen round trip.
+
+Details, before/after tables and the measurement method are in
+[AUDIT.md](AUDIT.md); the repeatable sampler is
+[`scripts/measure.sh`](scripts/measure.sh). Results depend on the machine,
+drivers and library size.
 
 ## Requirements
 
@@ -317,6 +348,13 @@ locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` an
   `--appimage-extract-and-run` flag).
 - Changing the language requires restarting the app.
 - No game installation, update, uninstall or store account management.
+
+## AI assistance
+
+Generative AI and a coding agent helped build this project. They were used to
+speed up development; every design choice was made consciously, the code was
+reviewed and tested, and performance and visual details were measured before
+release. Read the full [AI assistance notice](AI_NOTICE.md).
 
 ## Credits
 
