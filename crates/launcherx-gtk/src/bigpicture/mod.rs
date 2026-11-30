@@ -298,8 +298,17 @@ pub(crate) struct BigPicture {
     held: RefCell<Vec<Direction>>,
     key_held: RefCell<Vec<Direction>>,
     repeat: RefCell<HashMap<Direction, Instant>>,
-    tick: RefCell<Option<glib::SourceId>>,
+    /// One-shot timer that drives held-direction repeats. It only exists while
+    /// a direction is actually held, so idle input costs no wakeups.
+    repeat_source: RefCell<Option<glib::SourceId>>,
+    /// Controller wakeup pipe source (event driven input).
+    tick: RefCell<Option<crate::wakeup::Watch>>,
+    /// Polling fallback used only when the wakeup pipe cannot be created.
+    input_timer: RefCell<Option<glib::SourceId>>,
+    /// Minute-aligned clock source.
     slow_tick: RefCell<Option<glib::SourceId>>,
+    /// Slow safety net (window size/content) kept far apart from idle.
+    guard_tick: RefCell<Option<glib::SourceId>>,
     last_width: Cell<i32>,
     was_fullscreen: Cell<bool>,
     color_scheme_before: Cell<adw::ColorScheme>,
@@ -616,8 +625,11 @@ impl BigPicture {
             held: RefCell::new(Vec::new()),
             key_held: RefCell::new(Vec::new()),
             repeat: RefCell::new(HashMap::new()),
+            repeat_source: RefCell::new(None),
             tick: RefCell::new(None),
+            input_timer: RefCell::new(None),
             slow_tick: RefCell::new(None),
+            guard_tick: RefCell::new(None),
             last_width: Cell::new(width),
             was_fullscreen: Cell::new(false),
             color_scheme_before: Cell::new(adw::ColorScheme::Default),
@@ -1155,21 +1167,48 @@ impl BigPicture {
 
     fn start_ticks(self: &Rc<Self>) {
         self.stop_ticks();
+        // Controller input is event driven: the reader threads wake the main
+        // loop through a self-pipe, so an idle launcher has no input polling
+        // timer at all. If the pipe could not be created, fall back to the
+        // previous 33 ms poll.
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+        match self.gamepads.watch(move || {
             let Some(bp) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
+                return false;
             };
             if !bp.active.get() {
-                return glib::ControlFlow::Break;
+                return false;
             }
+            bp.gamepads.clear_wakeup();
             bp.input_tick();
-            glib::ControlFlow::Continue
-        });
-        *self.tick.borrow_mut() = Some(id);
+            true
+        }) {
+            Some(watch) => {
+                *self.tick.borrow_mut() = Some(watch);
+            }
+            None => {
+                let weak = Rc::downgrade(self);
+                let id = glib::timeout_add_local(Duration::from_millis(33), move || {
+                    let Some(bp) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if !bp.active.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    bp.input_tick();
+                    glib::ControlFlow::Continue
+                });
+                *self.input_timer.borrow_mut() = Some(id);
+            }
+        }
 
+        // Clock: wake exactly once per minute instead of every 450 ms.
+        self.schedule_clock();
+        // Safety net far apart from idle: catches a missed content generation,
+        // a monitor/resolution change that emits no window notification, and
+        // refreshes game statuses changed outside the job channel.
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local(Duration::from_millis(450), move || {
+        let id = glib::timeout_add_local(Duration::from_secs(15), move || {
             let Some(bp) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -1179,16 +1218,84 @@ impl BigPicture {
             bp.slow_tick();
             glib::ControlFlow::Continue
         });
-        *self.slow_tick.borrow_mut() = Some(id);
+        *self.guard_tick.borrow_mut() = Some(id);
     }
 
     fn stop_ticks(self: &Rc<Self>) {
-        if let Some(id) = self.tick.borrow_mut().take() {
+        // Dropping the watch removes the fd source.
+        self.tick.borrow_mut().take();
+        if let Some(id) = self.input_timer.borrow_mut().take() {
             id.remove();
         }
         if let Some(id) = self.slow_tick.borrow_mut().take() {
             id.remove();
         }
+        if let Some(id) = self.guard_tick.borrow_mut().take() {
+            id.remove();
+        }
+        if let Some(id) = self.repeat_source.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// Schedules the clock update on the next minute boundary and repeats it
+    /// every minute while Big Picture is active.
+    fn schedule_clock(self: &Rc<Self>) {
+        if let Some(id) = self.slow_tick.borrow_mut().take() {
+            id.remove();
+        }
+        let now = glib::DateTime::now_local().ok();
+        let delay = now
+            .as_ref()
+            .map(|now| {
+                let seconds = now.second() as u64;
+                let micros = now.microsecond() as u64;
+                let remaining = (60 - seconds.min(59)) * 1000;
+                Duration::from_millis(remaining.saturating_sub(micros / 1000).max(250))
+            })
+            .unwrap_or(Duration::from_secs(60));
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(delay, move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            bp.slow_tick.borrow_mut().take();
+            if !bp.active.get() {
+                return;
+            }
+            bp.update_clock();
+            bp.schedule_clock();
+        });
+        *self.slow_tick.borrow_mut() = Some(id);
+    }
+
+    /// Runs (or re-arms) the held-direction repeat. Only active while a
+    /// direction is held, with the same 380 ms + 105 ms cadence as before.
+    fn schedule_repeat(self: &Rc<Self>, delay: Duration) {
+        if let Some(id) = self.repeat_source.borrow_mut().take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(delay, move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            bp.repeat_source.borrow_mut().take();
+            if !bp.active.get() {
+                return;
+            }
+            let direction = bp.held.borrow().last().copied();
+            let Some(direction) = direction else {
+                return;
+            };
+            if bp.search_open.get() {
+                bp.search.navigate(direction);
+            } else {
+                bp.navigate(direction);
+            }
+            bp.schedule_repeat(Duration::from_millis(105));
+        });
+        *self.repeat_source.borrow_mut() = Some(id);
     }
 
     fn input_tick(self: &Rc<Self>) {
@@ -1198,26 +1305,6 @@ impl BigPicture {
         }
         for event in self.gamepads.poll() {
             self.handle_pad_event(event);
-        }
-        let now = Instant::now();
-        let repeat = {
-            let held = self.held.borrow();
-            held.last().copied().filter(|direction| {
-                self.repeat
-                    .borrow()
-                    .get(direction)
-                    .is_some_and(|at| now >= *at)
-            })
-        };
-        if let Some(direction) = repeat {
-            if self.search_open.get() {
-                self.search.navigate(direction);
-            } else {
-                self.navigate(direction);
-            }
-            self.repeat
-                .borrow_mut()
-                .insert(direction, now + Duration::from_millis(105));
         }
     }
 
@@ -1289,10 +1376,16 @@ impl BigPicture {
                     self.repeat
                         .borrow_mut()
                         .insert(direction, Instant::now() + Duration::from_millis(380));
+                    self.schedule_repeat(Duration::from_millis(380));
                     self.navigate(direction);
                 } else {
                     self.held.borrow_mut().retain(|item| *item != direction);
                     self.repeat.borrow_mut().remove(&direction);
+                    if self.held.borrow().is_empty()
+                        && let Some(id) = self.repeat_source.borrow_mut().take()
+                    {
+                        id.remove();
+                    }
                     self.navigation_released();
                 }
             }
@@ -1783,6 +1876,17 @@ impl BigPicture {
         self.topbar.library.set_active(screen == Screen::Library);
         self.topbar.search.set_active(screen == Screen::Search);
         self.topbar.settings.set_active(screen == Screen::Settings);
+    }
+
+    /// Called by `Ui::rebuild` while Big Picture is on screen. The visible
+    /// page is refreshed immediately instead of polling the content generation
+    /// from a periodic timer.
+    pub(crate) fn content_changed(self: &Rc<Self>) {
+        if !self.active.get() {
+            return;
+        }
+        self.seen_generation.set(self.ui.content_generation.get());
+        self.refresh_content();
     }
 
     pub(crate) fn refresh_content(self: &Rc<Self>) {

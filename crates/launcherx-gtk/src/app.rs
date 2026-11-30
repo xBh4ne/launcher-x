@@ -239,6 +239,8 @@ pub struct Ui {
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
     pub(crate) list_rows: RefCell<HashMap<String, ListRowHandle>>,
     rx: RefCell<Option<jobs::Receiver>>,
+    /// Cancels the job-channel async watch when the UI is dropped.
+    job_watch: RefCell<Option<crate::wakeup::Watch>>,
     /// Filter and sort state for the current rebuild.
     view: RefCell<HashMap<String, ViewEntry>>,
     cover_index: RefCell<CoverIndex>,
@@ -671,6 +673,7 @@ pub fn activate(
         tiles: RefCell::new(HashMap::new()),
         list_rows: RefCell::new(HashMap::new()),
         rx: RefCell::new(Some(rx)),
+        job_watch: RefCell::new(None),
         view: RefCell::new(HashMap::new()),
         cover_index: RefCell::new(cover_index),
         pending_covers: RefCell::new(VecDeque::new()),
@@ -804,14 +807,33 @@ pub fn activate(
         }
     });
 
+    // Jobs wake the main loop through their self-pipe: an idle launcher no
+    // longer wakes up every 16 ms just to poll an empty channel. If the pipe
+    // could not be created, keep the old polling timer as a safe fallback.
     let weak = Rc::downgrade(&ui);
-    glib::timeout_add_local(Duration::from_millis(16), move || {
-        let Some(ui) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        ui.poll_jobs();
-        glib::ControlFlow::Continue
+    let watch = ui.rx.borrow().as_ref().and_then(|receiver| {
+        receiver.watch(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if let Some(receiver) = ui.rx.borrow().as_ref() {
+                receiver.clear_wakeup();
+            }
+            ui.poll_jobs();
+        })
     });
+    if watch.is_none() {
+        // No self-pipe (out of file descriptors): keep polling.
+        let weak = Rc::downgrade(&ui);
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(ui) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            ui.poll_jobs();
+            glib::ControlFlow::Continue
+        });
+    }
+    *ui.job_watch.borrow_mut() = watch;
 }
 
 impl Ui {
@@ -1159,9 +1181,13 @@ impl Ui {
         self.content_generation
             .set(self.content_generation.get() + 1);
         if self.defer_desktop.get() {
-            // Big Picture is on screen. Its own slow tick consumes the
-            // generation; building the hidden desktop now would waste CPU and
-            // memory. It is rebuilt once when the user leaves Big Picture.
+            // Big Picture is on screen. Rebuild its visible page directly
+            // instead of polling the generation from a timer; building the
+            // hidden desktop now would waste CPU and memory. It is rebuilt
+            // once when the user leaves Big Picture.
+            if let Some(bp) = self.big_picture() {
+                bp.content_changed();
+            }
             return;
         }
         let mode = self.state.borrow().settings.view_mode;
@@ -2495,19 +2521,31 @@ impl Ui {
     }
 
     fn poll_jobs(self: &Rc<Self>) {
-        let mut rx = self.rx.borrow_mut();
-        let Some(receiver) = rx.as_mut() else {
-            return;
-        };
-        // Animation frames and cover jobs must not be starved: draining a
-        // few per tick at 16ms keeps animations smooth without blocking the
-        // GTK main loop.
-        for _ in 0..32 {
-            match receiver.try_recv() {
-                Ok(job) => self.handle_job(job),
-                Err(_) => break,
+        {
+            let mut rx = self.rx.borrow_mut();
+            let Some(receiver) = rx.as_mut() else {
+                return;
+            };
+            // Animation frames and cover jobs must not be starved: handle a
+            // bounded batch per wakeup so the main loop reaches a frame, then
+            // continue from a short timeout if more jobs are already queued.
+            let mut budget = 32;
+            while budget > 0 {
+                match receiver.try_recv() {
+                    Ok(job) => {
+                        self.handle_job(job);
+                        budget -= 1;
+                    }
+                    Err(_) => return,
+                }
             }
         }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(1), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.poll_jobs();
+            }
+        });
     }
 
     fn handle_job(self: &Rc<Self>, job: Job) {

@@ -137,9 +137,85 @@ pub enum Job {
     Message(String),
 }
 
-pub type Sender = std::sync::mpsc::Sender<Job>;
-pub type Receiver = std::sync::mpsc::Receiver<Job>;
+/// Producer side of the job channel. Cloning shares the wakeup pipe.
+#[derive(Clone)]
+pub struct Sender {
+    tx: std::sync::mpsc::Sender<Job>,
+    wake: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+}
+
+/// Consumer side, drained by the main loop when the wakeup pipe is readable.
+pub struct Receiver {
+    rx: std::sync::mpsc::Receiver<Job>,
+    wakeup: Option<crate::wakeup::Wakeup>,
+}
+
+impl Sender {
+    /// Sends a job and wakes the main loop. The `mpsc` result is preserved so
+    /// callers keep their current error handling.
+    #[allow(clippy::result_large_err)]
+    pub fn send(&self, job: Job) -> Result<(), std::sync::mpsc::SendError<Job>> {
+        let result = self.tx.send(job);
+        if result.is_ok()
+            && let Some(wake) = &self.wake
+        {
+            crate::wakeup::write_byte(std::os::fd::AsRawFd::as_raw_fd(wake.as_ref()));
+        }
+        result
+    }
+}
+
+impl Receiver {
+    pub fn try_recv(&self) -> Result<Job, std::sync::mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    /// Blocking receive with timeout, used by tests that drive the monitor
+    /// directly.
+    #[cfg(test)]
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Job, std::sync::mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    /// Watches the wakeup pipe on the main loop. `None` when the pipe could
+    /// not be created and the caller must keep polling.
+    pub fn watch(&self, mut callback: impl FnMut() + 'static) -> Option<crate::wakeup::Watch> {
+        self.wakeup.as_ref().and_then(|wakeup| {
+            wakeup.watch(move || {
+                callback();
+                true
+            })
+        })
+    }
+
+    /// Discards pending wakeups. Call before draining `try_recv`.
+    pub fn clear_wakeup(&self) {
+        if let Some(wakeup) = &self.wakeup {
+            wakeup.clear();
+        }
+    }
+}
 
 pub fn channel() -> (Sender, Receiver) {
-    std::sync::mpsc::channel()
+    let (tx, rx) = std::sync::mpsc::channel();
+    match crate::wakeup::Wakeup::new() {
+        Some(wakeup) => {
+            let sender = Sender {
+                tx,
+                wake: Some(wakeup.writer()),
+            };
+            (
+                sender,
+                Receiver {
+                    rx,
+                    wakeup: Some(wakeup),
+                },
+            )
+        }
+        // Out of file descriptors: keep the channel and let the caller poll.
+        None => (Sender { tx, wake: None }, Receiver { rx, wakeup: None }),
+    }
 }

@@ -11,7 +11,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender as MpscSender, channel};
 use std::time::UNIX_EPOCH;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -21,7 +21,7 @@ use image::{DynamicImage, RgbImage};
 use launcherx_core::util::fnv1a_hex;
 
 use crate::dynamic_theme::Palette;
-use crate::jobs::Job;
+use crate::jobs::{Job, Sender};
 
 const BACKDROP_WIDTH: u32 = 480;
 const BACKDROP_HEIGHT: u32 = 270;
@@ -46,21 +46,21 @@ struct Request {
 /// the selection changes) and the results are cached, so one worker is enough
 /// and cannot starve the cover thumbnail pool.
 pub struct BackdropPool {
-    tx: Sender<Request>,
+    tx: MpscSender<Request>,
 }
 
 /// Same pipeline as [`BackdropPool`], but fed with the wide hero artwork. The
 /// Home screen shows the result through a glass sheet on the left, so the title
 /// and the Play pill sit on a soft, blurred ground.
 pub struct HomeBlurPool {
-    tx: Sender<Request>,
+    tx: MpscSender<Request>,
 }
 
 /// Extracts the two dominant colours of a cover for the flat Library backdrop.
 /// Covers are small, so this runs on its own coalescing worker and never blocks
 /// the UI thread.
 pub struct PalettePool {
-    tx: Sender<Request>,
+    tx: MpscSender<Request>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +70,7 @@ enum Kind {
     Palette,
 }
 
-fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Request> {
+fn spawn_worker(cache_dir: PathBuf, jobs: Sender, kind: Kind) -> MpscSender<Request> {
     let (tx, rx) = channel::<Request>();
     let name = match kind {
         Kind::Backdrop => "launcherx-backdrop",
@@ -122,7 +122,7 @@ fn spawn_worker(cache_dir: PathBuf, jobs: Sender<Job>, kind: Kind) -> Sender<Req
 }
 
 impl BackdropPool {
-    pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
+    pub fn start(cache_dir: PathBuf, jobs: Sender) -> Self {
         Self {
             tx: spawn_worker(cache_dir, jobs, Kind::Backdrop),
         }
@@ -138,7 +138,7 @@ impl BackdropPool {
 }
 
 impl HomeBlurPool {
-    pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
+    pub fn start(cache_dir: PathBuf, jobs: Sender) -> Self {
         Self {
             tx: spawn_worker(cache_dir, jobs, Kind::HomeBlur),
         }
@@ -154,7 +154,7 @@ impl HomeBlurPool {
 }
 
 impl PalettePool {
-    pub fn start(jobs: Sender<Job>) -> Self {
+    pub fn start(jobs: Sender) -> Self {
         Self {
             tx: spawn_worker(PathBuf::new(), jobs, Kind::Palette),
         }

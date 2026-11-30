@@ -9,12 +9,12 @@
 //! cache in the background, long before Big Picture is opened.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender as MpscSender, channel};
 
 use launcherx_core::artwork::{ArtworkCache, fetch_artwork};
 use launcherx_core::model::Game;
 
-use crate::jobs::Job;
+use crate::jobs::{Job, Sender};
 
 #[derive(Clone)]
 struct Request {
@@ -35,11 +35,11 @@ fn queue_requests(mut pending: Vec<Request>, incoming: Request) -> Vec<Request> 
 
 #[derive(Clone)]
 pub struct ArtworkFetcher {
-    tx: Sender<Request>,
+    tx: MpscSender<Request>,
 }
 
 impl ArtworkFetcher {
-    pub fn start(index: PathBuf, artwork_root: PathBuf, jobs: Sender<Job>) -> Self {
+    pub fn start(index: PathBuf, artwork_root: PathBuf, jobs: Sender) -> Self {
         let (tx, rx) = channel::<Request>();
         std::thread::Builder::new()
             .name("launcherx-artwork".into())

@@ -17,8 +17,11 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
+
+use crate::wakeup::{self, Wakeup, Watch as WakeupWatch};
 
 /// A navigation direction, shared by the D-pad and the left stick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +79,9 @@ pub enum Event {
 /// Handle to the controller monitor. Dropping it stops delivery to the UI.
 pub struct Gamepads {
     events: Receiver<Event>,
+    /// Self-pipe written by the reader threads. The GTK main loop watches the
+    /// read end instead of polling the channel on a timer.
+    wakeup: Option<Wakeup>,
 }
 
 impl Gamepads {
@@ -83,11 +89,28 @@ impl Gamepads {
     /// creates an independent receiver, used only by the active interface.
     pub fn start() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
+        let wakeup = Wakeup::new();
+        let writer = wakeup.as_ref().map(Wakeup::writer);
         std::thread::Builder::new()
             .name("launcherx-gamepad-monitor".into())
-            .spawn(move || monitor(tx))
+            .spawn(move || monitor(tx, writer))
             .ok();
-        Self { events: rx }
+        Self { events: rx, wakeup }
+    }
+
+    /// Discards pending wakeup bytes. Call before draining `poll`.
+    pub fn clear_wakeup(&self) {
+        if let Some(wakeup) = &self.wakeup {
+            wakeup.clear();
+        }
+    }
+
+    /// Watches the wakeup pipe on the main loop. `None` when the pipe could
+    /// not be created and the caller must keep polling.
+    pub fn watch(&self, callback: impl FnMut() -> bool + 'static) -> Option<WakeupWatch> {
+        self.wakeup
+            .as_ref()
+            .and_then(|wakeup| wakeup.watch(callback))
     }
 
     /// Drains pending events without blocking the GTK main loop.
@@ -111,7 +134,7 @@ impl Gamepads {
 /// Poll interval for new or removed controllers.
 const HOTPLUG_INTERVAL: Duration = Duration::from_secs(2);
 
-fn monitor(tx: Sender<Event>) {
+fn monitor(tx: Sender<Event>, wake: Option<Arc<std::os::fd::OwnedFd>>) {
     let mut known: HashMap<PathBuf, ()> = HashMap::new();
     loop {
         let present = scan_devices();
@@ -122,6 +145,7 @@ fn monitor(tx: Sender<Event>) {
             known.insert(path.clone(), ());
             let tx = tx.clone();
             let path = path.clone();
+            let wake = wake.clone();
             std::thread::Builder::new()
                 .name(format!(
                     "launcherx-gamepad-{}",
@@ -129,7 +153,7 @@ fn monitor(tx: Sender<Event>) {
                         .and_then(|name| name.to_str())
                         .unwrap_or("js")
                 ))
-                .spawn(move || read_device(path, tx))
+                .spawn(move || read_device(path, tx, wake))
                 .ok();
         }
         known.retain(|path, _| present.contains(path));
@@ -178,7 +202,7 @@ fn device_name(path: &Path) -> String {
         .unwrap_or(fallback)
 }
 
-fn read_device(path: PathBuf, tx: Sender<Event>) {
+fn read_device(path: PathBuf, tx: Sender<Event>, wake: Option<Arc<std::os::fd::OwnedFd>>) {
     let Ok(mut file) = File::open(&path) else {
         tracing::debug!("cannot open controller {}", path.display());
         return;
@@ -187,6 +211,9 @@ fn read_device(path: PathBuf, tx: Sender<Event>) {
     tracing::info!("controller connected: {name} ({})", path.display());
     if tx.send(Event::Connected { name: name.clone() }).is_err() {
         return;
+    }
+    if let Some(wake) = &wake {
+        wakeup::write_byte(std::os::fd::AsRawFd::as_raw_fd(wake.as_ref()));
     }
     let mut state = DeviceState::default();
     let mut packet = [0u8; 8];
@@ -198,10 +225,16 @@ fn read_device(path: PathBuf, tx: Sender<Event>) {
             if tx.send(event).is_err() {
                 return;
             }
+            if let Some(wake) = &wake {
+                wakeup::write_byte(std::os::fd::AsRawFd::as_raw_fd(wake.as_ref()));
+            }
         }
     }
     tracing::info!("controller disconnected: {name}");
     let _ = tx.send(Event::Disconnected { name });
+    if let Some(wake) = &wake {
+        wakeup::write_byte(std::os::fd::AsRawFd::as_raw_fd(wake.as_ref()));
+    }
 }
 
 /// Per-device decoder state. Directions can come from the D-pad and from the

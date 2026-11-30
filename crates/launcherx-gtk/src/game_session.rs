@@ -11,12 +11,11 @@
 //! channel. The main thread never scans `/proc` itself.
 
 use std::process::Child;
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use launcherx_core::util::{self, ProcessRoot};
 
-use crate::jobs::Job;
+use crate::jobs::{Job, Sender};
 
 /// How often the background monitor inspects `/proc`.
 const POLL: Duration = Duration::from_secs(1);
@@ -67,14 +66,14 @@ pub(crate) struct Session {
 }
 
 /// Starts the background monitor and returns immediately.
-pub(crate) fn start(session: Session, child: Child, tx: Sender<Job>) {
+pub(crate) fn start(session: Session, child: Child, tx: Sender) {
     std::thread::Builder::new()
         .name(format!("launcherx-session-{}", session.game_id))
         .spawn(move || monitor(session, child, tx))
         .ok();
 }
 
-fn monitor(session: Session, mut child: Child, tx: Sender<Job>) {
+fn monitor(session: Session, mut child: Child, tx: Sender) {
     let started = Instant::now();
     let game_id = session.game_id.clone();
     let mut exit_code: Option<i32> = None;
@@ -160,7 +159,7 @@ mod tests {
             .args(["-c", "sleep 1"])
             .spawn()
             .expect("spawn test child");
-        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let (tx, rx) = crate::jobs::channel();
         start(
             Session {
                 game_id: "test:session".into(),
@@ -205,7 +204,7 @@ mod tests {
             .args(["-c", "exit 3"])
             .spawn()
             .expect("spawn test child");
-        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let (tx, rx) = crate::jobs::channel();
         start(
             Session {
                 game_id: "test:early-exit".into(),

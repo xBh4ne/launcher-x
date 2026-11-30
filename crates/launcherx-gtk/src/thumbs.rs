@@ -18,14 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
 
 use image::ImageFormat;
 use image::codecs::jpeg::JpegEncoder;
 
 use launcherx_core::util::fnv1a_hex;
 
-use crate::jobs::{CoverTarget, Job};
+use std::sync::mpsc::Sender as MpscSender;
+
+use crate::jobs::{CoverTarget, Job, Sender};
 
 const WORKERS: usize = 3;
 const JPEG_QUALITY: u8 = 86;
@@ -43,11 +44,11 @@ struct ThumbRequest {
 
 /// Handle to the thumbnail worker pool. Dropping it stops the workers.
 pub struct ThumbPool {
-    tx: Sender<ThumbRequest>,
+    tx: MpscSender<ThumbRequest>,
 }
 
 impl ThumbPool {
-    pub fn start(cache_dir: PathBuf, jobs: Sender<Job>) -> Self {
+    pub fn start(cache_dir: PathBuf, jobs: Sender) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<ThumbRequest>();
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..WORKERS {

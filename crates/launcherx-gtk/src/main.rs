@@ -13,6 +13,7 @@ mod game_session;
 mod gamepad;
 mod jobs;
 mod thumbs;
+mod wakeup;
 mod widgets;
 
 use clap::Parser;
