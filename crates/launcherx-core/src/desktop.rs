@@ -42,8 +42,8 @@ fn entry_filename(game_id: &str) -> String {
 }
 
 /// Resolves the icon to use for a game's desktop entry, extracting the
-/// executable icon on demand.
-fn resolve_icon(game: &Game, icons_dir: &Path) -> String {
+/// executable icon on demand and falling back to the game cover.
+fn resolve_icon(game: &Game, icons_dir: &Path, fallback: &str) -> String {
     if game.is_windows()
         && let Some(exe) = game.executable.as_ref().filter(|path| path.is_file())
     {
@@ -55,13 +55,115 @@ fn resolve_icon(game: &Game, icons_dir: &Path) -> String {
             return png.display().to_string();
         }
     }
-    if let Some(cover) = game.cover.as_ref().filter(|path| path.is_file())
-        && let Some(ext) = cover.extension().and_then(|ext| ext.to_str())
-        && matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")
-    {
-        return cover.display().to_string();
+    if let Some(cover) = game.cover.as_ref().filter(|path| path.is_file()) {
+        let extension = cover
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+            return cover.display().to_string();
+        }
+        // Animated covers cannot be used directly as launcher icons. Prefer
+        // the static sibling downloaded alongside them, then a first frame
+        // converted to PNG.
+        if let Some(static_cover) = static_cover_sibling(cover) {
+            return static_cover.display().to_string();
+        }
+        let out = icons_dir.join(format!("{}-cover.png", slugify(&game.id)));
+        if out.is_file() {
+            return out.display().to_string();
+        }
+        if convert_first_frame(cover, &out) {
+            return out.display().to_string();
+        }
     }
-    crate::APP_ID.to_string()
+    fallback.to_string()
+}
+
+/// Finds the static cover that belongs to an animated one (`foo-animated.webp`
+/// also ships `foo-static.png`).
+fn static_cover_sibling(cover: &Path) -> Option<PathBuf> {
+    let stem = cover.file_stem()?.to_str()?;
+    let base = stem.strip_suffix("-animated")?;
+    ["png", "jpg", "jpeg"].into_iter().find_map(|extension| {
+        let candidate = cover.with_file_name(format!("{base}-static.{extension}"));
+        candidate.is_file().then_some(candidate)
+    })
+}
+
+/// Converts the first frame of an animated cover (WebP, GIF) to a PNG icon.
+fn convert_first_frame(input: &Path, out_png: &Path) -> bool {
+    use std::process::Stdio;
+
+    let Some(dir) = out_png.parent() else {
+        return false;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let converted = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-i"])
+        .arg(input)
+        .args(["-frames:v", "1"])
+        .arg(out_png)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if converted && out_png.is_file() {
+        true
+    } else {
+        let _ = fs::remove_file(out_png);
+        false
+    }
+}
+
+/// Copies the bundled Rogue Launcher icon into the icons directory and returns
+/// the persistent path. Entries can then fall back to a real icon even when the
+/// launcher runs from a temporary AppImage mount.
+fn persistent_launcher_icon(icons_dir: &Path) -> Option<PathBuf> {
+    let out = icons_dir.join("rogue-launcher.svg");
+    if let Some(source) = bundled_launcher_icon() {
+        let source_bytes = fs::read(&source).ok()?;
+        let unchanged = fs::read(&out).is_ok_and(|existing| existing == source_bytes);
+        if !unchanged {
+            fs::create_dir_all(icons_dir).ok()?;
+            fs::write(&out, source_bytes).ok()?;
+        }
+    }
+    out.is_file().then_some(out)
+}
+
+/// Locates the application icon in the AppImage, the source checkout or a
+/// user/system installation.
+fn bundled_launcher_icon() -> Option<PathBuf> {
+    let file = format!("{}.svg", crate::APP_ID);
+    let mut candidates = Vec::new();
+    if let Some(appdir) = std::env::var_os("APPDIR") {
+        candidates.push(
+            PathBuf::from(appdir)
+                .join("usr/share/icons/hicolor/scalable/apps")
+                .join(&file),
+        );
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        // AppImage without APPDIR: <mount>/usr/bin -> <mount>/usr/share/icons
+        candidates.push(bin.join("../share/icons/hicolor/scalable/apps").join(&file));
+        // Source checkout: target/release -> workspace assets.
+        candidates.push(
+            bin.join("../../assets/icons/hicolor/scalable/apps")
+                .join(&file),
+        );
+    }
+    if let Some(data) = dirs::data_local_dir() {
+        candidates.push(data.join("icons/hicolor/scalable/apps").join(&file));
+    }
+    candidates.push(PathBuf::from("/usr/share/icons/hicolor/scalable/apps").join(&file));
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 /// Extracts the largest icon from a Windows executable into `out_png`.
@@ -143,6 +245,9 @@ pub fn sync_into(
     if fs::create_dir_all(apps_dir).is_err() {
         return report;
     }
+    let fallback = persistent_launcher_icon(icons_dir)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| crate::APP_ID.to_string());
 
     let mut expected: HashSet<String> = HashSet::new();
     for game in games.iter().filter(|game| {
@@ -151,7 +256,7 @@ pub fn sync_into(
         let filename = entry_filename(&game.id);
         expected.insert(filename.clone());
         let path = apps_dir.join(&filename);
-        let icon = resolve_icon(game, icons_dir);
+        let icon = resolve_icon(game, icons_dir, &fallback);
         let contents = entry_contents(game, launcher_exe, &icon);
         match fs::read_to_string(&path) {
             Ok(existing) if existing == contents => {}
@@ -228,5 +333,32 @@ mod tests {
         let game = local_game("local:1", "A\\B\nC", &exe);
         let text = entry_contents(&game, Path::new("/usr/bin/launcher-x"), "icon");
         assert!(text.contains("Name=A B C"));
+    }
+
+    #[test]
+    fn animated_cover_prefers_the_static_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = dir.path().join("icons");
+        let animated = dir.path().join("local:one-animated.webp");
+        let static_cover = dir.path().join("local:one-static.png");
+        fs::write(&animated, b"animated").unwrap();
+        fs::write(&static_cover, b"static").unwrap();
+
+        let mut game = local_game("local:one", "One", &dir.path().join("missing.exe"));
+        game.cover = Some(animated);
+        assert_eq!(
+            resolve_icon(&game, &icons, "fallback"),
+            static_cover.display().to_string()
+        );
+    }
+
+    #[test]
+    fn missing_cover_uses_the_launcher_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = local_game("local:two", "Two", &dir.path().join("missing.exe"));
+        assert_eq!(
+            resolve_icon(&game, &dir.path().join("icons"), "icon"),
+            "icon"
+        );
     }
 }
