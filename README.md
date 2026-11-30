@@ -58,20 +58,31 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   the pencil button opens the editor. The row itself is not clickable, so the
   action buttons always work.
 - **Big Picture** mode: a PS5-inspired, fullscreen, controller-first
-  presentation of the same library. The home screen shows an unfiltered
-  horizontal rail with every game (most recently played first), a full-bleed
-  SteamGridDB hero, a transparent title logo and a compact Play pill; the left
-  side of the home hero sits behind a real blurred glass sheet so the title and
-  Play action stand out. The library, search and detail screens share the same
-  backend, and source filters live only in the library. The library backdrop is
-  a flat gradient sampled from the selected cover, and controls are flat,
-  fully rounded translucent pills. Heroes, logos
-  and square icons are downloaded on demand, cached under `data/artwork` and
-  never block the UI thread. It is available from the header, the main menu,
-  `Ctrl+B` or `--big-picture`. Controllers are read from the Linux joystick API
-  (hot-plug, dead zone, repeat, D-pad and left stick); keyboard and mouse work
-  everywhere. Big Picture preferences (auto-start, dynamic background, dimming,
-  cover size, reduced motion) are saved in `config.json`.
+  presentation of the same library. Home shows an unfiltered horizontal rail
+  with every game (most recently played first), a full-bleed SteamGridDB hero, a
+  transparent title logo and a compact Play pill; the left side of the hero sits
+  behind a real blurred glass sheet so the title and Play action stand out. When
+  a game has no hero artwork, the page falls back to a muted two-tone Material
+  You gradient taken from its cover instead of stretching the cover. The
+  library, search and detail screens share the same backend, and source filters
+  live only in the library. Every screen uses a dynamic Material You palette
+  derived from the selected cover (background, surfaces, text, focus rings and
+  Play pill); the library and search backgrounds are a single flat surface, and
+  the grid dissolves into it at the top and bottom with matching fades instead
+  of cutting the covers on a hard edge. Detail keeps GIOCA and the secondary
+  actions on two focus levels, and screen changes are a single 240 ms crossfade.
+  A global **search overlay** (Y on a controller, the search button or a
+  keyboard shortcut) filters the whole library live, with an on-screen
+  keyboard, a horizontal rail of covers whose titles truncate and scroll only
+  while focused, and B returning to the exact previous result and scroll
+  position. Controls are flat, fully rounded pills tinted by the current
+  palette. Heroes, logos and square icons are downloaded on demand, cached under
+  `data/artwork` and never block the UI thread. It is available from the header,
+  the main menu, `Ctrl+B` or `--big-picture`. Controllers are read from the Linux
+  joystick API (hot-plug, dead zone, repeat, D-pad and left stick); keyboard and
+  mouse work everywhere. Big Picture preferences (auto-start, dynamic
+  background, dimming, cover size, reduced motion) live in the console settings
+  page and are saved in `config.json`.
 - Preferences for a **cover size slider**, **UI language** (English/Italian,
   auto-detected from the system locale), global Proton, global environment
   variables, WINEPREFIX parent folder for local games and optional automatic
@@ -178,6 +189,18 @@ useful when debugging a launch).
    provider attempt and downloads the selected image to the configured data
    directory. `launcher-x --pick-cover <game-id>` opens the multi-source cover
    picker directly.
+
+### Big Picture controls
+
+- D-pad / left stick: move. **A** confirm, **B / Esc** back, **Y** search,
+  **LB / RB** switch Home ↔ Library, **LT / RT** cycle the library filter,
+  **Start** opens the console settings. `Ctrl+B` leaves Big Picture; keyboard
+  arrows, Enter and Esc work as well.
+- Library: A opens the Detail screen, B returns to the previous screen. In
+  Detail, Down from GIOCA enters the secondary actions and Up goes back to
+  GIOCA.
+- Settings: Up/Down walk the categories, Right enters the rows; sliders change
+  with Left/Right, and every row is one focus target.
 
 ### How online-fix games are launched
 

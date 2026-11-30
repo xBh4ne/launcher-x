@@ -24,6 +24,9 @@ accounts, no logins, no game installation/update management.
 ## Constraints that must not be broken
 
 - Repository text, README, commits and metadata are in **English**.
+- Custom symbolic icons live in `assets/icons/hicolor/symbolic/apps`: the
+  hicolor `index.theme` only indexes `symbolic/apps`, so icons placed in other
+  contexts (e.g. `symbolic/actions`) are silently ignored by the icon theme.
 - The SteamGridDB API key is a **secret**: it lives only in the local config
   (`~/.config/launcher-x/config.json`) or `LAUNCHERX_SGDB_KEY`. Never commit it,
   never hardcode it.
@@ -133,10 +136,17 @@ accounts, no logins, no game installation/update management.
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
-- Tile covers use scaled thumbnails from the cache (`cache/thumbs/tiles`,
-  keyed by source path, mtime, size and tile size) so hundreds of 600x900
-  covers no longer keep hundreds of megabytes of textures alive. Originals are
-  still used by the editor and the cover picker. Settings and library writes
+- Every view loads covers through the same thumbnail service: decode once on a
+  worker, write a static file to the cache (`cache/thumbs/tiles`, keyed by
+  source path, mtime, size and tile size) and give `GtkPicture` only that file.
+  Sources smaller than the requested size are still re-encoded: animated WebP
+  cannot be rendered by `GtkPicture` and turns into a broken-image icon. This
+  applies to the Big Picture hero too, not just tiles. Originals are still used
+  by the editor and the cover picker. Big Picture covers are painted through a
+  non-measured `GtkOverlay` frame: `GtkPicture` reports the paintable's natural
+  size and the Detail asks for a larger thumbnail of the same game, so an
+  unguarded picture widened the tile and reflowed the whole grid when the big
+  file reached the library card. Settings and library writes
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
 - Game grid is the default Cartridges-style view; the compact list view uses
@@ -168,7 +178,15 @@ accounts, no logins, no game installation/update management.
   Credentials stay in the private config; the source of each cover is recorded
   in `cover_sources.json` along with the last outcome (kept in memory with a
   hash index during an update and reloaded only when another writer changes
-  it). Manually chosen covers are never replaced.
+  it). Manually chosen covers are never replaced. A scan (file monitor, refresh
+  button or a newly added folder) automatically searches covers only for games
+  it added, quietly and on the same worker; with Animated covers active the
+  SteamGridDB query asks for animated grids and falls back to a static one,
+  while the other providers stay static. The same newly added games are queued
+  on the single shared artwork worker, so Big Picture heroes, logos and icons
+  are cached even if the console view has not been opened yet. Directory
+  monitors cover both the configured roots and their direct game folders, and
+  are refreshed after every scan and folder change.
   Queries progress from the exact title to normalized, subtitle/edition-trimmed,
   franchise-prefix and Roman/Arabic variants; every result is validated with a
   similarity score so a sequel or remaster cannot be picked by mistake. IGDB caches its Twitch token in memory.
@@ -200,10 +218,18 @@ accounts, no logins, no game installation/update management.
   SteamGridDB hero, transparent title logo fitted to a max size and aligned
   with the Play pill, Play pill), virtualized library grid, search, cinematic
   detail with GIOCA, Big Picture settings and a toast/banner surface. The top
-  bar has Home and Library sections only.
+  bar has Home and Library sections only. Every screen change is a single 240 ms
+  crossfade (`SCREEN_FADE_MS`) with no slide, including Home ↔ Library ↔
+  Detail ↔ Settings and the desktop ↔ Big Picture switch; reduce motion makes
+  it instant.
   The Home and Detail heroes have a real blurred copy behind a glass sheet on
   the left, faded into the sharp artwork at its right edge; the sheet is an
-  extra cache entry produced by the backdrop worker. The blurred cover, the
+  extra cache entry produced by the backdrop worker and is the *same left
+  region* of the hero (not a re-crop of its centre), so the blur always
+  corresponds to the artwork underneath instead of looking like a clone.
+  When SteamGridDB has no hero for a game, Home and Detail show a muted
+  45° two-tone Material You gradient from the cover palette (`bg` →
+  `primary_container`) instead of stretching the cover. The blurred cover, the
   sharp hero and the glass sheet are two-picture crossfades
   (`bigpicture/layers.rs`) that only start once GTK has decoded the incoming
   texture: a change of game never exposes a half-decoded or previous-game
@@ -219,23 +245,135 @@ accounts, no logins, no game installation/update management.
   Detail left column relies on the shared page inset and `overflow: visible`
   so focus outlines, borders and shadows are never clipped at the content
   edge. Source filter chips exist only in Library, never on Home or Search.
-  The Library and Search background is a flat two-stop gradient sampled from
-  the selected cover (`backdrop::PalettePool`); the blurred cover backdrop is
-  Home-only and Detail uses the hero. Buttons, chips, the search field and the
-  Play pill are flat, fully rounded, translucent dark pills with white text
-  (no glass gradients or inset highlights). Library/Search covers are sized to
+  Big Picture uses a Material You-style dynamic palette derived from the
+  selected cover (`dynamic_theme.rs`): the palette worker decodes the cover
+  once, extracts a chroma-weighted OKLCH source, clamps it to
+  `DYNAMIC_MAX_CHROMA`/`DYNAMIC_BLEND` and produces the `@dyn_*` roles used by
+  every Big Picture rule (`bg`, primary/on-primary, containers, secondary,
+  surfaces, on-surface/variant, outline, scrim, error/warning). `bg` is the
+  page backdrop and is darker than the surface roles; no fixed white or black
+  remains in Big Picture. Results are cached per game in memory; a 90 ms
+  token-guarded debounce then a 260 ms OKLab interpolation rewrites one small
+  CSS provider (reduced motion applies it instantly). Guide game: the selected
+  game on Home/Detail/Library, the focused-or-last-focused card in Search,
+  neutral elsewhere — Library with no selection, zero search results and
+  Settings always use the monochrome dark-grey neutral palette. Only Big
+  Picture reads the roles, so the desktop theme is untouched. The Library and
+  Search background is a single Material You surface (the palette `surface`
+  role, derived from the selected cover); the dim layer only darkens Home/Detail
+  artwork so the Library keeps one flat colour. The blurred cover backdrop is
+  Home-only and Detail uses the hero. Buttons, chips, the search field, the nav pill and the
+  Play pill are flat, fully rounded pills tinted by those roles (no glass
+  gradients or inset highlights). Library/Search covers are sized to
   fill the content axis exactly (column count from the preferred cover size,
-  then the covers stretch to both edges), and a selected grid card never
-  resizes, so the surrounding covers cannot move; only its ring and title
-  panel change. The top Home rail is modular: unselected squares occupy 1×,
+  then the covers stretch to both edges; the leftover pixels go after the
+  last card of each row so the grid always ends flush right), and a selected
+  grid card never resizes, so the surrounding covers cannot move; only its ring
+  and title panel change. The grid keeps a `GRID_BLEED` gutter for that ring
+  and the cover shadow, but the bleed is measured out of the page through a
+  non-measured `GtkOverlay` child: its margins must never raise the page
+  minimum width, or the whole content box grows past the window and pushes the
+  top bar and the filter row to the right. The viewport edges are masked by
+  `bp-grid-fade-top/bottom`: 56 px gradients painted in `@dyn_surface`, the same
+  single colour as the page, shown only when more grid exists in that direction.
+  Covers are still cut by the scroller, but the cut dissolves into the
+  background instead of forming a hard line. The selected row is also scrolled
+  a `GRID_SHADOW_ROOM` (56 px) above the bottom edge, so its `0 16px 38px`
+  shadow is whole; the bottom fade hides once the last row is reached and the
+  shadow is shown in full. The top Home rail is modular: unselected squares occupy 1×,
   the selected one grows to 2× and the
   row reflows horizontally, top-aligned (vertical space for the focused height
-  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, a flat outline
-  inside the artwork with a short fade (its colour is the cover's average,
-  lifted for contrast), and a title panel always allocated at its
-  final height that only fades its opacity. Tile radius is 20 px (18 px for
-  the single-row icon rail) at the 1920×1080 design size; the outline is
-  painted by a Cairo widget inside the cover bounds so selecting a card
+  is reserved); click pulse 1 → 1.5 → 1 in 75 ms per leg, and a title panel
+  always allocated at its final height that only fades its opacity. Exactly
+  one focus indicator exists at a time: the ring is the dynamic
+  `@dyn_outline` and is painted by CSS only while the card itself has GTK
+  focus (`.bp-icon-card:focus`, `.bp-card:focus`). Selection keeps the 2x
+  scale, title panel and caption after focus moves to the Play pill, a
+  secondary action or the nav, and mouse hover only adds a subtle shadow.
+  The top bar is a focus zone too: Up from the first content row reaches
+  Home/Libreria/ricerca/impostazioni/uscita, Left/Right move inside it, Down
+  restores the exact content widget and B/Esc returns to content. Search,
+  settings and exit are activated with A; exit uses an `adw::AlertDialog`
+  whose default action is Cancel and warns when a game is running. The
+  Library header has no title or search entry: filter chips carry per-source
+  counts from the model (empty ones stay visible but dimmed), with the sort
+  control right-aligned in the same row. Global search is a single fullscreen
+  overlay opened from the top bar in both modes, with a GTK virtual keyboard
+  (letters, accents, symbols, space/delete/clear/shift/results), live
+  accent-insensitive results and a shared focus ring; physical typing updates
+  the same entry. The overlay is fully opaque and disables the launcher
+  underneath; it reuses `home::content_padding` and `MAX_CONTENT_WIDTH` so the
+  field, heading, rail and keyboard share the exact left/right edges of the
+  top bar, Home and Library. The layout is vertical: full-width field, heading,
+  one fixed-height horizontally scrolling rail of recycled 2:3 result tiles
+  (single-line title below the cover, clipped at the tile edge and scrolled by
+  a focus-only marquee like the desktop Library tile, width driven by the
+  cover, never by text),
+  a flexible spacer, then a full-width homogeneous keyboard anchored at the
+  bottom with no inner side bands and a 48 px `SEARCH_KEYBOARD_BOTTOM_MARGIN`.
+  Cover size is derived from the free vertical space (225-360 px tall), so the
+  rail uses the room left by the keyboard. An explicit focus graph connects
+  field, rail and keyboard (Up/Down, Vai/Start, B back): Up from any key uses
+  the last visited game id (reset when the text changes) or the first card,
+  never the key's x position, while Vai/Start always goes to the first card.
+  Rail Left/Right move by filtered index with no wrap, and opening a result
+  saves a search snapshot so B from the game restores query, results, scroll
+  and focused card; the rail offset is reapplied without running the comfort
+  zone (the overlay is still hidden, so the scroller page size is stale and the
+  focus would push the rail far to the right). Hover is suppressed after controller/keyboard input.
+  Scrolling rows use a shared `FOCUS_BLEED` (16 px) so focus rings and the 1.05
+  scale are never clipped; the rail hides its scrollbar and fades at both
+  edges. Keyboard Up/Down follow geometric columns via a `preferred_col`, so
+  wide action keys keep vertical alignment; there is no hint bar, Space uses
+  a custom centred `space-symbolic` icon and `:` replaces `®`. The overlay is
+  full-bleed only for the result rail: field, heading and keyboard keep the
+  shared content margins; the rail pads by `content_padding + FOCUS_BLEED`,
+  scrolls edge-to-edge and keeps the focused card a full content inset away
+  from the screen edge (the comfort zone includes that leading inset, so the
+  rail moves before the focus reaches the edge), with fades painted in the
+  page colour. The page ground, fades and every control use overlay-scoped
+  `dyn_search_*` roles from the focused game's cached palette (debounced when
+  derived from results), animated in OKLab; a palette that was never extracted
+  on Home is requested on demand by a search-only job that never repaints the
+  Home palette, and the search background is a dark cover-tinted surface. The
+  Home palette underneath is never rewritten. Big Picture
+  Settings is a two-pane page on the same content axis: 340 px category cards
+  on the left, a 48 px gap, then the right pane to the content right margin in
+  a bleed-protected scroller; both panes share the same top edge (the pane is
+  pulled up by the focus bleed because `GtkOverlay` never grows its child above
+  its own top). D-pad Up/Down walk the categories, Right enters the rows, and
+  Up on the first category reaches the top bar. Switches and scales never take
+  focus, the whole row does, with a right-aligned fixed control column, 80 px
+  rows and the shared `FOCUS_BLEED`. Fades use the neutral page background and
+  only show where more rows exist. Sliders use Left/Right on the focused row,
+  other rows return to the categories with Left, dependent rows dim and are
+  skipped, and the full desktop preferences action asks for confirmation.
+  Settings hides the game artwork and uses the neutral palette. The Detail hero uses named `HERO_GAP_*`
+  spacing: badges → logo/title → optional description → GIOCA → secondary
+  actions → a wrapping horizontal info row. GIOCA and the secondary row are two
+  focus levels: Down (or Right) enters the row, Up from any secondary action
+  returns to GIOCA, and Left/Right only move inside the row. Informational tags use a wrapping
+  `FlowBox` with `HERO_CHIP_HEIGHT = 28`, 13 px text, 8 px gap and no focus or
+  hover state. `HERO_PLAY_HEIGHT = 64` and `HERO_SECONDARY_HEIGHT = 52` keep
+  GIOCA dominant in every tier; the more button is a 56 px circle. The text
+  group and the cover are centred siblings of the same row, so their centres
+  coincide for any logo height. A global `@dyn_scrim` veil plus a radial
+  spotlight behind the cover (opacity from cached artwork luminance, capped at
+  ~0.65 combined) makes the cover stand out without hiding the artwork. Focus uses a two-level ring:
+  a light `dyn_focus_ring` outer outline (3 px at 3 px offset) guaranteed >=3:1
+  on the surface, a dark `dyn_focus_ring_inner` separator guaranteed >=3:1 on
+  the fill, plus a soft primary glow; `dyn_primary_focus` brightens GIOCA.
+  Secondary/more controls use the same colours at 2 px/2 px. The outline
+  always follows each widget's own corner radius — only top-bar pills are fully
+  round, and search keys keep their 12 px radius without scaling on focus.
+  The Library chip row gives back the horizontal and vertical `FOCUS_BLEED` on
+  its children so all four sides of the ring stay visible. The Home rail pads
+  by `content_padding + FOCUS_BLEED` to cancel the scroller's negative bleed,
+  putting the selected cover exactly on the content axis. The rail ring sits on the cover picture with a 2 px offset, so reserved
+  caption space can never enter the frame; Library rings sit on the cover
+  slot. Every other tile is cleared of ring/scale on selection and remap. Tile radius
+  is 20 px (18 px for
+  the single-row icon rail) at the 1920×1080 design size, so selecting a card
   never changes its measure or moves the grid. The Home rail is a fixed-cursor
   carousel: the selected card always stops on the same left anchor and the
   strip (with reserved trailing space, even after the last game) scrolls
@@ -253,9 +391,10 @@ accounts, no logins, no game installation/update management.
   selected game's name is a single label on the page overlay, hung beside the
   selected card's lower-right corner (bottom edge 20 px above the card) and
   faded in/out; it never participates in the card layout. While the rail is
-  moving, the selected icon stays at 1x and only the strip scrolls; it grows
-  to 2x about 400 ms after the last move, once the tween has finished (the
-  caption follows after the growth). The title logo/metadata settle at 400 ms
+  moving, the selected icon stays at 1x and only the strip scrolls; the old
+  icon collapses before the tween and the new one grows to 2x when the tween
+  completes after the direction is released (the caption follows after the
+  growth). The title logo/metadata settle at 400 ms
   and the hero cover/background at 550 ms; late artwork may only apply to that
   settled background game. An in-flight info fade is aborted so an intermediate
   game can never flash; hover previews the info panel after a short delay and
@@ -270,8 +409,8 @@ accounts, no logins, no game installation/update management.
   usable. Focus is always visible, screens restore their selection, and
   card/status/cover changes update only the affected game. Home backdrops are
   generated at 480×270 by a worker and cached in `cache/backdrops`; Library
-  and Search sample two cover colours for their gradient in a coalescing
-  worker; heroes, logos and square icons come from SteamGridDB,
+  and Search extract the cover's Material You palette in a coalescing worker;
+  heroes, logos and square icons come from SteamGridDB,
   are fetched by a dedicated worker, and are stored under `data/artwork` with
   an `index.json` negative cache. Big Picture cards use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
