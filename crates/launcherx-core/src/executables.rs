@@ -73,6 +73,11 @@ const JUNK_EXE_PREFIXES: &[&str] = &[
     "steamwebhelper",
 ];
 
+/// Maximum entries inspected per game. The walk visits files in each directory
+/// before descending into its subdirectories, so a huge asset tree cannot hide
+/// an executable sitting next to it.
+const WALK_BUDGET: usize = 20_000;
+
 /// Exact technical names that are not game entry points even when they are the
 /// only executable in a folder.
 const JUNK_EXE_NAMES: &[&str] = &[
@@ -174,7 +179,7 @@ pub fn find_executables(root: &Path) -> Vec<ExecutableCandidate> {
             .and_then(|name| name.to_str())
             .unwrap_or_default(),
     );
-    let mut budget = 4000usize;
+    let mut budget = WALK_BUDGET;
     walk(root, 0, 4, &folder_name, &mut candidates, &mut budget);
     candidates.sort_by(|a, b| b.score.cmp(&a.score).then(b.size.cmp(&a.size)));
     candidates.truncate(50);
@@ -300,9 +305,11 @@ fn walk(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
     for entry in entries.flatten() {
         if *budget == 0 {
-            return;
+            break;
         }
         *budget -= 1;
         let Ok(file_type) = entry.file_type() else {
@@ -311,18 +318,17 @@ fn walk(
         if file_type.is_symlink() {
             continue;
         }
+        if file_type.is_file() {
+            files.push(entry);
+        } else if file_type.is_dir() {
+            dirs.push(entry);
+        }
+    }
+    // Check the executables of this directory before descending. Large asset
+    // folders can contain thousands of files and must not consume the walk
+    // budget before the actual game executable is seen.
+    for entry in files {
         let path = entry.path();
-        if file_type.is_dir() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if is_junk_dir(&name) {
-                continue;
-            }
-            walk(&path, depth + 1, max_depth, folder_name, out, budget);
-            continue;
-        }
-        if !file_type.is_file() {
-            continue;
-        }
         let Some(kind) = classify(&path) else {
             continue;
         };
@@ -336,6 +342,23 @@ fn walk(
             score: score(&path, size, depth, folder_name, kind),
             kind,
         });
+    }
+    for entry in dirs {
+        if *budget == 0 {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_dir(&name) {
+            continue;
+        }
+        walk(
+            &entry.path(),
+            depth + 1,
+            max_depth,
+            folder_name,
+            out,
+            budget,
+        );
     }
 }
 
@@ -449,6 +472,25 @@ mod tests {
             "Among Us.exe"
         );
         assert_eq!(candidates[0].kind, ExecutableKind::Windows);
+    }
+
+    #[test]
+    fn large_asset_tree_does_not_hide_root_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Grand Theft Auto IV");
+        let assets = game.join("common");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(game.join("GTAIV.exe"), vec![0u8; 2_000_000]).unwrap();
+        for index in 0..4_100 {
+            fs::write(assets.join(format!("asset{index}.dat")), b"").unwrap();
+        }
+        let candidates = find_executables(&game);
+        assert!(candidates.iter().any(|candidate| {
+            candidate
+                .path
+                .file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new("GTAIV.exe"))
+        }));
     }
 
     #[test]
