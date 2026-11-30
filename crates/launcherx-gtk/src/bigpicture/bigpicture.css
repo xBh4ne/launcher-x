@@ -4,14 +4,45 @@
    transform, so the token/keyframe mapping lives in
    third_party/ps5ish/README.md, cards.rs and ring.rs. */
 
+/* Default palette. A higher-priority provider rewrites these named colours
+   when the selected game changes; every rule below reads from them. */
+@define-color dyn_bg #1b1b1d;
+@define-color dyn_primary #d0d0d4;
+@define-color dyn_primary_focus #e4e4e8;
+@define-color dyn_on_primary #1b1b1d;
+@define-color dyn_primary_container #3a3a3e;
+@define-color dyn_on_primary_container #ececf0;
+@define-color dyn_secondary #8f8f95;
+@define-color dyn_on_secondary #1b1b1d;
+@define-color dyn_surface #262628;
+@define-color dyn_surface_high #323235;
+@define-color dyn_on_surface #f2f2f4;
+@define-color dyn_on_surface_muted #c8c8cc;
+@define-color dyn_on_surface_variant #c8c8cc;
+@define-color dyn_outline #a0a0a6;
+@define-color dyn_scrim #0c0c0e;
+@define-color dyn_search_surface #151517;
+@define-color dyn_search_primary #d0d0d4;
+@define-color dyn_search_on_primary #1b1b1d;
+@define-color dyn_focus_ring #f4f4f6;
+@define-color dyn_focus_ring_inner #1b1b1d;
+@define-color dyn_error #ff8a80;
+@define-color dyn_warning #ffc46b;
+
 .bp-root {
-  background-color: #05070d;
-  color: #f4f7fc;
+  /* Single height for every top bar control; Rust uses the same value for
+     size requests. The fallback keeps older GTK builds identical. */
+  --topbar-control-height: 44px;
+  background-color: @dyn_bg;
+  color: @dyn_on_surface;
   font-family: "Google Sans", sans-serif;
 }
 
 .bp-backdrop-base {
-  background-image: linear-gradient(135deg, #0b1424 0%, #070b14 45%, #04060b 100%);
+  /* Single Material You surface: the palette `surface` tone. A multi-stop
+     night gradient made the page disagree with the grid fades. */
+  background-color: @dyn_surface;
+  background-image: none;
 }
 
 .bp-backdrop {
@@ -19,21 +50,24 @@
 }
 
 .bp-dim {
-  background-color: rgba(3, 6, 12, 0.55);
+  background-color: alpha(@dyn_scrim, 0.55);
   background-image: linear-gradient(
     to right,
-    rgba(3, 6, 12, 0.94) 0%,
-    rgba(3, 6, 12, 0.62) 42%,
-    rgba(3, 6, 12, 0.46) 68%,
-    rgba(3, 6, 12, 0.70) 100%
+    alpha(@dyn_scrim, 0.94) 0%,
+    alpha(@dyn_scrim, 0.62) 42%,
+    alpha(@dyn_scrim, 0.46) 68%,
+    alpha(@dyn_scrim, 0.70) 100%
   );
 }
 
 /* ---------------------------------------------------------------- top bar */
 
 .bp-topbar {
-  min-height: 46px;
-  padding: 2px 4px;
+  /* Control height plus room for the 2 px focus ring at 2 px offset. The
+     horizontal padding is the focus bleed: the visible pills start on the
+     content axis, their rings paint in the reserved space outside it. */
+  min-height: calc(var(--topbar-control-height, 44px) + 12px);
+  padding: 6px 16px;
 }
 
 .bp-nav {
@@ -41,15 +75,16 @@
 }
 
 .bp-nav-button {
-  padding: 7px 16px;
-  min-height: 32px;
+  padding: 0 16px;
+  min-height: var(--topbar-control-height, 44px);
   border-radius: 9999px;
   font-size: 14px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.66);
-  background-color: rgba(38, 42, 52, 0.56);
+  color: @dyn_on_surface_muted;
+  background-color: alpha(@dyn_surface_high, 0.56);
   background-image: none;
-  border: none;
+  /* Reserved in every state so focus/hover/checked never change the box. */
+  border: 2px solid transparent;
   box-shadow: none;
   transition:
     background-color 160ms ease,
@@ -57,38 +92,38 @@
 }
 
 .bp-nav-button:hover {
-  color: #ffffff;
-  background-color: rgba(60, 65, 78, 0.74);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.16);
 }
 
 .bp-nav-button:checked {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.16);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.22);
   background-image: none;
   box-shadow: none;
 }
 
 .bp-icon-button {
-  min-width: 36px;
-  min-height: 36px;
-  padding: 4px;
+  min-width: var(--topbar-control-height, 44px);
+  min-height: var(--topbar-control-height, 44px);
+  padding: 0;
   border-radius: 9999px;
-  color: rgba(255, 255, 255, 0.76);
-  background-color: rgba(38, 42, 52, 0.56);
+  color: @dyn_on_surface_muted;
+  background-color: alpha(@dyn_surface_high, 0.56);
   background-image: none;
-  border: none;
+  border: 2px solid transparent;
   box-shadow: none;
   transition: background-color 160ms ease, color 160ms ease;
 }
 
 .bp-icon-button:hover {
-  color: #ffffff;
-  background-color: rgba(60, 65, 78, 0.74);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.16);
 }
 
 .bp-icon-button:checked {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.16);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.22);
 }
 
 .bp-clock {
@@ -96,7 +131,7 @@
   margin-right: 0;
   font-size: 18px;
   font-weight: 600;
-  color: rgba(244, 247, 252, 0.85);
+  color: @dyn_on_surface;
   font-feature-settings: "tnum" 1;
 }
 
@@ -112,8 +147,13 @@
   transition: background-color 160ms ease;
 }
 
-.bp-card:focus {
+.bp-card:focus,
+.bp-card:focus-visible,
+.bp-card:focus-within {
   background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
   outline: none;
 }
 
@@ -122,8 +162,12 @@
   transition: box-shadow 180ms ease;
 }
 
+.bp-card:hover:not(.bp-card-selected) .bp-cover-slot {
+  box-shadow: 0 8px 22px alpha(@dyn_scrim, 0.42);
+}
+
 .bp-card-selected .bp-cover-slot {
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 16px 38px alpha(@dyn_scrim, 0.5);
 }
 
 /* The PS5ish focus ring is painted by the SelectionRing widget: GTK CSS cannot
@@ -131,21 +175,21 @@
 
 .bp-cover {
   border-radius: 20px;
-  background-color: #121a28;
+  background-color: @dyn_surface_high;
 }
 
 .bp-cover-placeholder {
   border-radius: 20px;
-  background-image: linear-gradient(145deg, #182336 0%, #0b101b 100%);
-  color: rgba(244, 247, 252, 0.32);
+  background-image: linear-gradient(145deg, @dyn_surface_high 0%, @dyn_surface 100%);
+  color: alpha(@dyn_on_surface, 0.32);
 }
 
 /* PS5ish title panel: 0 -> 120 px, bottom gradient over the cover. */
 .bp-card-title {
   background-image: linear-gradient(
     0deg,
-    rgba(0, 0, 0, 0.95) 0%,
-    rgba(0, 0, 0, 0.0) 100%
+    alpha(@dyn_scrim, 0.95) 0%,
+    alpha(@dyn_scrim, 0.0) 100%
   );
   border-radius: 0 0 20px 20px;
 }
@@ -153,7 +197,7 @@
 .bp-card-title-label {
   font-size: 22px;
   font-weight: 600;
-  color: #ebebeb;
+  color: @dyn_on_surface;
 }
 
 .bp-status {
@@ -166,23 +210,23 @@
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 1.4px;
-  color: #ffffff;
+  color: @dyn_on_surface;
 }
 
 .bp-status-launching {
-  background-color: rgba(63, 140, 255, 0.36);
+  background-color: alpha(@dyn_primary, 0.36);
 }
 
 .bp-status-running {
-  background-color: rgba(3, 6, 12, 0.58);
+  background-color: alpha(@dyn_scrim, 0.58);
 }
 
 .bp-status-stopping {
-  background-color: rgba(229, 165, 10, 0.38);
+  background-color: alpha(@dyn_warning, 0.38);
 }
 
 .bp-status-error {
-  background-color: rgba(192, 28, 40, 0.44);
+  background-color: alpha(@dyn_error, 0.44);
 }
 
 .bp-status-idle {
@@ -192,71 +236,93 @@
 /* ------------------------------------------------------------------- home */
 
 .bp-badge {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 1.2px;
-  padding: 2px 9px;
-  border-radius: 20px;
-  background-color: rgba(255, 255, 255, 0.09);
-  color: rgba(244, 247, 252, 0.78);
+  min-height: 28px;
+  padding: 0 13px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  background-color: alpha(@dyn_on_surface, 0.14);
+  color: @dyn_on_surface;
 }
 
 .bp-badge-fixed {
-  background-color: rgba(80, 200, 160, 0.18);
-  color: #b8f5dc;
+  background-color: alpha(@dyn_primary, 0.22);
+  color: @dyn_on_surface;
 }
 
 /* ----------------------------------------------------------------- browser */
 
 .bp-browser-header {
   margin-bottom: 8px;
-}
-
-.bp-browser-title {
-  font-size: 26px;
-  font-weight: 700;
-  color: #ffffff;
-}
-
-.bp-count {
-  font-size: 12px;
-  color: rgba(244, 247, 252, 0.46);
-  margin-left: 10px;
+  /* Room for the 2 px ring + 2 px offset on the chips and sort button. It is
+     padding, not child margins, so the controls keep their natural height. */
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
 .bp-search {
   min-width: 280px;
   min-height: 36px;
   border-radius: 9999px;
-  background-color: rgba(34, 38, 48, 0.56);
+  background-color: alpha(@dyn_surface_high, 0.56);
   background-image: none;
   border: none;
-  color: #ffffff;
+  color: @dyn_on_surface;
 }
 
 .bp-search:focus-within {
-  background-color: rgba(58, 63, 76, 0.74);
-  box-shadow: 0 0 0 2px rgba(162, 137, 157, 0.45);
+  background-color: alpha(@dyn_primary, 0.18);
+  box-shadow: 0 0 0 2px alpha(@dyn_outline, 0.45);
 }
 
 .bp-sort-button {
   font-size: 11px;
   padding: 5px 13px;
   border-radius: 9999px;
-  color: rgba(255, 255, 255, 0.72);
-  background-color: rgba(38, 42, 52, 0.56);
+  color: @dyn_on_surface_muted;
+  background-color: alpha(@dyn_surface_high, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
 }
 
 .bp-sort-button:hover {
-  background-color: rgba(60, 65, 78, 0.74);
-  color: #ffffff;
+  background-color: alpha(@dyn_primary, 0.16);
+  color: @dyn_on_surface;
 }
 
 .bp-chips {
-  margin-bottom: 4px;
+  margin-bottom: 0;
+}
+
+.bp-chip-label {
+  color: inherit;
+}
+
+.bp-chip-label-empty {
+  color: alpha(@dyn_on_surface_muted, 0.55);
+}
+
+.bp-chip-count {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.20);
+}
+
+.bp-chip:checked .bp-chip-count {
+  color: @dyn_on_primary;
+  background-color: @dyn_primary;
+}
+
+.bp-chip-count-empty {
+  color: @dyn_on_surface_muted;
+  background-color: alpha(@dyn_surface_high, 0.40);
 }
 
 .bp-chip {
@@ -264,8 +330,8 @@
   padding: 4px 14px;
   min-height: 28px;
   border-radius: 9999px;
-  color: rgba(255, 255, 255, 0.66);
-  background-color: rgba(38, 42, 52, 0.56);
+  color: @dyn_on_surface_muted;
+  background-color: alpha(@dyn_surface_high, 0.56);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -275,20 +341,20 @@
 }
 
 .bp-chip:hover {
-  color: #ffffff;
-  background-color: rgba(60, 65, 78, 0.74);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.16);
 }
 
 .bp-chip:checked {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.16);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.26);
   background-image: none;
   border: none;
   box-shadow: none;
 }
 
 .bp-empty {
-  color: rgba(244, 247, 252, 0.58);
+  color: @dyn_on_surface_muted;
   font-size: 17px;
   font-weight: 500;
 }
@@ -302,12 +368,27 @@
 .bp-detail-title {
   font-size: 52px;
   font-weight: 800;
-  color: #ffffff;
+  color: @dyn_on_surface;
 }
 
-.bp-detail-meta {
+.bp-detail-description {
+  font-size: 15px;
+  line-height: 1.5;
+  color: @dyn_on_surface_muted;
+  text-shadow: 0 1px 3px alpha(@dyn_scrim, 0.9);
+}
+
+.bp-detail-info-key {
+  font-size: 12px;
+  color: @dyn_on_surface_muted;
+  text-shadow: 0 1px 3px alpha(@dyn_scrim, 0.9);
+}
+
+.bp-detail-info-value {
   font-size: 14px;
-  color: rgba(244, 247, 252, 0.62);
+  font-weight: 600;
+  color: @dyn_on_surface;
+  text-shadow: 0 1px 3px alpha(@dyn_scrim, 0.9);
 }
 
 .bp-detail-status {
@@ -316,29 +397,44 @@
   letter-spacing: 1.4px;
   padding: 3px 10px;
   border-radius: 20px;
-  background-color: rgba(255, 255, 255, 0.08);
-  color: rgba(244, 247, 252, 0.82);
+  background-color: alpha(@dyn_on_surface, 0.08);
+  color: @dyn_on_surface;
 }
 
 .bp-secondary-button {
-  min-height: 40px;
-  padding: 7px 18px;
+  min-height: 52px;
+  padding: 0 20px;
   border-radius: 9999px;
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.82);
-  background-color: rgba(34, 38, 48, 0.56);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_secondary, 0.26);
   background-image: none;
-  border: none;
+  border: 1px solid alpha(@dyn_outline, 0.16);
   box-shadow: none;
   transition:
     background-color 160ms ease,
+    box-shadow 140ms ease,
+    outline-color 140ms ease,
+    transform 140ms ease,
     color 160ms ease;
 }
 
 .bp-secondary-button:hover {
-  color: #ffffff;
-  background-color: rgba(58, 63, 76, 0.74);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_primary, 0.24);
+  border-color: alpha(@dyn_outline, 0.34);
+}
+
+/* Global veil for Detail. The page is inset on the content axis, so its own
+   background only covered that rectangle; this full-window layer applies the
+   same scrim (DETAIL_SCRIM_ALPHA in Rust) behind the top bar and the margins. */
+.bp-detail-scrim {
+  background-color: alpha(@dyn_scrim, 0.45);
+}
+
+.bp-detail {
+  background-color: transparent;
 }
 
 .bp-detail-logo {
@@ -349,10 +445,18 @@
   background-color: transparent;
 }
 
+/* Soft halo behind the cover. It is a shadow, not a sized widget: painting
+   outside the 1x1 box keeps the glow without enlarging the Detail page when
+   the cover-size slider grows. Opacity follows cached artwork luminance. */
+.bp-detail-spotlight {
+  box-shadow: 0 0 180px 130px alpha(@dyn_scrim, 0.55);
+}
+
 .bp-detail-cover-slot {
   border-radius: 20px;
-  background-color: #121a28;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  background-color: @dyn_surface_high;
+  border: 1px solid alpha(@dyn_on_surface, 0.12);
+  box-shadow: 0 24px 64px alpha(@dyn_scrim, 0.60);
 }
 
 .bp-detail-cover {
@@ -361,21 +465,157 @@
 
 /* ---------------------------------------------------------------- settings */
 
+/* Settings uses the neutral palette, never the previously selected game's
+   artwork. The page is opaque, and the full-window veil below hides every
+   backdrop behind the page margins and the top bar as well. */
+.bp-settings-veil {
+  background-color: @dyn_bg;
+}
+
 .bp-settings {
-  background-color: transparent;
+  background-color: @dyn_bg;
 }
 
-.bp-settings preferencesgroup > box {
-  background-color: rgba(255, 255, 255, 0.035);
-  border-radius: 14px;
+.bp-settings-category,
+.bp-settings-row {
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background-color: alpha(@dyn_surface_high, 0.82);
+  background-image: none;
+  box-shadow: none;
+  outline: none;
+  transition: background-color 150ms ease;
 }
 
-.bp-settings label {
-  color: #f4f7fc;
+.bp-settings-category:hover,
+.bp-settings-row:hover {
+  background-color: alpha(@dyn_primary, 0.10);
 }
 
-.bp-settings .dim-label {
-  color: rgba(244, 247, 252, 0.52);
+.bp-settings-category-active {
+  background-color: alpha(@dyn_primary, 0.22);
+}
+
+.bp-root .bp-settings-category:focus,
+.bp-root .bp-settings-row:focus {
+  outline: 2px solid @dyn_focus_ring;
+  outline-offset: 2px;
+  border-radius: 16px;
+}
+
+.bp-settings-category-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: @dyn_on_surface;
+}
+
+.bp-settings-row-title {
+  font-size: 20px;
+  font-weight: 500;
+  color: @dyn_on_surface;
+}
+
+.bp-settings-row-subtitle {
+  font-size: 15px;
+  color: @dyn_on_surface_variant;
+}
+
+.bp-settings-row-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: @dyn_on_surface;
+}
+
+.bp-settings-row switch slider {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.bp-settings-row switch:checked {
+  background-color: @dyn_primary;
+}
+
+.bp-settings-row switch:checked slider {
+  background-color: @dyn_on_primary;
+}
+
+.bp-settings-row scale trough {
+  min-height: 8px;
+  border-radius: 9999px;
+  background-color: alpha(@dyn_on_surface, 0.16);
+}
+
+.bp-settings-row scale progress {
+  border-radius: 9999px;
+  background-color: @dyn_primary;
+}
+
+.bp-settings-row scale slider {
+  min-width: 24px;
+  min-height: 24px;
+  background-color: @dyn_on_primary;
+}
+
+.bp-settings-status-dot {
+  border-radius: 9999px;
+  background-color: alpha(@dyn_on_surface, 0.35);
+}
+
+.bp-settings-legend-key {
+  font-size: 15px;
+  font-weight: 700;
+  color: @dyn_on_primary;
+  background-color: alpha(@dyn_primary, 0.24);
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+
+.bp-settings-legend-label {
+  font-size: 15px;
+  color: @dyn_on_surface;
+}
+
+.bp-settings-fade-top {
+  background-image: linear-gradient(
+    to bottom,
+    alpha(@dyn_bg, 0.95) 0%,
+    alpha(@dyn_bg, 0.0) 100%
+  );
+}
+
+.bp-settings-fade-bottom {
+  background-image: linear-gradient(
+    to top,
+    alpha(@dyn_bg, 0.95) 0%,
+    alpha(@dyn_bg, 0.0) 100%
+  );
+}
+
+/* Library grid viewport edges. The covers are cut by the scroller exactly as
+   before; these fades dissolve the cut into the page colour. A higher-priority
+   provider rewrites both gradients with the sampled cover colours. */
+.bp-grid-fade-top {
+  background-image: linear-gradient(
+    to bottom,
+    @dyn_surface 0%,
+    alpha(@dyn_surface, 0.0) 100%
+  );
+  transition: opacity 160ms ease;
+}
+
+.bp-grid-fade-bottom {
+  background-image: linear-gradient(
+    to top,
+    @dyn_surface 0%,
+    alpha(@dyn_surface, 0.0) 100%
+  );
+  transition: opacity 160ms ease;
+}
+
+.bp-reduce-motion .bp-grid-fade-top,
+.bp-reduce-motion .bp-grid-fade-bottom {
+  transition: none;
 }
 
 /* ------------------------------------------------------------ responsive */
@@ -404,11 +644,11 @@
   font-size: 66px;
 }
 
-.bp-tier-1 .bp-detail-meta {
+.bp-tier-1 .bp-detail-info-value {
   font-size: 12px;
 }
 
-.bp-tier-3 .bp-detail-meta {
+.bp-tier-3 .bp-detail-info-value {
   font-size: 17px;
 }
 
@@ -418,14 +658,6 @@
 
 .bp-tier-3 .bp-clock {
   font-size: 17px;
-}
-
-.bp-tier-1 .bp-browser-title {
-  font-size: 22px;
-}
-
-.bp-tier-3 .bp-browser-title {
-  font-size: 34px;
 }
 
 .bp-tier-3 .bp-secondary-button {
@@ -447,18 +679,22 @@
 .bp-root .bp-sort-button:focus,
 .bp-root .bp-play-pill:focus,
 .bp-root .bp-more-button:focus,
-.bp-root .bp-secondary-button:focus,
-.bp-settings button:focus,
-.bp-settings switch:focus,
-.bp-settings scale:focus,
-.bp-settings spinbutton:focus {
-  outline: 2px solid rgba(219, 189, 161, 0.95);
+.bp-root .bp-secondary-button:focus {
+  outline: 2px solid @dyn_focus_ring;
   outline-offset: 2px;
+}
+
+/* Only top-bar controls are fully round. The ring must follow each widget's
+   own radius everywhere else; a shared pill radius would reshape chips, keys
+   and buttons on focus. */
+.bp-topbar .bp-nav-button:focus,
+.bp-topbar .bp-icon-button:focus {
+  border-radius: 9999px;
 }
 
 .bp-root entry:focus-within,
 .bp-root searchentry:focus-within {
-  outline: 2px solid rgba(162, 137, 157, 0.85);
+  outline: 2px solid alpha(@dyn_outline, 0.85);
   outline-offset: 1px;
 }
 
@@ -478,28 +714,30 @@
   outline: none;
 }
 
-.bp-icon-card:hover .bp-icon-slot {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
-}
 
-.bp-icon-card:focus {
+.bp-icon-card:focus,
+.bp-icon-card:focus-visible,
+.bp-icon-card:focus-within {
   background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
   outline: none;
 }
 
 .bp-icon-slot {
   border-radius: 18px;
-  transition: box-shadow 170ms ease;
 }
 
 .bp-icon {
   border-radius: 18px;
-  background-color: #121a28;
+  background-color: @dyn_surface_high;
 }
 
-.bp-icon-selected .bp-icon-slot {
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+.bp-icon.bp-focus {
+  outline-offset: 2px;
 }
+
 
 .bp-home-logo {
   background-color: transparent;
@@ -508,13 +746,13 @@
 .bp-home-title {
   font-size: 56px;
   font-weight: 800;
-  color: #ffffff;
-  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+  color: @dyn_on_surface;
+  text-shadow: 0 2px 18px alpha(@dyn_scrim, 0.45);
 }
 
 .bp-home-meta {
   font-size: 12px;
-  color: rgba(244, 247, 252, 0.62);
+  color: @dyn_on_surface_muted;
 }
 
 /* Name of the selected game, drawn beside the card's lower-right corner.
@@ -524,8 +762,8 @@
   font-size: 34px;
   font-weight: 600;
   padding-left: 8px;
-  color: @window_fg_color;
-  text-shadow: 0 1px 3px alpha(@shade_color, 0.9);
+  color: @dyn_on_surface;
+  text-shadow: 0 1px 3px alpha(@dyn_scrim, 0.9);
   background-color: transparent;
 }
 
@@ -535,56 +773,62 @@
   letter-spacing: 1.3px;
   padding: 3px 10px;
   border-radius: 20px;
-  color: #ffffff;
+  color: @dyn_on_surface;
   transition: background-color 220ms ease;
 }
 
 .bp-play-pill {
   min-width: 260px;
-  min-height: 52px;
-  padding: 0 34px;
+  min-height: 64px;
+  padding: 0 38px;
   border-radius: 9999px;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: 0.4px;
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.16);
+  letter-spacing: 0.6px;
+  color: @dyn_on_primary;
+  background-color: @dyn_primary;
   background-image: none;
   border: none;
   box-shadow: none;
-  transition: background-color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    box-shadow 140ms ease,
+    outline-color 140ms ease,
+    transform 140ms ease;
 }
 
 .bp-play-pill:hover {
-  background-color: rgba(255, 255, 255, 0.24);
+  background-color: alpha(@dyn_primary, 0.86);
 }
 
 .bp-play-pill:active {
-  background-color: rgba(255, 255, 255, 0.30);
+  background-color: alpha(@dyn_primary, 0.74);
 }
 
 .bp-play-pill:disabled {
-  color: rgba(255, 255, 255, 0.55);
-  background-color: rgba(255, 255, 255, 0.06);
+  color: alpha(@dyn_on_surface, 0.55);
+  background-color: alpha(@dyn_surface_high, 0.80);
 }
 
 .bp-more-button {
-  min-width: 52px;
-  min-height: 52px;
+  min-width: 56px;
+  min-height: 56px;
   border-radius: 9999px;
-  font-size: 24px;
-  font-weight: 800;
   padding: 0;
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.16);
+  color: @dyn_on_primary_container;
+  background-color: alpha(@dyn_primary_container, 0.88);
   background-image: none;
-  border: none;
+  border: 1px solid alpha(@dyn_outline, 0.18);
   box-shadow: none;
-  transition: background-color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    box-shadow 140ms ease,
+    outline-color 140ms ease,
+    transform 140ms ease;
 }
 
 .bp-more-button:hover {
-  background-color: rgba(255, 255, 255, 0.24);
+  background-color: alpha(@dyn_primary_container, 1.0);
 }
 
 .bp-hero {
@@ -600,9 +844,9 @@
 .bp-home-blur-veil {
   background-image: linear-gradient(
     to right,
-    rgba(8, 12, 20, 0.38) 0%,
-    rgba(8, 12, 20, 0.16) 45%,
-    rgba(8, 12, 20, 0.0) 100%
+    alpha(@dyn_scrim, 0.38) 0%,
+    alpha(@dyn_scrim, 0.16) 45%,
+    alpha(@dyn_scrim, 0.0) 100%
   );
 }
 
@@ -611,32 +855,32 @@
   background-image:
     linear-gradient(
       to right,
-      rgba(4, 7, 13, 0.64) 0%,
-      rgba(4, 7, 13, 0.44) 16%,
-      rgba(4, 7, 13, 0.20) 38%,
-      rgba(4, 7, 13, 0.0) 58%
+      alpha(@dyn_scrim, 0.64) 0%,
+      alpha(@dyn_scrim, 0.44) 16%,
+      alpha(@dyn_scrim, 0.20) 38%,
+      alpha(@dyn_scrim, 0.0) 58%
     ),
     linear-gradient(
       to bottom,
-      rgba(4, 7, 13, 0.30) 0%,
-      rgba(4, 7, 13, 0.0) 24%,
-      rgba(4, 7, 13, 0.0) 66%,
-      rgba(4, 7, 13, 0.45) 100%
+      alpha(@dyn_scrim, 0.30) 0%,
+      alpha(@dyn_scrim, 0.0) 24%,
+      alpha(@dyn_scrim, 0.0) 66%,
+      alpha(@dyn_scrim, 0.45) 100%
     );
 }
 
 .bp-hero-scrim {
   background-image:
     linear-gradient(to right,
-      rgba(3, 6, 12, 0.94) 0%,
-      rgba(3, 6, 12, 0.52) 40%,
-      rgba(3, 6, 12, 0.06) 72%,
-      rgba(3, 6, 12, 0.34) 100%),
+      alpha(@dyn_scrim, 0.94) 0%,
+      alpha(@dyn_scrim, 0.52) 40%,
+      alpha(@dyn_scrim, 0.06) 72%,
+      alpha(@dyn_scrim, 0.34) 100%),
     linear-gradient(to bottom,
-      rgba(3, 6, 12, 0.55) 0%,
-      rgba(3, 6, 12, 0.0) 24%,
-      rgba(3, 6, 12, 0.0) 64%,
-      rgba(3, 6, 12, 0.58) 100%);
+      alpha(@dyn_scrim, 0.55) 0%,
+      alpha(@dyn_scrim, 0.0) 24%,
+      alpha(@dyn_scrim, 0.0) 64%,
+      alpha(@dyn_scrim, 0.58) 100%);
 }
 
 .bp-tier-1 .bp-home-title {
@@ -649,12 +893,12 @@
 
 .bp-tier-1 .bp-nav-button {
   font-size: 13px;
-  padding: 7px 13px;
+  padding: 0 13px;
 }
 
 .bp-tier-3 .bp-nav-button {
   font-size: 19px;
-  padding: 10px 21px;
+  padding: 0 21px;
 }
 
 .bp-tier-1 .bp-home-meta {
@@ -673,36 +917,59 @@
   font-size: 42px;
 }
 
+/* Tier rules adjust typography and width only: button heights come from the
+   named constants via size requests and must be identical in every state. */
 .bp-tier-1 .bp-play-pill {
   min-width: 196px;
-  min-height: 46px;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .bp-tier-3 .bp-play-pill {
   min-width: 280px;
-  min-height: 62px;
-  font-size: 19px;
+  font-size: 20px;
 }
 
 .bp-tier-3 .bp-more-button {
-  min-width: 62px;
-  min-height: 62px;
-  border-radius: 31px;
+  min-width: 56px;
+  min-height: 56px;
 }
 
 .bp-icon-slot .bp-cover-placeholder {
   border-radius: 18px;
 }
 
-/* Detail actions: the pill border and the focus outline must read as one
-   continuous contour, not two separated rings. */
-.bp-root .bp-play-pill:focus,
+/* One indicator only: the filled GIOCA pill uses an inset contour in the
+   contrasting on-primary role, so the button edge and the ring are the same
+   line instead of two concentric outlines. Detail's translucent actions keep
+   border and outline merged as one continuous contour. */
+/* Two-level ring: dark separator on the fill, light outer ring on the
+   scrim, plus a soft accent glow. Neither colour has to contrast with both
+   surfaces. The outline and shadow sit outside the box, so focus never
+   changes the button's measure. */
+.bp-root .bp-play-pill:focus {
+  outline: 3px solid @dyn_focus_ring;
+  outline-offset: 3px;
+  box-shadow:
+    0 0 0 3px @dyn_focus_ring_inner,
+    0 0 24px alpha(@dyn_primary, 0.45);
+  background-color: @dyn_primary_focus;
+  transform: scale(1.04);
+}
+
 .bp-root .bp-more-button:focus,
 .bp-root .bp-secondary-button:focus {
-  outline: 2px solid rgba(219, 189, 161, 0.95);
-  outline-offset: 0;
-  border-color: rgba(219, 189, 161, 0.95);
+  outline: 2px solid @dyn_focus_ring;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px @dyn_focus_ring_inner;
+  border-color: transparent;
+  transform: scale(1.02);
+}
+
+.bp-reduce-motion .bp-play-pill:focus,
+.bp-reduce-motion .bp-more-button:focus,
+.bp-reduce-motion .bp-secondary-button:focus {
+  transform: none;
+  transition: none;
 }
 
 /* ------------------------------------------------------- launch overlay */
@@ -712,7 +979,7 @@
 }
 
 .bp-launch-scrim {
-  background-color: alpha(@window_bg_color, 0.94);
+  background-color: alpha(@dyn_surface, 0.94);
 }
 
 .bp-launch-panel {
@@ -721,8 +988,8 @@
 
 .bp-launch-cover {
   border-radius: 20px;
-  background-color: alpha(@window_fg_color, 0.06);
-  box-shadow: 0 30px 80px alpha(@shade_color, 0.7);
+  background-color: alpha(@dyn_on_surface, 0.06);
+  box-shadow: 0 30px 80px alpha(@dyn_scrim, 0.7);
 }
 
 .bp-launch-cover-image {
@@ -740,17 +1007,17 @@
 .bp-launch-title {
   font-size: 30px;
   font-weight: 800;
-  color: @window_fg_color;
-  text-shadow: 0 2px 14px alpha(@shade_color, 0.65);
+  color: @dyn_on_surface;
+  text-shadow: 0 2px 14px alpha(@dyn_scrim, 0.65);
 }
 
 .bp-launch-status {
   font-size: 15px;
-  color: alpha(@window_fg_color, 0.78);
+  color: @dyn_on_surface;
 }
 
 .bp-launch-spinner {
-  color: @accent_color;
+  color: @dyn_primary;
 }
 
 .bp-launch-cancel {
@@ -759,8 +1026,8 @@
   border-radius: 9999px;
   font-size: 13px;
   font-weight: 600;
-  color: @window_fg_color;
-  background-color: alpha(@window_fg_color, 0.10);
+  color: @dyn_on_surface;
+  background-color: alpha(@dyn_on_surface, 0.10);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -768,7 +1035,7 @@
 }
 
 .bp-launch-cancel:hover {
-  background-color: alpha(@window_fg_color, 0.18);
+  background-color: alpha(@dyn_on_surface, 0.18);
 }
 
 .bp-tier-1 .bp-launch-title {
@@ -779,10 +1046,6 @@
   font-size: 38px;
 }
 
-.bp-cover-colors {
-  background-color: transparent;
-}
-
 /* ------------------------------------------------------- focus outline */
 
 .bp-focus {
@@ -790,22 +1053,182 @@
   outline-width: 2px;
   outline-offset: 0;
   outline-color: transparent;
-  transition: outline-color 220ms ease;
+  transition: outline-color 130ms ease;
 }
 
-.bp-focus-red { outline-color: rgba(255, 138, 128, 0.95); }
-.bp-focus-orange { outline-color: rgba(255, 183, 77, 0.95); }
-.bp-focus-amber { outline-color: rgba(255, 213, 79, 0.95); }
-.bp-focus-yellow { outline-color: rgba(255, 241, 118, 0.95); }
-.bp-focus-lime { outline-color: rgba(220, 231, 117, 0.95); }
-.bp-focus-green { outline-color: rgba(129, 199, 132, 0.95); }
-.bp-focus-teal { outline-color: rgba(77, 182, 172, 0.95); }
-.bp-focus-cyan { outline-color: rgba(77, 208, 225, 0.95); }
-.bp-focus-blue { outline-color: rgba(100, 181, 246, 0.95); }
-.bp-focus-indigo { outline-color: rgba(121, 134, 203, 0.95); }
-.bp-focus-purple { outline-color: rgba(186, 104, 200, 0.95); }
-.bp-focus-pink { outline-color: rgba(240, 98, 146, 0.95); }
-.bp-focus-brown { outline-color: rgba(188, 170, 164, 0.95); }
-.bp-focus-grey { outline-color: rgba(207, 216, 220, 0.95); }
-.bp-focus-white { outline-color: rgba(255, 255, 255, 0.95); }
-.bp-focus-gold { outline-color: rgba(230, 194, 122, 0.95); }
+/* Exactly one indicator: the ring follows real GTK focus, never selection or
+   hover. The selected tile keeps its scale and caption after focus leaves. */
+.bp-icon-card:focus .bp-icon.bp-focus,
+.bp-card:focus .bp-cover-slot.bp-focus {
+  outline-color: @dyn_focus_ring;
+}
+
+/* --------------------------------------------------- global search overlay */
+
+.bp-search-scrim {
+  /* Opaque page ground for the overlay, tinted by the focused cover. */
+  background-color: @dyn_search_surface;
+}
+
+.bp-search-panel {
+  color: @dyn_search_on_surface;
+}
+
+.bp-search-entry {
+  min-height: 60px;
+  padding: 0 56px 0 20px;
+  font-size: 22px;
+  border-radius: 9999px;
+  color: @dyn_search_on_surface;
+  background-color: alpha(@dyn_search_surface_high, 0.82);
+  /* One contour only: the focus state recolours this border, never adds an
+     outline on top of the generic entry rule. */
+  border: 2px solid transparent;
+  box-shadow: none;
+}
+
+.bp-root .bp-search-entry:focus,
+.bp-root .bp-search-entry:focus-within {
+  outline: none;
+  border-color: @dyn_search_focus_ring;
+}
+
+.bp-search-clear {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 9999px;
+  color: @dyn_search_on_surface_muted;
+  background-color: alpha(@dyn_search_surface_high, 0.90);
+  border: 1px solid alpha(@dyn_search_outline, 0.20);
+}
+
+.bp-search-count {
+  font-size: 16px;
+  font-weight: 600;
+  color: @dyn_search_on_surface;
+}
+
+.bp-search-keyboard-panel {
+  padding: 18px;
+  border-radius: 20px;
+  background-color: alpha(@dyn_search_on_surface, 0.06);
+}
+
+.bp-search-empty-hint {
+  font-size: 14px;
+  color: @dyn_search_on_surface_muted;
+}
+
+.bp-search-key {
+  min-width: 64px;
+  min-height: 68px;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 500;
+  border-radius: 12px;
+  color: @dyn_search_on_surface;
+  background-color: alpha(@dyn_search_on_surface, 0.10);
+  border: none;
+  box-shadow: none;
+  transition:
+    background-color 120ms ease,
+    transform 120ms ease;
+}
+
+.bp-search-key:hover {
+  background-color: alpha(@dyn_search_on_surface, 0.16);
+}
+
+/* Hover is only a pointer affordance: controller/keyboard input suppresses it
+   so a second highlight can never compete with the single focus ring. */
+.bp-root.bp-controller-input .bp-search-key:hover {
+  background-color: alpha(@dyn_search_on_surface, 0.10);
+}
+
+.bp-root.bp-controller-input .bp-search-result:hover .bp-search-result-cover {
+  box-shadow: none;
+}
+
+.bp-search-symbols-label {
+  font-size: 16px;
+  font-weight: 700;
+  color: @dyn_search_on_surface;
+}
+
+.bp-search-shift-active {
+  background-color: alpha(@dyn_search_primary, 0.28);
+}
+
+.bp-search-go {
+  color: @dyn_search_on_primary;
+  background-color: @dyn_search_primary;
+}
+
+.bp-search-go:hover {
+  background-color: alpha(@dyn_search_primary, 0.88);
+}
+
+.bp-search-key:active {
+  background-color: alpha(@dyn_search_on_surface, 0.24);
+}
+
+/* Focus changes only the ring and a slight brightening: the key keeps its
+   exact box so neighbours never move and the outline always fits. */
+.bp-search-key:focus {
+  background-color: alpha(@dyn_search_on_surface, 0.18);
+}
+
+.bp-root .bp-search-key:focus {
+  outline: 2px solid @dyn_search_focus_ring;
+  outline-offset: 2px;
+}
+
+/* Result tiles: the ring belongs only to the cover, the title sits below it. */
+.bp-search-result {
+  padding: 0;
+  border: none;
+  border-radius: 20px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  outline: none;
+}
+
+.bp-search-result-cover {
+  border-radius: 20px;
+  border: 1px solid alpha(@dyn_search_outline, 0.12);
+  background-color: @dyn_search_surface_high;
+  transition: box-shadow 140ms ease;
+}
+
+.bp-search-result:hover .bp-search-result-cover {
+  box-shadow: 0 8px 22px alpha(@dyn_search_scrim, 0.42);
+}
+
+.bp-root .bp-search-result:focus .bp-search-result-cover.bp-focus {
+  outline: 2px solid @dyn_search_focus_ring;
+  outline-offset: 2px;
+}
+
+.bp-search-result-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: @dyn_search_on_surface;
+}
+
+.bp-search-fade-left {
+  background-image: linear-gradient(
+    to right,
+    @dyn_search_surface 0%,
+    alpha(@dyn_search_surface, 0.0) 100%
+  );
+}
+
+.bp-search-fade-right {
+  background-image: linear-gradient(
+    to left,
+    @dyn_search_surface 0%,
+    alpha(@dyn_search_surface, 0.0) 100%
+  );
+}

@@ -9,8 +9,8 @@
 //! `third_party/ps5ish/ps5ish.css` (token names and curves).
 //!
 //! GTK has no CSS `transform`, so the scale is applied by resizing and moving
-//! the artwork inside a fixed slot. The rotating gradient ring lives in
-//! `ring.rs` for the same reason.
+//! the artwork inside a fixed slot. The focus outline lives in `ring.rs` and
+//! is painted by CSS on the artwork itself.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -35,6 +35,24 @@ const FOCUS_OUT_MS: u64 = 320;
 /// `ps5-press`: 1 -> 1.5 -> 1, 75 ms per leg.
 const PRESS_MS: u64 = 75;
 const PRESS_SCALE: f64 = 1.5;
+
+/// Wraps a cover picture so its texture can never affect the card measure.
+///
+/// `GtkPicture` reports the paintable's natural size and the cards live in a
+/// `GtkFixed`, which measures its children. The Detail asks for a larger
+/// thumbnail of the same game and the shared worker hands that file to every
+/// Big Picture card, so an unguarded picture grew the tile and reflowed the
+/// whole grid. Overlay children can be excluded from the measure.
+pub(crate) fn cover_frame(picture: &gtk::Picture) -> gtk::Overlay {
+    let frame = gtk::Overlay::builder()
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .build();
+    frame.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+    frame.add_overlay(picture);
+    frame.set_measure_overlay(picture, false);
+    frame
+}
 /// Focus scale from `FocusedOn` / `FocusedOff`.
 /// The Home rail is modular: an unselected card takes exactly 1x, the selected
 /// one grows to 2x and the row reflows around it. Vertical room is still
@@ -52,6 +70,12 @@ const FRAME: Duration = Duration::from_millis(16);
 pub(crate) struct Card {
     pub(crate) button: gtk::Button,
     slot: gtk::Fixed,
+    /// `GtkPicture` reports the paintable's natural size. The Detail requests a
+    /// larger thumbnail for the same game, and the worker hands that file to
+    /// every Big Picture card, so an unguarded picture widened the tile and
+    /// reflowed the whole grid. The picture lives in a non-measured overlay
+    /// child instead.
+    picture_frame: gtk::Overlay,
     picture: gtk::Picture,
     placeholder: gtk::Box,
     status: gtk::Box,
@@ -59,7 +83,6 @@ pub(crate) struct Card {
     title: gtk::Box,
     title_view: gtk::ScrolledWindow,
     title_label: gtk::Label,
-    ring: RingStyle,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     base_w: Cell<i32>,
@@ -172,9 +195,10 @@ impl Card {
             .child(&title)
             .build();
 
-        let ring = RingStyle::new(&slot);
+        RingStyle::new(&slot);
 
-        slot.put(&picture, 0.0, 0.0);
+        let picture_frame = cover_frame(&picture);
+        slot.put(&picture_frame, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
         slot.put(&title_view, 0.0, 0.0);
         slot.put(&status, 0.0, 0.0);
@@ -184,6 +208,7 @@ impl Card {
         let card = Rc::new(Self {
             button,
             slot,
+            picture_frame,
             picture,
             placeholder,
             status,
@@ -191,7 +216,6 @@ impl Card {
             title,
             title_view,
             title_label,
-            ring,
             game_id: RefCell::new(None),
             generation: Cell::new(0),
             base_w: Cell::new(180),
@@ -299,7 +323,6 @@ impl Card {
             return;
         }
         *self.bound_key.borrow_mut() = Some(key);
-        self.ring.set_color(None);
 
         // A rebind must never show the previous game's cover while the new
         // thumbnail is being decoded.
@@ -323,10 +346,6 @@ impl Card {
 
     pub(crate) fn apply_thumbnail(&self, path: &Path) {
         self.picture.set_file(Some(&gio::File::for_path(path)));
-    }
-
-    pub(crate) fn set_ring_color(&self, color: Option<u32>) {
-        self.ring.set_color(color);
     }
 
     /// Rebinds after the stored cover changed. A plain `bind` intentionally
@@ -354,7 +373,6 @@ impl Card {
         self.game_id.borrow_mut().take();
         self.bound_key.borrow_mut().take();
         self.title_label.set_label("");
-        self.ring.set_color(None);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
@@ -374,7 +392,6 @@ impl Card {
         self.motion_token.set(self.motion_token.get() + 1);
         stop_animation(&self.title_fade);
         self.title.set_opacity(0.0);
-        self.ring.set_selected(false);
         self.set_scale(1.0);
     }
 
@@ -397,7 +414,8 @@ impl Card {
 
     fn refresh_visuals(self: &Rc<Self>) {
         // The library grid is a list: selecting a card must not resize it and
-        // move the surrounding covers. The ring and title panel show focus.
+        // move the surrounding covers. The title panel previews selection and
+        // hover; the focus ring is CSS-only and follows real GTK focus.
         let target = 1.0;
         let duration = if self.active() {
             FOCUS_IN_MS
@@ -405,7 +423,6 @@ impl Card {
             FOCUS_OUT_MS
         };
         self.animate_scale(target, duration);
-        self.ring.set_selected(self.active());
         self.reveal_title(self.active());
     }
 
@@ -568,7 +585,7 @@ impl Card {
         // RenderTransformOrigin 0.5,0.1: growth happens mostly downwards.
         let y = SCALE_ORIGIN_Y * (slot_h - height);
         for widget in [
-            self.picture.clone().upcast::<gtk::Widget>(),
+            self.picture_frame.clone().upcast::<gtk::Widget>(),
             self.placeholder.clone().upcast::<gtk::Widget>(),
             self.status.clone().upcast::<gtk::Widget>(),
         ] {
@@ -589,9 +606,9 @@ impl Card {
 pub(crate) struct IconCard {
     pub(crate) button: gtk::Button,
     slot: gtk::Fixed,
+    picture_frame: gtk::Overlay,
     picture: gtk::Picture,
     placeholder: gtk::Box,
-    ring: RingStyle,
     game_id: RefCell<Option<String>>,
     generation: Cell<u64>,
     slot_size: Cell<i32>,
@@ -615,6 +632,7 @@ impl IconCard {
             .hexpand(false)
             .vexpand(false)
             .build();
+        button.set_overflow(gtk::Overflow::Visible);
         let slot = gtk::Fixed::builder()
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Start)
@@ -642,17 +660,20 @@ impl IconCard {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
-        let ring = RingStyle::new(&slot);
-        slot.put(&picture, 0.0, 0.0);
+        // The outline belongs to the cover itself, never to the slot/container:
+        // any reserved title height or extra allocation must stay outside it.
+        RingStyle::new(&picture);
+        let picture_frame = cover_frame(&picture);
+        slot.put(&picture_frame, 0.0, 0.0);
         slot.put(&placeholder, 0.0, 0.0);
         button.set_child(Some(&slot));
 
         let card = Rc::new(Self {
             button,
             slot,
+            picture_frame,
             picture,
             placeholder,
-            ring,
             game_id: RefCell::new(None),
             generation: Cell::new(0),
             slot_size: Cell::new(0),
@@ -732,6 +753,10 @@ impl IconCard {
         self.game_id.borrow().clone()
     }
 
+    pub(crate) fn needs_reset(&self) -> bool {
+        self.selected.get() || self.scale.get() > 1.001
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.generation.get()
     }
@@ -774,28 +799,28 @@ impl IconCard {
         if self.loaded.get() {
             return;
         }
-        if let Some(icon) = self.asset_icon.borrow().clone() {
-            self.loaded.set(true);
-            self.apply_icon(&icon);
-            return;
-        }
         self.loaded.set(true);
         let Some(id) = self.game_id.borrow().clone() else {
             return;
         };
+        let scale = bp.ui.thumb_scale();
+        let size = (self.slot_size.get() * scale).max(1) as u32;
+        if let Some(icon) = self.asset_icon.borrow().clone() {
+            self.apply_icon(&icon);
+            return;
+        }
         let Some(game) = bp.ui.state.borrow().library.game(&id).cloned() else {
             return;
         };
         let Some(path) = bp.ui.cover_path_for_game(&game, false) else {
             return;
         };
-        let scale = bp.ui.thumb_scale();
         bp.ui.request_cover_thumb(
-            CoverTarget::BigPicture(game.id.clone()),
+            CoverTarget::BigPicture(id),
             self.generation.get(),
             &path,
-            (self.slot_size.get() * scale).max(1) as u32,
-            (self.slot_size.get() * scale).max(1) as u32,
+            size,
+            size,
         );
     }
 
@@ -809,10 +834,6 @@ impl IconCard {
             return;
         }
         self.picture.set_file(Some(&gio::File::for_path(path)));
-    }
-
-    pub(crate) fn set_ring_color(&self, color: Option<u32>) {
-        self.ring.set_color(color);
     }
 
     /// Uses the real square SteamGridDB icon instead of the cropped cover.
@@ -839,22 +860,15 @@ impl IconCard {
     /// scroll jank; the selected card grows once the rail settles.
     pub(crate) fn set_selected_scrolling(self: &Rc<Self>, selected: bool) {
         let was = self.selected.replace(selected);
-        if selected {
-            self.button.add_css_class("bp-icon-selected");
-        } else {
-            self.button.remove_css_class("bp-icon-selected");
-        }
-        self.ring.set_selected(selected);
         if !selected {
-            // Shrink once, smoothly, when a fast scroll starts from a grown
-            // card. On later steps the old selection is already at 1x.
-            if self.scale.get() > 1.001 {
-                self.animate_scale(1.0, FOCUS_OUT_MS);
-            } else {
-                self.set_scale(1.0);
-            }
+            // Collapse the old 2x card before the tween starts: animating it
+            // during the scroll reflowed every card after it and made the
+            // fixed anchor drift under the adjustment. Cancel any in-flight
+            // grow first, or its next frame would zoom the deselected card
+            // again after this reset.
+            self.settle_scale(1.0);
         } else if !was {
-            self.set_scale(1.0);
+            self.settle_scale(1.0);
         }
     }
 
@@ -862,6 +876,12 @@ impl IconCard {
         if self.selected.get() {
             self.animate_scale(ICON_FOCUS_SCALE, FOCUS_IN_MS);
         }
+    }
+
+    /// Stops any scale animation and applies a fixed scale immediately.
+    fn settle_scale(&self, scale: f64) {
+        self.motion_token.set(self.motion_token.get() + 1);
+        self.set_scale(scale);
     }
 
     fn animate_scale(self: &Rc<Self>, target: f64, duration_ms: u64) {
@@ -951,7 +971,7 @@ impl IconCard {
         // animation frame instead of reserving 2x gaps for everyone.
         self.slot.set_size_request(size, size);
         for widget in [
-            self.picture.clone().upcast::<gtk::Widget>(),
+            self.picture_frame.clone().upcast::<gtk::Widget>(),
             self.placeholder.clone().upcast::<gtk::Widget>(),
         ] {
             widget.set_size_request(size, size);

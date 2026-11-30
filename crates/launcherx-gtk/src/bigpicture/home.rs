@@ -21,7 +21,7 @@ use super::cards::{ICON_FOCUS_SCALE, IconCard};
 use super::layers::stop_animation;
 use super::logo::LogoView;
 use super::status;
-use super::{BigPicture, format_timestamp};
+use super::{BigPicture, HERO_PLAY_HEIGHT, format_timestamp};
 
 /// How many viewports of icons keep their covers decoded around the rail.
 const ICON_PREFETCH_VIEWPORTS: f64 = 0.75;
@@ -35,14 +35,12 @@ const PREVIEW_SETTLE: Duration = Duration::from_millis(400);
 /// The blurred cover/hero behind the rail is heavier: wait longer so even a
 /// scroll with a short pause between steps never swaps the background.
 const BACKGROUND_SETTLE: Duration = Duration::from_millis(550);
-/// Grow the selected icon only after the strip tween has finished.
-const GROW_SETTLE: Duration = Duration::from_millis(400);
 /// `.bp-icon-card` padding (2 px per side in bigpicture.css).
 const ICON_CARD_PADDING: f64 = 4.0;
 
 /// Maximum width of the centered content column. The margins grow on wide
 /// screens instead of stretching covers indefinitely.
-const MAX_CONTENT_WIDTH: f64 = 1600.0;
+pub(crate) const MAX_CONTENT_WIDTH: f64 = 1600.0;
 
 /// Left padding shared by the top bar, the hero content and the fixed card
 /// anchor. On very wide windows the content column stops growing, so the covers
@@ -93,7 +91,11 @@ pub(crate) struct Home {
     info_transition: Cell<bool>,
     fade: RefCell<Option<adw::TimedAnimation>>,
     fade_token: Cell<u64>,
-    scroll_token: Cell<u64>,
+    /// Shared by every tween closure: cloning a `Cell` would copy its value
+    /// and leave older tweens running forever.
+    scroll_token: Rc<Cell<u64>>,
+    /// True while the current rail tween is still writing the adjustment.
+    scroll_active: Rc<Cell<bool>>,
     load_source: RefCell<Option<glib::SourceId>>,
     preview_token: Cell<u64>,
     background_token: Cell<u64>,
@@ -161,10 +163,23 @@ impl Home {
             .kinetic_scrolling(true)
             .hexpand(true)
             .vexpand(false)
+            // The rail lists the whole library: without this, the sum of the
+            // covers becomes the page's natural width and enlarging them
+            // widens every Big Picture page instead of only scrolling the rail.
+            .propagate_natural_width(false)
             .propagate_natural_height(false)
             .child(&strip_box)
             .css_classes(["bp-icon-scroller"])
             .build();
+        super::apply_focus_bleed(&strip, strip_box.upcast_ref::<gtk::Widget>());
+        // The rail owns its fixed-cursor anchoring. GtkScrolledWindow wraps the
+        // box in a GtkViewport whose default focus-following animation would
+        // also write the adjustment while our tween is running.
+        if let Some(child) = strip.child()
+            && let Ok(viewport) = child.downcast::<gtk::Viewport>()
+        {
+            viewport.set_scroll_to_focus(false);
+        }
         content.append(&strip);
         let spacer = gtk::Box::builder().vexpand(true).build();
         content.append(&spacer);
@@ -211,11 +226,20 @@ impl Home {
             .label(i18n::tr(lang, "bp_play"))
             .css_classes(["bp-play-pill"])
             .build();
+        let more_icon = gtk::Image::builder()
+            .icon_name("view-more-horizontal-symbolic")
+            .pixel_size(20)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .build();
         let more = gtk::Button::builder()
-            .label("…")
+            .child(&more_icon)
             .tooltip_text(i18n::tr(lang, "bp_details"))
             .css_classes(["bp-more-button"])
             .build();
+        more.set_size_request(HERO_PLAY_HEIGHT, HERO_PLAY_HEIGHT);
         let actions = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
@@ -277,7 +301,8 @@ impl Home {
             info_transition: Cell::new(false),
             fade: RefCell::new(None),
             fade_token: Cell::new(0),
-            scroll_token: Cell::new(0),
+            scroll_token: Rc::new(Cell::new(0)),
+            scroll_active: Rc::new(Cell::new(false)),
             load_source: RefCell::new(None),
             preview_token: Cell::new(0),
             background_token: Cell::new(0),
@@ -381,7 +406,10 @@ impl Home {
         }
         self.padding.set(pad);
         let pad = pad.round() as i32;
-        self.strip_box.set_margin_start(pad);
+        // `apply_focus_bleed` pulls the scroller out by FOCUS_BLEED; the rail
+        // must add it back so the selected cover lands exactly on the shared
+        // content axis while its ring paints in the bleed outside it.
+        self.strip_box.set_margin_start(pad + super::FOCUS_BLEED);
         self.bottom.set_margin_start(pad);
         self.update_end_margin(bp);
         self.place_card_title();
@@ -461,7 +489,7 @@ impl Home {
         // The row is modular horizontally, but the rail always reserves the
         // focused 2x height vertically so enlarging a square never clips it.
         let focus_size = (size.icon_size as f64 * ICON_FOCUS_SCALE).round() as i32;
-        self.strip.set_height_request(focus_size + 76);
+        self.strip.set_height_request(focus_size + 64);
         self.update_end_margin(bp);
         self.layout_card_title(bp);
         self.stack.set_visible_child_name("content");
@@ -576,6 +604,7 @@ impl Home {
         }
         let index = self.selected.get().min(total - 1);
         match direction {
+            Direction::Up => bp.focus_topbar_from_content(),
             Direction::Left if index > 0 => self.apply_selection(bp, index - 1, true, true),
             Direction::Right if index + 1 < total => {
                 self.apply_selection(bp, index + 1, true, true)
@@ -639,30 +668,45 @@ impl Home {
             return;
         }
         let index = index.min(total - 1);
-        let previous = self.selected.get();
-        if previous != index
-            && let Some(card) = self.cards.borrow().get(previous)
-        {
-            card.set_selected_scrolling(false);
+        self.cancel_grow();
+        // Keep exactly one card selected/zoomed/ringed. This also repairs any
+        // stale state left by a page remap or a library reorder.
+        let cards = self.cards.borrow();
+        for (position, card) in cards.iter().enumerate() {
+            if position != index && card.needs_reset() {
+                card.set_selected_scrolling(false);
+            }
         }
+        drop(cards);
         self.selected.set(index);
         let Some(id) = self.ids.borrow().get(index).cloned() else {
             return;
         };
         let motion = animate && !bp.reduce_motion();
         if let Some(card) = self.cards.borrow().get(index) {
-            if motion {
-                card.set_selected_scrolling(true);
-                self.schedule_grow(bp, &id);
-            } else {
-                card.set_selected_scrolling(true);
+            card.set_selected_scrolling(true);
+            if !motion && !bp.navigation_held() {
                 card.grow_selected();
             }
             if focus {
                 card.button.grab_focus();
             }
         }
-        self.scroll_to_selection(bp, index, motion);
+        let grow = motion.then(|| {
+            let weak = Rc::downgrade(bp);
+            let id = id.clone();
+            Box::new(move || {
+                if let Some(bp) = weak.upgrade() {
+                    bp.home.grow_settled(&bp, &id);
+                }
+            }) as Box<dyn FnOnce()>
+        });
+        if !motion {
+            // A click or focus jump must not leave an earlier glide writing
+            // the adjustment behind the new fixed value.
+            self.scroll_token.set(self.scroll_token.get() + 1);
+        }
+        self.scroll_to_selection(bp, index, motion, grow);
         self.place_card_title();
         if motion {
             // Fast rail scrolling is dominated by the cards themselves. Keep
@@ -681,12 +725,37 @@ impl Home {
         }
     }
 
-    fn schedule_grow(&self, bp: &Rc<BigPicture>, game_id: &str) {
-        let token = self.grow_token.get() + 1;
-        self.grow_token.set(token);
+    fn cancel_grow(&self) {
+        self.grow_token.set(self.grow_token.get() + 1);
+    }
+
+    /// Called when the controller/keyboard direction is released. While it is
+    /// held the selected icon stays at 1x; once the rail is at rest it grows.
+    pub(crate) fn navigation_released(&self, bp: &Rc<BigPicture>) {
+        if bp.screen.get() != super::Screen::Home || self.scroll_active.get() {
+            return;
+        }
+        if let Some(id) = self.selected_id() {
+            self.grow_settled(bp, &id);
+        }
+    }
+
+    /// Grows the newly selected icon once its scroll tween has reached the
+    /// fixed anchor. Growing during the tween would reflow the row under it.
+    fn grow_settled(&self, bp: &Rc<BigPicture>, game_id: &str) {
+        let token = self.grow_token.get();
+        if bp.navigation_held()
+            || bp.screen.get() != super::Screen::Home
+            || self.selected_id().as_deref() != Some(game_id)
+        {
+            return;
+        }
+        if let Some(card) = self.cards.borrow().get(self.selected.get()) {
+            card.grow_selected();
+        }
         let weak = Rc::downgrade(bp);
         let id = game_id.to_string();
-        glib::timeout_add_local_once(GROW_SETTLE, move || {
+        glib::timeout_add_local_once(Duration::from_millis(120), move || {
             let Some(bp) = weak.upgrade() else {
                 return;
             };
@@ -696,24 +765,7 @@ impl Home {
             {
                 return;
             }
-            if let Some(card) = bp.home.cards.borrow().get(bp.home.selected.get()) {
-                card.grow_selected();
-            }
-            let weak = Rc::downgrade(&bp);
-            let id = id.clone();
-            let token = bp.home.grow_token.get();
-            glib::timeout_add_local_once(Duration::from_millis(120), move || {
-                let Some(bp) = weak.upgrade() else {
-                    return;
-                };
-                if bp.home.grow_token.get() != token
-                    || bp.screen.get() != super::Screen::Home
-                    || bp.home.selected_id().as_deref() != Some(id.as_str())
-                {
-                    return;
-                }
-                bp.home.set_card_title(&bp, &id);
-            });
+            bp.home.set_card_title(&bp, &id);
         });
     }
 
@@ -807,9 +859,15 @@ impl Home {
     }
 
     /// Scrolls the strip so the selected card lands exactly on the fixed
-    /// anchor. With only one card enlarged, the stable position of card `i` is
-    /// `i * pitch`, so the target does not depend on the transient reflow.
-    fn scroll_to_selection(&self, bp: &Rc<BigPicture>, index: usize, animate: bool) {
+    /// anchor. Every card is 1x while the tween runs (the previous selection
+    /// is collapsed first), so the stable position of card `i` is `i * pitch`.
+    fn scroll_to_selection(
+        &self,
+        bp: &Rc<BigPicture>,
+        index: usize,
+        animate: bool,
+        settled: Option<Box<dyn FnOnce()>>,
+    ) {
         let size = bp.size.get();
         let pitch =
             (size.icon_size as f64 + ICON_CARD_PADDING + self.strip_box.spacing() as f64).max(1.0);
@@ -817,9 +875,13 @@ impl Home {
         let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
         let target = (index as f64 * pitch).clamp(adjustment.lower(), upper);
         if animate {
-            self.animate_adjustment(adjustment, target);
+            self.animate_adjustment(adjustment, target, settled);
         } else {
+            self.scroll_active.set(false);
             adjustment.set_value(target);
+            if let Some(settled) = settled {
+                settled();
+            }
         }
     }
 
@@ -831,7 +893,7 @@ impl Home {
             return;
         }
         let index = self.selected.get().min(total - 1);
-        self.scroll_to_selection(bp, index, false);
+        self.scroll_to_selection(bp, index, false, None);
     }
 
     /// Reserves enough trailing space for the last game to reach the fixed
@@ -851,16 +913,28 @@ impl Home {
         }
     }
 
-    /// Smooth horizontal glide, matching the console feel. A token cancels the
-    /// previous tween when the user moves again before it settles.
-    fn animate_adjustment(&self, adjustment: gtk::Adjustment, target: f64) {
+    /// Smooth horizontal glide, matching the console feel. A shared token
+    /// cancels the previous tween when the user moves again before it settles.
+    fn animate_adjustment(
+        &self,
+        adjustment: gtk::Adjustment,
+        target: f64,
+        settled: Option<Box<dyn FnOnce()>>,
+    ) {
         let token = self.scroll_token.get() + 1;
         self.scroll_token.set(token);
         let from = adjustment.value();
+        let mut settled = settled;
         if (from - target).abs() < 0.5 {
+            self.scroll_active.set(false);
             adjustment.set_value(target);
+            if let Some(settled) = settled.take() {
+                settled();
+            }
             return;
         }
+        self.scroll_active.set(true);
+        let active = self.scroll_active.clone();
         let cell = self.scroll_token.clone();
         let mut step = 0u32;
         const STEPS: u32 = 22;
@@ -873,6 +947,10 @@ impl Home {
             let eased = 1.0 - (1.0 - progress).powi(3);
             adjustment.set_value(from + (target - from) * eased);
             if step >= STEPS {
+                active.set(false);
+                if let Some(settled) = settled.take() {
+                    settled();
+                }
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
@@ -1227,19 +1305,13 @@ impl Home {
         }
     }
 
-    pub(crate) fn apply_thumbnail(
-        &self,
-        game_id: &str,
-        generation: u64,
-        path: Option<&Path>,
-        color: Option<u32>,
-    ) {
+    pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
         for card in self.cards.borrow().iter() {
-            if card.game_id().as_deref() == Some(game_id) && card.generation() == generation {
-                if let Some(path) = path {
-                    card.apply_thumbnail(path);
-                }
-                card.set_ring_color(color);
+            if card.game_id().as_deref() == Some(game_id)
+                && card.generation() == generation
+                && let Some(path) = path
+            {
+                card.apply_thumbnail(path);
             }
         }
     }

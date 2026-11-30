@@ -20,6 +20,7 @@ mod launch;
 mod layers;
 mod logo;
 mod ring;
+mod search;
 mod settings_page;
 mod status;
 
@@ -37,6 +38,7 @@ use launcherx_core::i18n::{self, Lang};
 use crate::app::{GameStatus, Ui};
 use crate::artwork_fetch::ArtworkFetcher;
 use crate::backdrop;
+use crate::dynamic_theme::Palette;
 use crate::gamepad::{self, Button, Direction, Event as PadEvent};
 use launcherx_core::model::LaunchMode;
 
@@ -44,7 +46,8 @@ use browser::{Browser, BrowserMode};
 use detail::Detail;
 use home::Home;
 use launch::LaunchOverlay;
-use layers::{Crossfade, OpacityFade};
+use layers::{Crossfade, OpacityFade, stop_animation};
+use search::{SearchOverlay, SearchSnapshot};
 use settings_page::SettingsPage;
 
 /// Top-level screens. `Detail`, `Search` and `Settings` remember where they
@@ -79,16 +82,27 @@ impl Screen {
 
 /// Artwork dissolve durations: long enough to read as a blend, short enough to
 /// feel immediate while browsing quickly with the D-pad.
+/// Single source of truth for the top bar control height. CSS mirrors it via
+/// `--topbar-control-height`; GTK size requests use the same value.
+const TOPBAR_CONTROL_HEIGHT: i32 = 44;
+/// Symbolic icon size inside the top-bar circles (~45% of the diameter).
+const TOPBAR_ICON_SIZE: i32 = 20;
+
 const BACKGROUND_FADE_MS: u32 = 900;
 const HERO_FADE_MS: u32 = 850;
 const HOME_FADE_MS: u32 = 700;
+/// Every screen change is one simple crossfade, quick but not abrupt. Slides
+/// were removed: they read as the whole grid scrolling away.
+const SCREEN_FADE_MS: u32 = 240;
+/// Shorter than the stack crossfade: the full-page grounds (Settings veil and
+/// Detail scrim) settle before the old page finishes dissolving.
+const PAGE_VEIL_FADE_MS: u32 = 220;
 
 /// Card geometry for the current screen. Recomputed when the window changes
 /// size so cards stay readable on 720p televisions and 4K monitors alike.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BpSize {
     pub grid_w: i32,
-    pub grid_h: i32,
     pub home_w: i32,
     pub icon_size: i32,
     pub logo_max: i32,
@@ -98,16 +112,31 @@ pub(crate) struct BpSize {
 }
 
 impl BpSize {
-    fn compute(window_width: i32, cover_scale: f64) -> Self {
+    fn compute(window_width: i32, window_height: i32, cover_scale: f64) -> Self {
         let width = if window_width > 0 { window_width } else { 1920 };
+        let height = if window_height > 0 {
+            window_height
+        } else {
+            1080
+        };
         let scale = (width as f64 / 1920.0).clamp(0.85, 2.0) * cover_scale.clamp(0.7, 1.5);
+        // Only the width is a preference: heights follow the 2:3 cover ratio
+        // after the grid has fitted itself to the content axis.
         let grid_w = (198.0 * scale).round() as i32;
-        let grid_h = (grid_w as f64 * 1.5).round() as i32;
         let home_scale = scale.min(2.0);
         let home_w = (225.0 * home_scale).round() as i32;
-        let icon_size = (112.0 * home_scale).round() as i32;
+        // The rail and the hero column share the viewport height with the top
+        // bar. Letting both grow with the cover slider made the stack allocate
+        // an oversized page to every screen, so cap the two vertical budgets
+        // against the actual window height.
+        let vref = (height as f64 / 1080.0).clamp(0.7, 1.5);
+        let icon_size = (112.0 * home_scale)
+            .round()
+            .clamp(48.0, (160.0 * vref).round()) as i32;
         let logo_max = (600.0 * home_scale).round().clamp(420.0, 1000.0) as i32;
-        let logo_height = (200.0 * home_scale).round().clamp(150.0, 380.0) as i32;
+        let logo_height = (200.0 * home_scale)
+            .round()
+            .clamp(96.0, (200.0 * vref).round()) as i32;
         let margin = ((width as f64 * 0.04).round() as i32).clamp(28, 104);
         let tier = if width >= 2600 {
             3
@@ -118,7 +147,6 @@ impl BpSize {
         };
         Self {
             grid_w,
-            grid_h,
             home_w,
             icon_size,
             logo_max,
@@ -139,6 +167,28 @@ struct TopBar {
     exit: gtk::Button,
 }
 
+impl TopBar {
+    /// Focus order: section pills, then the three actions. The clock is
+    /// informational and deliberately excluded.
+    fn widgets(&self) -> Vec<gtk::Widget> {
+        [
+            self.home.clone().upcast::<gtk::Widget>(),
+            self.library.clone().upcast::<gtk::Widget>(),
+            self.search.clone().upcast::<gtk::Widget>(),
+            self.settings.clone().upcast::<gtk::Widget>(),
+            self.exit.clone().upcast::<gtk::Widget>(),
+        ]
+        .into_iter()
+        .collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusZone {
+    Content,
+    TopBar,
+}
+
 pub(crate) struct BigPicture {
     pub(crate) ui: Rc<Ui>,
     /// Page placed in the window stack. Wrapping the interface in a toast
@@ -153,16 +203,26 @@ pub(crate) struct BigPicture {
     /// dimming gradient, sharp hero and its scrim. Both artwork layers dissolve
     /// between games and never expose a half-decoded texture.
     bg_base: gtk::Box,
-    /// Two flat gradients sampled from the selected cover, alternated so a
-    /// change of game blends instead of flashing. Used by Library and Search.
-    bg_colors: [gtk::Box; 2],
-    colors_fades: [OpacityFade; 2],
-    colors_active: Cell<usize>,
     colors_generation: Cell<u64>,
     colors_game: RefCell<Option<String>>,
     palette_pool: backdrop::PalettePool,
-    color_providers: [gtk::CssProvider; 2],
+    /// In-flight palette request coming from the global search. It only fills
+    /// the cache and the overlay palette: it must not repaint the Home page
+    /// behind the opaque search surface.
+    search_palette_request: RefCell<Option<(String, u64)>>,
+    search_palette_generation: Cell<u64>,
+    palette_provider: gtk::CssProvider,
+    palette: Cell<Palette>,
+    palette_animation: RefCell<Option<adw::TimedAnimation>>,
+    palette_token: Cell<u64>,
+    palette_cache: RefCell<HashMap<String, Palette>>,
     bg_cover: Rc<Crossfade>,
+    /// Full-window Material You gradient shown when the game has no hero
+    /// artwork: two muted cover colours at 45°, instead of stretching a cover.
+    hero_fallback: gtk::Box,
+    hero_fallback_fade: OpacityFade,
+    hero_fallback_provider: gtk::CssProvider,
+    hero_fallback_game: RefCell<Option<String>>,
     bg_dim: gtk::Box,
     bg_hero: Rc<Crossfade>,
     bg_hero_scrim: gtk::Box,
@@ -175,6 +235,15 @@ pub(crate) struct BigPicture {
     home_panel_fade: OpacityFade,
     home_scrim: gtk::Box,
     home_scrim_fade: OpacityFade,
+    /// Full-window opaque ground for Settings. The page itself is inset on the
+    /// shared content axis, so its own background cannot reach the margins or
+    /// the top bar; this layer sits above every backdrop and below the content.
+    settings_veil: gtk::Box,
+    settings_veil_fade: OpacityFade,
+    /// Full-window scrim for Detail. The page inset cannot darken the whole
+    /// screen, so this layer hides the unscrimmed artwork outside it.
+    detail_scrim: gtk::Box,
+    detail_scrim_fade: OpacityFade,
     home_blur_generation: Cell<u64>,
     home_blur_game: RefCell<Option<String>>,
     home_blur_pool: backdrop::HomeBlurPool,
@@ -189,9 +258,13 @@ pub(crate) struct BigPicture {
     pub(crate) home: Home,
     pub(crate) browser: Browser,
     pub(crate) detail: Detail,
-    pub(crate) settings: SettingsPage,
+    pub(crate) settings: Rc<SettingsPage>,
 
     launch_overlay: LaunchOverlay,
+    search: Rc<SearchOverlay>,
+    search_open: Cell<bool>,
+    /// Saved result context when a game was opened from search.
+    search_return: RefCell<Option<SearchSnapshot>>,
     session_game: RefCell<Option<String>>,
     session_running: Cell<bool>,
     session_hidden: Cell<bool>,
@@ -212,10 +285,18 @@ pub(crate) struct BigPicture {
     /// changes are ignored for this short window.
     restoring: Cell<bool>,
     restore_token: Cell<u64>,
+    /// The top bar is a real focus zone, not just clickable decoration.
+    focus_zone: Cell<FocusZone>,
+    topbar_index: Cell<usize>,
+    /// Search/Settings opened from an icon return focus to that icon.
+    topbar_return: Cell<Option<usize>>,
+    /// Focus to restore when Down leaves the top bar.
+    content_focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
 
     gamepads: gamepad::Gamepads,
     controllers: RefCell<Vec<String>>,
     held: RefCell<Vec<Direction>>,
+    key_held: RefCell<Vec<Direction>>,
     repeat: RefCell<HashMap<Direction, Instant>>,
     tick: RefCell<Option<glib::SourceId>>,
     slow_tick: RefCell<Option<glib::SourceId>>,
@@ -263,18 +344,25 @@ pub(crate) fn apply_thumbnail(
     game_id: &str,
     generation: u64,
     path: Option<PathBuf>,
-    color: Option<u32>,
 ) {
     bp.home
-        .apply_thumbnail(game_id, generation, path.as_deref(), color);
+        .apply_thumbnail(game_id, generation, path.as_deref());
     bp.browser
-        .apply_thumbnail(game_id, generation, path.as_deref(), color);
+        .apply_thumbnail(game_id, generation, path.as_deref());
+    bp.search
+        .apply_thumbnail(game_id, generation, path.as_deref());
+    bp.detail
+        .apply_thumbnail(game_id, generation, path.as_deref());
 }
 
 impl BigPicture {
     fn new(ui: Rc<Ui>) -> Rc<Self> {
         let width = ui.window.width();
-        let size = BpSize::compute(width, ui.state.borrow().settings.big_picture_cover_scale);
+        let size = BpSize::compute(
+            width,
+            ui.window.height(),
+            ui.state.borrow().settings.big_picture_cover_scale,
+        );
         let lang = ui.lang();
 
         let bg_base = gtk::Box::builder()
@@ -283,21 +371,13 @@ impl BigPicture {
             .vexpand(true)
             .css_classes(["bp-backdrop-base"])
             .build();
-        let bg_colors = [
-            gtk::Box::builder()
-                .hexpand(true)
-                .vexpand(true)
-                .opacity(0.0)
-                .css_classes(["bp-cover-colors", "bp-cover-colors-a"])
-                .build(),
-            gtk::Box::builder()
-                .hexpand(true)
-                .vexpand(true)
-                .opacity(0.0)
-                .css_classes(["bp-cover-colors", "bp-cover-colors-b"])
-                .build(),
-        ];
         let bg_cover = Crossfade::new("bp-backdrop");
+        let hero_fallback = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .opacity(0.0)
+            .css_classes(["bp-hero-fallback"])
+            .build();
         let bg_dim = gtk::Box::builder()
             .hexpand(true)
             .vexpand(true)
@@ -336,12 +416,28 @@ impl BigPicture {
             .opacity(0.0)
             .css_classes(["bp-home-scrim"])
             .build();
+        let settings_veil = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .can_target(false)
+            .opacity(0.0)
+            .css_classes(["bp-settings-veil"])
+            .build();
+        let detail_scrim = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .can_target(false)
+            .opacity(0.0)
+            .css_classes(["bp-detail-scrim"])
+            .build();
         let background = gtk::Grid::builder().hexpand(true).vexpand(true).build();
         background.attach(&bg_base, 0, 0, 1, 1);
-        for layer in &bg_colors {
-            background.attach(layer, 0, 0, 1, 1);
-        }
         background.attach(&bg_cover.area, 0, 0, 1, 1);
+        background.attach(&hero_fallback, 0, 0, 1, 1);
         background.attach(&bg_dim, 0, 0, 1, 1);
         background.attach(&bg_hero.area, 0, 0, 1, 1);
         background.attach(&bg_hero_scrim, 0, 0, 1, 1);
@@ -351,14 +447,15 @@ impl BigPicture {
         let home = Home::new(lang);
         let browser = Browser::new(lang);
         let detail = Detail::new(lang);
-        let settings = SettingsPage::new(lang);
+        let settings = Rc::new(SettingsPage::new(lang));
         let launch_overlay = LaunchOverlay::new(lang);
+        let search = Rc::new(SearchOverlay::new(lang));
 
         let stack = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(380)
+            .transition_duration(SCREEN_FADE_MS)
             .build();
         stack.add_named(&home.page, Some("bp-home"));
         stack.add_named(&browser.page, Some("bp-browser"));
@@ -374,8 +471,11 @@ impl BigPicture {
         let root = gtk::Overlay::builder().child(&background).build();
         root.add_overlay(&home_blur_panel);
         root.add_overlay(&home_scrim);
+        root.add_overlay(&settings_veil);
+        root.add_overlay(&detail_scrim);
         root.add_overlay(&content);
         root.add_overlay(&launch_overlay.root);
+        root.add_overlay(&search.root);
         root.add_css_class("bp-root");
         let page = adw::ToastOverlay::new();
         page.set_child(Some(&root));
@@ -407,29 +507,34 @@ impl BigPicture {
             ui.tx.clone(),
         );
         let artwork_index = ui.state.borrow().dirs.artwork_index_file();
-        let artwork_root = ui.state.borrow().dirs.artwork_dir();
         let artwork: HashMap<String, ArtworkPaths> = ArtworkCache::open(&artwork_index)
             .existing()
             .into_iter()
             .collect();
-        let artwork_fetcher = ArtworkFetcher::start(artwork_index, artwork_root, ui.tx.clone());
+        // One worker serves both modes: automatic fetches from library scans
+        // and Big Picture navigation share its cache and its background thread.
+        let artwork_fetcher = ui.artwork_fetcher.clone();
         let hero_scrim_fade = OpacityFade::new(&bg_hero_scrim);
         let home_panel_fade = OpacityFade::new(&home_blur_panel);
         let home_scrim_fade = OpacityFade::new(&home_scrim);
-        let colors_fades = [
-            OpacityFade::new(&bg_colors[0]),
-            OpacityFade::new(&bg_colors[1]),
-        ];
+        let settings_veil_fade = OpacityFade::new(&settings_veil);
+        let detail_scrim_fade = OpacityFade::new(&detail_scrim);
         let palette_pool = backdrop::PalettePool::start(ui.tx.clone());
-        let color_providers = [gtk::CssProvider::new(), gtk::CssProvider::new()];
+        let hero_fallback_provider = gtk::CssProvider::new();
+        let palette_provider = gtk::CssProvider::new();
+        let palette = Palette::default();
+        palette_provider.load_from_string(&palette.to_css());
         if let Some(display) = gtk::gdk::Display::default() {
-            for provider in &color_providers {
-                gtk::style_context_add_provider_for_display(
-                    &display,
-                    provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-                );
-            }
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &palette_provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &hero_fallback_provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+            );
         }
 
         let bp = Rc::new(Self {
@@ -440,14 +545,21 @@ impl BigPicture {
             stack,
             topbar,
             bg_base,
-            bg_colors,
-            colors_fades,
-            colors_active: Cell::new(1),
             colors_generation: Cell::new(0),
             colors_game: RefCell::new(None),
             palette_pool,
-            color_providers,
+            search_palette_request: RefCell::new(None),
+            search_palette_generation: Cell::new(0),
+            palette_provider,
+            palette: Cell::new(palette),
+            palette_animation: RefCell::new(None),
+            palette_token: Cell::new(0),
+            palette_cache: RefCell::new(HashMap::new()),
             bg_cover,
+            hero_fallback_fade: OpacityFade::new(&hero_fallback),
+            hero_fallback,
+            hero_fallback_provider,
+            hero_fallback_game: RefCell::new(None),
             bg_dim,
             bg_hero,
             bg_hero_scrim,
@@ -457,6 +569,10 @@ impl BigPicture {
             home_panel_fade,
             home_scrim,
             home_scrim_fade,
+            settings_veil,
+            settings_veil_fade,
+            detail_scrim,
+            detail_scrim_fade,
             home_blur_generation: Cell::new(0),
             home_blur_game: RefCell::new(None),
             home_blur_pool,
@@ -472,6 +588,9 @@ impl BigPicture {
             detail,
             settings,
             launch_overlay,
+            search,
+            search_open: Cell::new(false),
+            search_return: RefCell::new(None),
             session_game: RefCell::new(None),
             session_running: Cell::new(false),
             session_hidden: Cell::new(false),
@@ -488,9 +607,14 @@ impl BigPicture {
             seen_generation: Cell::new(ui.content_generation.get()),
             restoring: Cell::new(false),
             restore_token: Cell::new(0),
+            focus_zone: Cell::new(FocusZone::Content),
+            topbar_index: Cell::new(0),
+            topbar_return: Cell::new(None),
+            content_focus: RefCell::new(None),
             gamepads: gamepad::Gamepads::start(),
             controllers: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
+            key_held: RefCell::new(Vec::new()),
             repeat: RefCell::new(HashMap::new()),
             tick: RefCell::new(None),
             slow_tick: RefCell::new(None),
@@ -504,6 +628,18 @@ impl BigPicture {
     }
 
     fn connect(self: &Rc<Self>) {
+        // Mouse motion re-enables hover highlighting; controller/keyboard input
+        // suppresses it so only the single focus ring remains visible.
+        let weak = Rc::downgrade(self);
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(move |_, _, _| {
+            if let Some(bp) = weak.upgrade() {
+                bp.root.remove_css_class("bp-controller-input");
+            }
+        });
+        self.root.add_controller(motion);
+
+        self.search.connect(self);
         let weak = Rc::downgrade(self);
         self.topbar
             .home
@@ -523,7 +659,19 @@ impl BigPicture {
         let weak = Rc::downgrade(self);
         self.topbar
             .exit
-            .connect_clicked(move |_| upgrade(&weak, |bp| bp.deactivate()));
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_exit_confirmation()));
+
+        for (index, widget) in self.topbar.widgets().into_iter().enumerate() {
+            let weak = Rc::downgrade(self);
+            widget.connect_notify_local(Some("has-focus"), move |widget, _| {
+                if !widget.has_focus() {
+                    return;
+                }
+                if let Some(bp) = weak.upgrade() {
+                    bp.note_topbar_focus(index);
+                }
+            });
+        }
 
         let weak = Rc::downgrade(self);
         self.launch_overlay
@@ -546,12 +694,33 @@ impl BigPicture {
             if !bp.active.get() {
                 return glib::Propagation::Proceed;
             }
+            bp.root.add_css_class("bp-controller-input");
             if bp.session_hidden.get() {
                 return glib::Propagation::Stop;
             }
             if bp.launch_overlay.is_visible() || bp.session_game.borrow().is_some() {
                 if key == gtk::gdk::Key::Escape {
                     bp.cancel_launch();
+                }
+                return glib::Propagation::Stop;
+            }
+            if bp.search_open.get() {
+                match key {
+                    gtk::gdk::Key::Up => bp.search.navigate(Direction::Up),
+                    gtk::gdk::Key::Down => bp.search.navigate(Direction::Down),
+                    gtk::gdk::Key::Left => bp.search.navigate(Direction::Left),
+                    gtk::gdk::Key::Right => bp.search.navigate(Direction::Right),
+                    gtk::gdk::Key::Escape => bp.close_search(),
+                    gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => bp.search.confirm(),
+                    gtk::gdk::Key::BackSpace => bp.search.backspace(),
+                    gtk::gdk::Key::Tab => {
+                        if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                            bp.search.navigate(Direction::Left);
+                        } else {
+                            bp.search.navigate(Direction::Right);
+                        }
+                    }
+                    _ => return glib::Propagation::Proceed,
                 }
                 return glib::Propagation::Stop;
             }
@@ -571,6 +740,9 @@ impl BigPicture {
                         return glib::Propagation::Stop;
                     }
                     return glib::Propagation::Proceed;
+                }
+                if !bp.key_held.borrow().contains(&direction) {
+                    bp.key_held.borrow_mut().push(direction);
                 }
                 bp.navigate(direction);
                 return glib::Propagation::Stop;
@@ -624,6 +796,23 @@ impl BigPicture {
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
+            }
+        });
+        let weak = Rc::downgrade(self);
+        key.connect_key_released(move |_, key, _, _| {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            let direction = match key {
+                gtk::gdk::Key::Up => Direction::Up,
+                gtk::gdk::Key::Down => Direction::Down,
+                gtk::gdk::Key::Left => Direction::Left,
+                gtk::gdk::Key::Right => Direction::Right,
+                _ => return,
+            };
+            bp.key_held.borrow_mut().retain(|item| *item != direction);
+            if !bp.navigation_held() {
+                bp.home.navigation_released(&bp);
             }
         });
         self.root.add_controller(key);
@@ -798,6 +987,7 @@ impl BigPicture {
         self.stop_session_tick();
         self.stop_ticks();
         self.held.borrow_mut().clear();
+        self.key_held.borrow_mut().clear();
         self.repeat.borrow_mut().clear();
         self.gamepads.drain();
         self.ui.pause_animations();
@@ -931,6 +1121,7 @@ impl BigPicture {
         }
         self.stop_ticks();
         self.held.borrow_mut().clear();
+        self.key_held.borrow_mut().clear();
         self.repeat.borrow_mut().clear();
         // Drop the large artwork textures while the desktop is on screen: the
         // interface is re-entered through the normal selection path anyway.
@@ -940,6 +1131,8 @@ impl BigPicture {
         self.home_blur.hide(0);
         self.home_blur_panel.set_opacity(0.0);
         self.home_scrim.set_opacity(0.0);
+        self.settings_veil_fade.to(0.0, 0);
+        self.detail_scrim_fade.to(0.0, 0);
         self.bg_hero_scrim.set_opacity(0.0);
         *self.bg_game.borrow_mut() = None;
         *self.hero_game.borrow_mut() = None;
@@ -1017,7 +1210,11 @@ impl BigPicture {
             })
         };
         if let Some(direction) = repeat {
-            self.navigate(direction);
+            if self.search_open.get() {
+                self.search.navigate(direction);
+            } else {
+                self.navigate(direction);
+            }
             self.repeat
                 .borrow_mut()
                 .insert(direction, now + Duration::from_millis(105));
@@ -1026,6 +1223,32 @@ impl BigPicture {
 
     fn handle_pad_event(self: &Rc<Self>, event: PadEvent) {
         if self.session_hidden.get() {
+            return;
+        }
+        self.root.add_css_class("bp-controller-input");
+        if self.search_open.get() {
+            match event {
+                PadEvent::Direction {
+                    direction,
+                    pressed: true,
+                } => self.search.navigate(direction),
+                PadEvent::Button {
+                    button,
+                    pressed: true,
+                } => match button {
+                    Button::South => self.search.confirm(),
+                    Button::East | Button::Back => {
+                        if !self.search.back() {
+                            self.close_search();
+                        }
+                    }
+                    Button::West => self.search.backspace(),
+                    Button::North => self.search.space(),
+                    Button::Start => self.search.go_to_results(),
+                    _ => {}
+                },
+                _ => {}
+            }
             return;
         }
         if self.launch_overlay.is_visible() || self.session_game.borrow().is_some() {
@@ -1052,6 +1275,7 @@ impl BigPicture {
                 self.controllers.borrow_mut().retain(|item| item != &name);
                 self.held.borrow_mut().clear();
                 self.repeat.borrow_mut().clear();
+                self.navigation_released();
                 self.settings
                     .set_controller_status(&self.controller_status());
             }
@@ -1069,6 +1293,7 @@ impl BigPicture {
                 } else {
                     self.held.borrow_mut().retain(|item| *item != direction);
                     self.repeat.borrow_mut().remove(&direction);
+                    self.navigation_released();
                 }
             }
             PadEvent::Button { button, pressed } => {
@@ -1093,7 +1318,28 @@ impl BigPicture {
         }
     }
 
+    /// True while a direction key, D-pad button or stick is still held.
+    pub(crate) fn navigation_held(&self) -> bool {
+        !self.held.borrow().is_empty() || !self.key_held.borrow().is_empty()
+    }
+
+    fn navigation_released(self: &Rc<Self>) {
+        if !self.navigation_held() {
+            self.home.navigation_released(self);
+        }
+    }
+
     fn navigate(self: &Rc<Self>, direction: Direction) {
+        if let Some(index) = self.topbar_focus_index() {
+            let total = self.topbar.widgets().len();
+            match direction {
+                Direction::Left => self.focus_topbar((index + total - 1) % total),
+                Direction::Right => self.focus_topbar((index + 1) % total),
+                Direction::Down => self.focus_content(),
+                Direction::Up => {}
+            }
+            return;
+        }
         match self.screen.get() {
             Screen::Home => self.home.navigate(self, direction),
             Screen::Library | Screen::Search => self.browser.navigate(self, direction),
@@ -1103,6 +1349,10 @@ impl BigPicture {
     }
 
     fn confirm(self: &Rc<Self>) {
+        if self.search_open.get() {
+            self.search.confirm();
+            return;
+        }
         if let Some(focus) = gtk::prelude::RootExt::focus(&self.ui.window)
             && focus.is::<gtk::Button>()
         {
@@ -1116,9 +1366,7 @@ impl BigPicture {
                 }
             }
             Screen::Library | Screen::Search => {
-                if self.browser.text_focused() {
-                    self.browser.focus_results(self);
-                } else if let Some(id) = self.browser.selected_id() {
+                if let Some(id) = self.browser.selected_id() {
                     self.open_detail(&id);
                 }
             }
@@ -1128,6 +1376,30 @@ impl BigPicture {
     }
 
     fn back(self: &Rc<Self>) {
+        if self.search_open.get() {
+            if !self.search.back() {
+                self.close_search();
+            }
+            return;
+        }
+        if self.screen.get() == Screen::Settings && self.settings.back() {
+            return;
+        }
+        if self.screen.get() == Screen::Detail
+            && let Some(saved) = self.search_return.borrow_mut().take()
+        {
+            self.search.restore(&saved);
+            self.search_open.set(true);
+            return;
+        }
+        if self.topbar_focus_index().is_some() {
+            self.focus_content();
+            return;
+        }
+        if let Some(index) = self.topbar_return.take() {
+            self.focus_topbar(index);
+            return;
+        }
         match self.screen.get() {
             Screen::Home => self.deactivate(),
             Screen::Library => self.show_screen(Screen::Home),
@@ -1146,6 +1418,10 @@ impl BigPicture {
         if self.screen.get() == Screen::Detail {
             return;
         }
+        if self.screen.get() == Screen::Settings {
+            self.settings.cycle_category(delta);
+            return;
+        }
         let sections = [Screen::Home, Screen::Library];
         let current = self.screen.get();
         let index = sections
@@ -1157,21 +1433,41 @@ impl BigPicture {
     }
 
     fn open_search(self: &Rc<Self>) {
-        if self.screen.get() != Screen::Search {
-            self.previous.set(if self.screen.get() == Screen::Detail {
-                Screen::Library
-            } else {
-                self.screen.get()
-            });
+        if self.search_open.get() {
+            self.close_search();
+            return;
         }
-        self.show_screen(Screen::Search);
-        self.browser.focus_search();
+        self.previous.set(self.screen.get());
+        self.topbar_return.set(self.topbar_focus_index());
+        self.search_return.borrow_mut().take();
+        self.search_open.set(true);
+        self.search.show();
+    }
+
+    fn close_search(self: &Rc<Self>) {
+        if !self.search_open.get() {
+            return;
+        }
+        self.search.hide();
+        self.search_open.set(false);
+        self.search_return.borrow_mut().take();
+        self.focus_topbar(2);
+    }
+
+    /// A confirmed result keeps the selection in both presentations and opens
+    /// the detail page, the same action as activating a card in Home.
+    pub(crate) fn open_search_result(self: &Rc<Self>, game_id: &str) {
+        *self.search_return.borrow_mut() = Some(self.search.snapshot());
+        self.search.hide();
+        self.search_open.set(false);
+        self.open_detail(game_id);
     }
 
     fn toggle_settings(self: &Rc<Self>) {
         if self.screen.get() == Screen::Settings {
             self.back();
         } else {
+            self.topbar_return.set(self.topbar_focus_index());
             self.previous.set(self.screen.get());
             self.show_screen(Screen::Settings);
         }
@@ -1184,29 +1480,20 @@ impl BigPicture {
         if self.screen.get() != Screen::Detail {
             self.previous.set(self.screen.get());
         }
+        self.focus_zone.set(FocusZone::Content);
+        self.content_focus.borrow_mut().take();
         self.detail.show(self, game_id);
         self.screen.set(Screen::Detail);
         self.stack.set_transition_type(if self.reduce_motion() {
             gtk::StackTransitionType::None
         } else {
-            gtk::StackTransitionType::SlideUp
+            gtk::StackTransitionType::Crossfade
         });
         self.stack
             .set_visible_child_name(Screen::Detail.stack_name());
         self.update_home_layers();
         self.refresh_hero_for_selection();
         self.update_nav();
-        // Wait for the stack to map the page: opacity animations on an unmapped
-        // widget would never receive a frame clock tick.
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(16), move || {
-            if let Some(bp) = weak.upgrade()
-                && bp.active.get()
-                && bp.screen.get() == Screen::Detail
-            {
-                bp.detail.animate_enter(&bp);
-            }
-        });
     }
 
     /// Starts a short window where focus-driven selection changes are ignored.
@@ -1231,13 +1518,19 @@ impl BigPicture {
         if screen == Screen::Detail {
             return;
         }
+        // A new screen always starts in its content; the top bar is only
+        // entered explicitly with Up from the first content row.
+        self.focus_zone.set(FocusZone::Content);
+        self.content_focus.borrow_mut().take();
+        if screen != Screen::Settings {
+            self.topbar_return.set(None);
+        }
         self.begin_selection_restore();
         let old = self.screen.get();
         self.screen.set(screen);
-        self.stack.set_transition_type(match (old, screen) {
-            (Screen::Detail, _) if !self.reduce_motion() => gtk::StackTransitionType::SlideDown,
-            _ => gtk::StackTransitionType::Crossfade,
-        });
+        let _ = old;
+        self.stack
+            .set_transition_type(gtk::StackTransitionType::Crossfade);
         if let Some(mode) = screen.browser_mode() {
             self.browser.set_mode(self, mode);
         }
@@ -1248,16 +1541,33 @@ impl BigPicture {
             self.settings.refresh(self);
             self.settings
                 .set_controller_status(&self.controller_status());
+            self.apply_visual_settings();
         }
         self.stack.set_visible_child_name(screen.stack_name());
         self.update_home_layers();
         self.update_nav();
-        if screen == Screen::Settings {
-            self.hide_hero();
-        } else if screen != Screen::Detail {
+        if screen != Screen::Settings && screen != Screen::Detail {
             self.refresh_hero_for_selection();
         }
-        if let Some(id) = self.selected_game_id() {
+        // Settings always uses the neutral palette, even when a game is
+        // selected elsewhere. Leaving it restores the selection's palette
+        // through the same animated, debounced transition.
+        if screen == Screen::Settings {
+            self.clear_colors();
+        } else if old == Screen::Settings {
+            if let Some(id) = self.selected_game_id() {
+                if let Some(palette) = self.palette_cache.borrow().get(&id).copied() {
+                    self.queue_palette(palette);
+                } else {
+                    self.request_cover_colors(&id);
+                }
+            } else {
+                self.queue_palette(Palette::default());
+            }
+        }
+        if screen == Screen::Settings {
+            self.clear_backdrop();
+        } else if let Some(id) = self.selected_game_id() {
             self.request_backdrop(&id);
         } else {
             self.clear_backdrop();
@@ -1266,13 +1576,7 @@ impl BigPicture {
         match screen {
             Screen::Home => self.home.focus_selected(self),
             Screen::Library => self.browser.focus_selected(self),
-            Screen::Search => {
-                if old == Screen::Detail {
-                    self.browser.focus_results(self);
-                } else {
-                    self.browser.focus_search();
-                }
-            }
+            Screen::Search => self.browser.focus_results(self),
             Screen::Settings => self.settings.focus_first(),
             Screen::Detail => {}
         }
@@ -1357,6 +1661,122 @@ impl BigPicture {
         });
     }
 
+    /// While global search is open the rest of Big Picture is inert: no
+    /// pointer target, no focus, no hover-triggered artwork work.
+    pub(crate) fn set_search_background_interactive(&self, interactive: bool) {
+        self.content.set_sensitive(interactive);
+        self.content.set_can_target(interactive);
+    }
+
+    /// Per-game palette lookup for the search overlay. No extraction here: the
+    /// palette worker already cached it when the cover was prepared.
+    pub(crate) fn cached_palette(&self, game_id: &str) -> Option<Palette> {
+        self.palette_cache.borrow().get(game_id).copied()
+    }
+
+    fn topbar_focus_index(&self) -> Option<usize> {
+        let focus = gtk::prelude::RootExt::focus(&self.ui.window)?;
+        self.topbar
+            .widgets()
+            .iter()
+            .position(|widget| focus == *widget || focus.is_ancestor(widget))
+    }
+
+    /// Called by the top-bar focus notification as well as by our own
+    /// `grab_focus` calls; remember where to return when focus goes down.
+    fn note_topbar_focus(&self, index: usize) {
+        if self.focus_zone.get() != FocusZone::TopBar && self.topbar_focus_index().is_none() {
+            // Controller entry: the focus event arrives after `grab_focus`,
+            // so capture the content widget before that happens.
+            let focus = gtk::prelude::RootExt::focus(&self.ui.window);
+            *self.content_focus.borrow_mut() = focus
+                .and_then(|widget| widget.downcast::<gtk::Widget>().ok())
+                .map(|widget| widget.downgrade());
+        }
+        self.focus_zone.set(FocusZone::TopBar);
+        self.topbar_index.set(index);
+    }
+
+    pub(crate) fn focus_topbar(&self, index: usize) {
+        let widgets = self.topbar.widgets();
+        let index = index.min(widgets.len().saturating_sub(1));
+        self.note_topbar_focus(index);
+        widgets[index].grab_focus();
+    }
+
+    /// Up from the first content row lands on the matching section pill.
+    pub(crate) fn focus_topbar_from_content(&self) {
+        let index = match self.screen.get() {
+            Screen::Home | Screen::Detail | Screen::Settings => 0,
+            Screen::Library | Screen::Search => 1,
+        };
+        self.focus_topbar(index);
+    }
+
+    pub(crate) fn focus_top_bar_from_browser(&self) {
+        self.focus_topbar(1);
+    }
+
+    fn focus_selected_content(self: &Rc<Self>) {
+        match self.screen.get() {
+            Screen::Home => self.home.focus_selected(self),
+            Screen::Library => self.browser.focus_selected(self),
+            Screen::Search => self.browser.focus_results(self),
+            Screen::Detail => self.detail.focus_play(),
+            Screen::Settings => self.settings.focus_first(),
+        }
+    }
+
+    /// Down from the top bar restores the exact widget we came from, or the
+    /// screen's canonical selection when there is none.
+    fn focus_content(self: &Rc<Self>) {
+        self.focus_zone.set(FocusZone::Content);
+        let saved = self
+            .content_focus
+            .borrow()
+            .as_ref()
+            .and_then(|weak| weak.upgrade());
+        if let Some(widget) = saved
+            && widget.is_visible()
+        {
+            widget.grab_focus();
+        } else {
+            self.focus_selected_content();
+        }
+        self.content_focus.borrow_mut().take();
+    }
+
+    fn show_exit_confirmation(self: &Rc<Self>) {
+        tracing::debug!("Big Picture exit confirmation requested");
+        let lang = self.lang();
+        let running = self.ui.has_running_game();
+        let mut body = i18n::tr(lang, "bp_exit_confirm_body").to_string();
+        if running {
+            body.push('\n');
+            body.push_str(i18n::tr(lang, "bp_exit_running"));
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(i18n::tr(lang, "bp_exit_confirm_title"))
+            .body(&body)
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", i18n::tr(lang, "cancel"));
+        dialog.add_response("exit", i18n::tr(lang, "exit_big_picture"));
+        dialog.set_response_appearance("cancel", adw::ResponseAppearance::Suggested);
+        dialog.set_response_appearance("exit", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if response == "exit"
+                && let Some(bp) = weak.upgrade()
+            {
+                bp.deactivate();
+            }
+        });
+        crate::cursors::apply_on_map(&dialog);
+        dialog.present(Some(&self.ui.window));
+    }
+
     fn update_nav(self: &Rc<Self>) {
         let screen = self.screen.get();
         self.topbar.home.set_active(screen == Screen::Home);
@@ -1435,8 +1855,11 @@ impl BigPicture {
         // The Home anchor/hero padding follows the exact window width even when
         // the card grid metrics do not change.
         self.home.set_padding(self);
+        // The Detail cover is capped by the viewport height, which can change
+        // independently of the width-based metrics below.
+        self.detail.layout_changed(self);
         let cover_scale = self.ui.state.borrow().settings.big_picture_cover_scale;
-        let size = BpSize::compute(width, cover_scale);
+        let size = BpSize::compute(width, self.ui.window.height(), cover_scale);
         self.last_width.set(width);
         // One content axis for the top bar, Home, Library, Detail and Settings.
         // It follows the window width even when the card metrics do not change.
@@ -1452,6 +1875,11 @@ impl BigPicture {
             size.margin,
             home::content_padding(width).round() as i32,
         );
+        // The grid reads the live window width itself: `BpSize` falls back to
+        // 1920 when the window is still 0 at construction, so a size-only early
+        // return used to skip the first real relayout and leave one 320 px
+        // column inside a 1600 px page. This has its own change guard.
+        self.browser.layout_changed(self);
         if size.grid_w == self.size.get().grid_w
             && size.home_w == self.size.get().home_w
             && size.margin == self.size.get().margin
@@ -1461,7 +1889,6 @@ impl BigPicture {
         self.size.set(size);
         apply_tier(&self.root, size.tier);
         self.home.rebuild(self);
-        self.browser.layout_changed(self);
         self.detail.layout_changed(self);
     }
 
@@ -1472,16 +1899,16 @@ impl BigPicture {
         // centred thumbnail.
         let width = width.max(1);
         let height = self.ui.window.height().max(1);
-        let mut sized = vec![
+        let sized = vec![
             self.bg_base.clone().upcast::<gtk::Widget>(),
             self.bg_dim.clone().upcast::<gtk::Widget>(),
             self.bg_hero_scrim.clone().upcast::<gtk::Widget>(),
         ];
-        sized.extend(self.bg_colors.iter().cloned().map(|layer| layer.upcast()));
         for widget in sized {
             widget.set_size_request(width, height);
         }
         self.bg_cover.set_size_request(width, height);
+        self.hero_fallback.set_size_request(width, height);
         self.bg_hero.set_size_request(width, height);
         // The frosted sheet covers the title/Play column. Scaling it with the
         // window keeps the composition intact from 720p to 4K.
@@ -1489,6 +1916,8 @@ impl BigPicture {
         self.home_blur_panel.set_size_request(panel_width, height);
         self.home_blur.set_size_request(panel_width, height);
         self.home_scrim.set_size_request(width, height);
+        self.settings_veil.set_size_request(width, height);
+        self.detail_scrim.set_size_request(width, height);
         self.launch_overlay.root.set_size_request(width, height);
     }
 
@@ -1506,10 +1935,18 @@ impl BigPicture {
             self.stack.set_transition_duration(0);
         } else {
             self.root.remove_css_class("bp-reduce-motion");
-            self.stack.set_transition_duration(380);
+            self.stack.set_transition_duration(SCREEN_FADE_MS);
         }
         self.browser.set_motion(reduce);
-        self.bg_dim.set_opacity(dim.clamp(0.0, 0.95));
+        // The Library is a single flat surface, so the dim layer only darkens
+        // the Home/Detail artwork.
+        self.bg_dim.set_opacity(
+            if matches!(self.screen.get(), Screen::Library | Screen::Search) {
+                0.0
+            } else {
+                dim.clamp(0.0, 0.95)
+            },
+        );
         if !dynamic {
             *self.bg_game.borrow_mut() = None;
             self.clear_backdrop();
@@ -1538,12 +1975,21 @@ impl BigPicture {
 
     pub(crate) fn request_backdrop(self: &Rc<Self>, game_id: &str) {
         match self.screen.get() {
-            Screen::Home => self.request_cover_backdrop(game_id),
+            Screen::Home => {
+                self.request_cover_backdrop(game_id);
+                self.request_cover_colors(game_id);
+            }
             Screen::Library | Screen::Search => {
                 self.clear_backdrop();
                 self.request_cover_colors(game_id);
             }
-            Screen::Detail | Screen::Settings => {
+            Screen::Detail => {
+                // Detail has no gradient, but its GIOCA pill and secondary
+                // actions still follow the selected game's palette.
+                self.clear_backdrop();
+                self.request_cover_colors(game_id);
+            }
+            Screen::Settings => {
                 self.clear_backdrop();
                 self.clear_colors();
             }
@@ -1578,20 +2024,25 @@ impl BigPicture {
         self.backdrop_pool.request(game_id, generation, &path);
     }
 
-    /// Library/Search backdrop: a flat gradient sampled from the cover, so the
-    /// artwork never competes with the grid and only Home keeps the cover.
-    fn request_cover_colors(&self, game_id: &str) {
+    /// Library/Search backdrop and the dynamic palette. The palette is always
+    /// requested; the flat gradient layers are only shown where needed.
+    fn request_cover_colors(self: &Rc<Self>, game_id: &str) {
         let dynamic = self
             .ui
             .state
             .borrow()
             .settings
             .big_picture_dynamic_background;
-        if !dynamic {
-            self.clear_colors();
+        let needs_gradient =
+            dynamic && matches!(self.screen.get(), Screen::Library | Screen::Search);
+        let cached = self.palette_cache.borrow().get(game_id).copied();
+        if let Some(palette) = cached {
+            self.queue_palette(palette);
+        }
+        if self.colors_game.borrow().as_deref() == Some(game_id) && !needs_gradient {
             return;
         }
-        if self.colors_game.borrow().as_deref() == Some(game_id) {
+        if cached.is_some() && !needs_gradient {
             return;
         }
         let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
@@ -1608,61 +2059,137 @@ impl BigPicture {
         self.palette_pool.request(game_id, generation, &path);
     }
 
+    /// Palette for a card focused in the global search.
+    ///
+    /// The search is opaque, so the palette only has to reach the overlay: it is
+    /// cached for later reuse but never queued into the Home palette or the
+    /// Library gradient underneath.
+    pub(crate) fn request_search_palette(self: &Rc<Self>, game_id: &str) {
+        if self.palette_cache.borrow().contains_key(game_id) {
+            self.search.palette_arrived(game_id);
+            return;
+        }
+        if self
+            .search_palette_request
+            .borrow()
+            .as_ref()
+            .is_some_and(|(id, _)| id == game_id)
+        {
+            return;
+        }
+        let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
+            return;
+        };
+        let Some(path) = self.ui.cover_path_for_game(&game, false) else {
+            return;
+        };
+        let generation = self.search_palette_generation.get() + 1;
+        self.search_palette_generation.set(generation);
+        *self.search_palette_request.borrow_mut() = Some((game_id.to_string(), generation));
+        self.palette_pool.request(game_id, generation, &path);
+    }
+
     pub(crate) fn apply_cover_colors(
-        &self,
+        self: &Rc<Self>,
         game_id: &str,
         generation: u64,
-        colors: Option<(u32, u32)>,
+        _colors: Option<(u32, u32)>,
+        palette: Option<Palette>,
     ) {
+        // A search-only request: cache the palette and hand it to the overlay,
+        // leaving the Home palette and the gradient layers untouched.
+        let search_hit = self
+            .search_palette_request
+            .borrow()
+            .as_ref()
+            .is_some_and(|(id, request)| id == game_id && *request == generation);
+        if search_hit {
+            self.search_palette_request.borrow_mut().take();
+            self.palette_cache
+                .borrow_mut()
+                .insert(game_id.to_string(), palette.unwrap_or_default());
+            self.search.palette_arrived(game_id);
+            return;
+        }
         if generation != self.colors_generation.get()
             || self.colors_game.borrow().as_deref() != Some(game_id)
         {
             return;
         }
-        let Some((top, bottom)) = colors else {
-            self.clear_colors();
-            return;
-        };
-        let incoming = 1 - self.colors_active.get();
-        let class = if incoming == 0 {
-            "bp-cover-colors-a"
-        } else {
-            "bp-cover-colors-b"
-        };
-        let css = format!(
-            ".{class} {{ background-image: linear-gradient(150deg, #{top:06x} 0%, #{bottom:06x} 100%); }}"
-        );
-        self.color_providers[incoming].load_from_string(&css);
-        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
-        let duration = if reduce { 0 } else { BACKGROUND_FADE_MS };
-        self.colors_fades[incoming].to(1.0, duration);
-        self.colors_fades[self.colors_active.get()].to(0.0, duration);
-        self.colors_active.set(incoming);
+        let palette = palette.unwrap_or_default();
+        self.palette_cache
+            .borrow_mut()
+            .insert(game_id.to_string(), palette);
+        self.queue_palette(palette);
+        if self.hero_fallback_game.borrow().as_deref() == Some(game_id) {
+            self.set_hero_fallback_css(palette);
+        }
     }
 
-    fn clear_colors(&self) {
+    fn queue_palette(self: &Rc<Self>, palette: Palette) {
+        let token = self.palette_token.get() + 1;
+        self.palette_token.set(token);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(90), move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            if bp.palette_token.get() != token {
+                return;
+            }
+            bp.transition_palette(palette);
+        });
+    }
+
+    fn transition_palette(self: &Rc<Self>, target: Palette) {
+        if target == self.palette.get() {
+            return;
+        }
+        stop_animation(&self.palette_animation);
+        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
+        if reduce {
+            self.palette.set(target);
+            self.palette_provider.load_from_string(&target.to_css());
+            self.detail.update_spotlight(self);
+            return;
+        }
+        let from = self.palette.get();
+        let provider = self.palette_provider.clone();
+        let weak = Rc::downgrade(self);
+        let target_animation = adw::CallbackAnimationTarget::new(move |value| {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            let palette = from.lerp(target, value);
+            bp.palette.set(palette);
+            bp.detail.update_spotlight(&bp);
+            provider.load_from_string(&palette.to_css());
+        });
+        let animation = adw::TimedAnimation::new(&self.root, 0.0, 1.0, 260, target_animation);
+        animation.play();
+        *self.palette_animation.borrow_mut() = Some(animation);
+    }
+
+    fn clear_colors(self: &Rc<Self>) {
         self.colors_generation.set(self.colors_generation.get() + 1);
         *self.colors_game.borrow_mut() = None;
-        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
-        let duration = if reduce { 0 } else { BACKGROUND_FADE_MS };
-        for fade in &self.colors_fades {
-            fade.to(0.0, duration);
-        }
+        self.queue_palette(Palette::default());
     }
 
     pub(crate) fn preview_game(self: &Rc<Self>, game_id: &str) {
         self.request_backdrop(game_id);
         match self.screen.get() {
-            Screen::Home => self.clear_colors(),
+            Screen::Home => {}
             Screen::Library | Screen::Search => {
                 self.hide_hero();
                 self.update_home_layers();
             }
             Screen::Detail => {
-                self.clear_colors();
+                // Keep the game palette for GIOCA and the secondary actions.
                 self.apply_cached_hero(game_id);
             }
             Screen::Settings => {
+                self.clear_backdrop();
                 self.clear_colors();
                 self.hide_hero();
             }
@@ -1826,12 +2353,44 @@ impl BigPicture {
             )
         };
         let duration = if reduce { 0 } else { HOME_FADE_MS };
+        // The dim darkens artwork only: the Library/Search page is a single
+        // flat palette surface, so a dimmed gradient would make its edges and
+        // the grid fades disagree.
+        let dim = self.ui.state.borrow().settings.big_picture_background_dim;
+        self.bg_dim.set_opacity(
+            if matches!(self.screen.get(), Screen::Library | Screen::Search) {
+                0.0
+            } else {
+                dim.clamp(0.0, 0.95)
+            },
+        );
         // Fade instead of toggling visibility, so the left column never pops
         // when the user moves between Home/Detail and the library.
         self.home_scrim_fade
             .to(if show { 1.0 } else { 0.0 }, duration);
         self.home_panel_fade
             .to(if show && dynamic { 1.0 } else { 0.0 }, duration);
+        // Settings hides the game artwork completely: its page is inset on the
+        // content axis, so the opaque ground must be a full-window layer behind
+        // both the top bar and the page margins.
+        self.settings_veil_fade.to(
+            if self.screen.get() == Screen::Settings {
+                1.0
+            } else {
+                0.0
+            },
+            if reduce { 0 } else { PAGE_VEIL_FADE_MS },
+        );
+        // Detail darkens the artwork across the whole screen, not only inside
+        // the inset page (which would leave bright strips at the margins).
+        self.detail_scrim_fade.to(
+            if self.screen.get() == Screen::Detail {
+                1.0
+            } else {
+                0.0
+            },
+            if reduce { 0 } else { PAGE_VEIL_FADE_MS },
+        );
     }
 
     /// Requests a heavily blurred copy of the hero for the left glass sheet.
@@ -1897,9 +2456,10 @@ impl BigPicture {
 
     fn apply_hero(self: &Rc<Self>, game_id: &str, path: Option<&std::path::Path>, reduce: bool) {
         let Some(path) = path else {
-            self.hide_hero();
+            self.show_hero_fallback(game_id, reduce);
             return;
         };
+        self.stop_hero_fallback(reduce);
         *self.hero_game.borrow_mut() = Some(game_id.to_string());
         self.bg_hero
             .show(path, if reduce { 0 } else { HERO_FADE_MS });
@@ -1915,9 +2475,43 @@ impl BigPicture {
         self.request_home_blur(game_id);
     }
 
-    fn hide_hero(self: &Rc<Self>) {
+    /// No hero artwork from SteamGridDB: instead of stretching the cover, the
+    /// page gets a muted Material You gradient built from two cover colours.
+    fn show_hero_fallback(self: &Rc<Self>, game_id: &str, reduce: bool) {
+        self.hide_hero_art(reduce);
+        *self.hero_fallback_game.borrow_mut() = Some(game_id.to_string());
+        match self.cached_palette(game_id) {
+            Some(palette) => self.set_hero_fallback_css(palette),
+            None => {
+                // Neutral Material You tones until the worker extracts the
+                // cover palette; `apply_cover_colors` refreshes them.
+                self.set_hero_fallback_css(Palette::default());
+                self.request_cover_colors(game_id);
+            }
+        }
+        let duration = if reduce { 0 } else { HERO_FADE_MS };
+        self.hero_fallback_fade.to(1.0, duration);
+    }
+
+    fn set_hero_fallback_css(&self, palette: Palette) {
+        // Two muted cover tones at 45°, the same Material You roles used by
+        // the rest of the interface: the dark page tone under the title side,
+        // the low-chroma container tone towards the artwork side.
+        let (a, b) = (palette.bg, palette.primary_container);
+        self.hero_fallback_provider.load_from_string(&format!(
+            ".bp-hero-fallback {{ background-image: linear-gradient(45deg, #{a:06x} 0%, #{b:06x} 100%); }}"
+        ));
+    }
+
+    fn stop_hero_fallback(&self, reduce: bool) {
+        *self.hero_fallback_game.borrow_mut() = None;
+        let duration = if reduce { 0 } else { HERO_FADE_MS };
+        self.hero_fallback_fade.to(0.0, duration);
+    }
+
+    /// Hides the hero artwork and its glass sheet, leaving the fallback alone.
+    fn hide_hero_art(&self, reduce: bool) {
         *self.hero_game.borrow_mut() = None;
-        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
         let duration = if reduce { 0 } else { HERO_FADE_MS };
         self.bg_hero.hide(duration);
         self.hero_scrim_fade.to(0.0, duration);
@@ -1926,6 +2520,12 @@ impl BigPicture {
             .set(self.home_blur_generation.get() + 1);
         *self.home_blur_game.borrow_mut() = None;
         self.home_blur.hide(duration);
+    }
+
+    fn hide_hero(self: &Rc<Self>) {
+        let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
+        self.hide_hero_art(reduce);
+        self.stop_hero_fallback(reduce);
     }
 
     fn clear_backdrop(&self) {
@@ -2020,17 +2620,25 @@ pub(crate) fn format_timestamp(unix: i64, lang: Lang) -> Option<String> {
 fn build_topbar(lang: Lang) -> TopBar {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
+        .spacing(8)
+        .valign(gtk::Align::Center)
         .css_classes(["bp-topbar"])
         .build();
 
     let nav_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
+        .valign(gtk::Align::Center)
         .css_classes(["bp-nav"])
         .build();
     let home = nav_button(i18n::tr(lang, "bp_home"));
+    home.set_tooltip_text(Some(i18n::tr(lang, "bp_home")));
+    home.set_valign(gtk::Align::Center);
+    home.set_size_request(-1, TOPBAR_CONTROL_HEIGHT);
     let library = nav_button(i18n::tr(lang, "bp_library"));
+    library.set_tooltip_text(Some(i18n::tr(lang, "bp_library")));
+    library.set_valign(gtk::Align::Center);
+    library.set_size_request(-1, TOPBAR_CONTROL_HEIGHT);
     nav_box.append(&home);
     nav_box.append(&library);
     root.append(&nav_box);
@@ -2038,23 +2646,32 @@ fn build_topbar(lang: Lang) -> TopBar {
     root.append(&spacer);
 
     let search = gtk::ToggleButton::builder()
-        .icon_name("system-search-symbolic")
+        .child(&topbar_icon("system-search-symbolic"))
         .tooltip_text(i18n::tr(lang, "bp_search"))
-        .css_classes(["bp-icon-button"])
+        .css_classes(["circular", "bp-icon-button"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
         .build();
+    search.set_size_request(TOPBAR_CONTROL_HEIGHT, TOPBAR_CONTROL_HEIGHT);
     root.append(&search);
     let settings = gtk::ToggleButton::builder()
-        .icon_name("emblem-system-symbolic")
+        .child(&topbar_icon("emblem-system-symbolic"))
         .tooltip_text(i18n::tr(lang, "bp_settings"))
-        .css_classes(["bp-icon-button"])
+        .css_classes(["circular", "bp-icon-button"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
         .build();
+    settings.set_size_request(TOPBAR_CONTROL_HEIGHT, TOPBAR_CONTROL_HEIGHT);
     root.append(&settings);
 
     let exit = gtk::Button::builder()
-        .icon_name("application-exit-symbolic")
+        .child(&topbar_icon("application-exit-symbolic"))
         .tooltip_text(i18n::tr(lang, "exit_big_picture"))
-        .css_classes(["bp-icon-button"])
+        .css_classes(["circular", "bp-icon-button"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
         .build();
+    exit.set_size_request(TOPBAR_CONTROL_HEIGHT, TOPBAR_CONTROL_HEIGHT);
     root.append(&exit);
 
     let clock = gtk::Label::builder()
@@ -2063,6 +2680,7 @@ fn build_topbar(lang: Lang) -> TopBar {
         .valign(gtk::Align::Center)
         .css_classes(["bp-clock"])
         .build();
+    clock.set_size_request(-1, TOPBAR_CONTROL_HEIGHT);
     root.append(&clock);
 
     TopBar {
@@ -2076,6 +2694,18 @@ fn build_topbar(lang: Lang) -> TopBar {
     }
 }
 
+/// Fixed-size icon so the top-bar buttons stay square and centred.
+fn topbar_icon(icon: &str) -> gtk::Image {
+    gtk::Image::builder()
+        .icon_name(icon)
+        .pixel_size(TOPBAR_ICON_SIZE)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .build()
+}
+
 fn nav_button(label: &str) -> gtk::ToggleButton {
     gtk::ToggleButton::builder()
         .label(label)
@@ -2085,6 +2715,37 @@ fn nav_button(label: &str) -> gtk::ToggleButton {
 
 /// Keeps the vertical frame margins on the whole interface, but not the
 /// horizontal ones: Big Picture pages manage their own left/right padding so the
+/// Dominant hero action and compact secondary actions. CSS mirrors these
+/// values; GTK size requests use the same constants.
+pub(crate) const HERO_PLAY_HEIGHT: i32 = 64;
+pub(crate) const HERO_SECONDARY_HEIGHT: i32 = 52;
+/// Full-window veil on Detail plus a local spotlight behind the cover. Dark
+/// enough to make the hero read first, light enough to keep the artwork
+/// recognisable: their combined strength stays ~0.65. The CSS
+/// `.bp-detail-scrim` rule mirrors this value.
+pub(crate) const DETAIL_SCRIM_ALPHA: f64 = 0.45;
+pub(crate) const DETAIL_SPOTLIGHT_MIN: f64 = 0.20;
+pub(crate) const DETAIL_SPOTLIGHT_BASE: f64 = 0.32;
+pub(crate) const DETAIL_SPOTLIGHT_MAX: f64 = 0.45;
+/// In informational hero chips: fixed height and constant wrap gap.
+pub(crate) const HERO_CHIP_HEIGHT: i32 = 28;
+pub(crate) const HERO_CHIP_GAP: i32 = 8;
+
+/// Extra room around focusable rows so an outline (2 px + 2 px offset) and a
+/// 1.05 scale on a ~240 px cover never touch a scroller's viewport edge.
+pub(crate) const FOCUS_BLEED: i32 = 16;
+
+/// Gives a scrolling row bleed space without moving its first child: the
+/// scroller grows into the parent margin and the inner box pads the content.
+pub(crate) fn apply_focus_bleed(scroller: &gtk::ScrolledWindow, child: &gtk::Widget) {
+    scroller.set_margin_start(-FOCUS_BLEED);
+    scroller.set_margin_end(-FOCUS_BLEED);
+    child.set_margin_start(FOCUS_BLEED);
+    child.set_margin_end(FOCUS_BLEED);
+    child.set_margin_top(FOCUS_BLEED);
+    child.set_margin_bottom(FOCUS_BLEED);
+}
+
 /// Home rail can span the full window and show cards to the left of the anchor.
 ///
 /// The horizontal gutter is the same `content_padding` used by the Home rail,
@@ -2102,9 +2763,10 @@ fn apply_margins(
     content.set_margin_bottom((margin as f64 * 0.5).round() as i32);
     content.set_margin_start(0);
     content.set_margin_end(0);
-    // The top bar has 4 px of its own CSS padding; subtract it from the margin
-    // so the visible pill edges sit exactly on the shared content axis.
-    let topbar_inset = (inset - 4).max(0);
+    // The top bar's CSS padding is the focus bleed. Pull the box out by that
+    // amount so the visible pill edges (not the box edge) sit on the shared
+    // content axis and the focus ring has room outside them.
+    let topbar_inset = (inset - FOCUS_BLEED).max(0);
     topbar.set_margin_start(topbar_inset);
     topbar.set_margin_end(topbar_inset);
     for page in pages {

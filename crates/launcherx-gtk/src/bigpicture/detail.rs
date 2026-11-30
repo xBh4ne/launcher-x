@@ -3,6 +3,7 @@
 //! Cinematic game detail screen with a single dominant action.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::AnimationExt;
@@ -14,27 +15,44 @@ use launcherx_core::model::Game;
 use launcherx_core::settings::CoverType;
 
 use crate::gamepad::Direction;
+use crate::jobs::CoverTarget;
 
 use super::layers::stop_animation;
 use super::logo::LogoView;
 use super::status;
-use super::{BigPicture, BpSize, format_timestamp};
+use super::{
+    BigPicture, BpSize, HERO_CHIP_GAP, HERO_CHIP_HEIGHT, HERO_PLAY_HEIGHT, HERO_SECONDARY_HEIGHT,
+    format_timestamp,
+};
+
+/// Vertical rhythm of the hero panel. Every gap between blocks is named here
+/// instead of being scattered as margins over individual widgets.
+const HERO_GAP_BADGES_LOGO: i32 = 16;
+const HERO_GAP_LOGO_PLAY: i32 = 48;
+const HERO_GAP_DESCRIPTION_PLAY: i32 = 24;
+const HERO_GAP_PLAY_SECONDARY: i32 = 22;
+const HERO_GAP_SECONDARY_INFO: i32 = 48;
+const HERO_GAP_INFO_ITEM: i32 = 28;
 
 pub(crate) struct Detail {
     pub(crate) page: gtk::Box,
-    left: gtk::Box,
     title: gtk::Label,
-    meta: gtk::Label,
+    description: gtk::Label,
+    launch_info: gtk::Label,
+    last_info: gtk::Label,
+    added_info: gtk::Label,
     status: gtk::Label,
     status_visible: Cell<bool>,
     status_fade: RefCell<Option<adw::TimedAnimation>>,
-    last: gtk::Label,
-    added: gtk::Label,
     source_badge: gtk::Label,
     platform_badge: gtk::Label,
     fix_badge: gtk::Label,
     logo: Rc<LogoView>,
-    cover_view: gtk::ScrolledWindow,
+    cover_view: gtk::Overlay,
+    /// A 1x1 box: the halo is a CSS box-shadow, which paints outside the box
+    /// without ever entering size negotiation. An oversized gradient widget
+    /// would enlarge the Detail page and, through the stack, every screen.
+    spotlight: gtk::Box,
     cover_slot: gtk::Fixed,
     cover: gtk::Picture,
     cover_placeholder: gtk::Box,
@@ -45,9 +63,9 @@ pub(crate) struct Detail {
     actions: Vec<gtk::Button>,
     action_index: Rc<Cell<usize>>,
     game_id: RefCell<Option<String>>,
+    cover_generation: Cell<u64>,
     cover_w: Cell<i32>,
     cover_h: Cell<i32>,
-    enter_fade: RefCell<Option<adw::TimedAnimation>>,
 }
 
 impl Detail {
@@ -62,11 +80,15 @@ impl Detail {
             // The focus outline and the pill shadow must be allowed to paint
             // into the page margin instead of being clipped at the content edge.
             .overflow(gtk::Overflow::Visible)
+            .css_classes(["bp-detail"])
             .build();
 
+        // The text column and the cover are siblings centred on the same
+        // vertical axis: their centres coincide by construction, whatever the
+        // logo height, with no bottom margin or spacer to approximate it.
         let left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
+            .spacing(0)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Center)
             .hexpand(true)
@@ -77,11 +99,21 @@ impl Detail {
             .xalign(0.0)
             .halign(gtk::Align::Start)
             .visible(false)
+            .margin_bottom(12)
             .css_classes(["bp-detail-status"])
             .build();
-        let badges = gtk::Box::builder()
+        // Informational only: a FlowBox wraps long sets of tags instead of
+        // clipping them, and none of these labels is focusable.
+        let badges = gtk::FlowBox::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(HERO_CHIP_GAP as u32)
+            .row_spacing(HERO_CHIP_GAP as u32)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .can_focus(false)
+            .margin_bottom(HERO_GAP_BADGES_LOGO)
+            .css_classes(["bp-detail-badges"])
             .build();
         let source_badge = badge();
         let platform_badge = badge();
@@ -101,35 +133,38 @@ impl Detail {
             .build();
         let logo = LogoView::new(&title, "bp-detail-logo");
         let logo_clamp = logo.clamp.clone();
-        // A clear breathing space between the logo/fallback title and the
-        // metadata block: 12 px column spacing + this 30 px margin = 42 px.
-        let meta = gtk::Label::builder()
-            .label("")
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .margin_top(30)
-            .css_classes(["bp-detail-meta"])
+        let logo_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .halign(gtk::Align::Start)
+            .margin_bottom(HERO_GAP_LOGO_PLAY)
             .build();
-        let last = gtk::Label::builder()
+        logo_box.append(&logo_clamp);
+        logo_box.append(&title);
+        let description = gtk::Label::builder()
             .label("")
             .xalign(0.0)
-            .css_classes(["bp-detail-meta"])
-            .build();
-        let added = gtk::Label::builder()
-            .label("")
-            .xalign(0.0)
-            .css_classes(["bp-detail-meta"])
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .visible(false)
+            .halign(gtk::Align::Start)
+            .margin_bottom(HERO_GAP_DESCRIPTION_PLAY)
+            .css_classes(["bp-detail-description"])
             .build();
 
         let play = gtk::Button::builder()
             .label(i18n::tr(lang, "bp_play"))
             .halign(gtk::Align::Start)
+            .margin_bottom(HERO_GAP_PLAY_SECONDARY)
             .css_classes(["bp-play-pill"])
             .build();
+        play.set_size_request(-1, HERO_PLAY_HEIGHT);
         let secondary = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .margin_top(6)
+            .spacing(12)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
+            .margin_bottom(HERO_GAP_SECONDARY_INFO)
             .build();
         let edit = secondary_button(i18n::tr(lang, "edit_game"), "document-edit-symbolic");
         let cover_button = secondary_button(i18n::tr(lang, "cover"), "folder-pictures-symbolic");
@@ -138,15 +173,37 @@ impl Detail {
         secondary.append(&cover_button);
         secondary.append(&folder);
 
+        // The info row is a FlowBox: long titles or small windows wrap whole
+        // label/value pairs instead of truncating one in the middle.
+        let info = gtk::FlowBox::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(HERO_GAP_INFO_ITEM as u32)
+            .row_spacing(12)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .can_focus(false)
+            .build();
+        let launch_info = info_value();
+        let last_info = info_value();
+        let added_info = info_value();
+        info.append(&info_item(None, &launch_info));
+        info.append(&info_item(
+            Some(&format!("{}:", i18n::tr(lang, "bp_last_played"))),
+            &last_info,
+        ));
+        info.append(&info_item(
+            Some(&format!("{}:", i18n::tr(lang, "bp_added"))),
+            &added_info,
+        ));
+
         left.append(&status);
         left.append(&badges);
-        left.append(&logo_clamp);
-        left.append(&title);
-        left.append(&meta);
-        left.append(&last);
-        left.append(&added);
+        left.append(&logo_box);
+        left.append(&description);
         left.append(&play);
         left.append(&secondary);
+        left.append(&info);
 
         let cover = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
@@ -185,41 +242,66 @@ impl Detail {
         // A plain Fixed measures its children's natural size: a 600x900 cover
         // would enlarge the slot and leave a dark strip below the artwork.
         // The scroller reports only the requested viewport and clips the rest.
-        let cover_view = gtk::ScrolledWindow::builder()
+        let cover_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(false)
             .propagate_natural_height(false)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
             .child(&cover_slot)
             .css_classes(["bp-detail-cover-view"])
             .build();
+        // A soft dark halo behind the artwork. It is behind the cover, so the
+        // cover itself keeps its corners, border and shadow unclipped.
+        let spotlight = gtk::Box::builder()
+            .width_request(1)
+            .height_request(1)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .can_target(false)
+            .css_classes(["bp-detail-spotlight"])
+            .build();
+        // The halo is a CSS shadow on a 1x1 box, so it never contributes to
+        // layout: only the cover viewport sizes the Overlay and the page.
+        let cover_view = gtk::Overlay::builder()
+            .child(&spotlight)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .build();
+        cover_view.add_overlay(&cover_scroll);
 
         page.append(&left);
         page.append(&cover_view);
-        let actions = vec![
-            play.clone(),
-            edit.clone(),
-            cover_button.clone(),
-            folder.clone(),
-        ];
+        // Only the secondary row: GIOCA is the vertical anchor above it, so
+        // Up always returns to the Play pill instead of walking the row.
+        let actions = vec![edit.clone(), cover_button.clone(), folder.clone()];
+        let action_index = Rc::new(Cell::new(0));
+        for (index, button) in actions.iter().enumerate() {
+            let action_index = action_index.clone();
+            button.connect_notify_local(Some("has-focus"), move |button, _| {
+                if button.has_focus() {
+                    action_index.set(index);
+                }
+            });
+        }
 
         Self {
             page,
-            left,
             title,
-            meta,
+            description,
+            launch_info,
+            last_info,
+            added_info,
             status,
             status_visible: Cell::new(false),
             status_fade: RefCell::new(None),
-            last,
-            added,
             source_badge,
             platform_badge,
             fix_badge,
             logo,
             cover_view,
+            spotlight,
             cover_slot,
             cover,
             cover_placeholder,
@@ -228,11 +310,11 @@ impl Detail {
             cover_button,
             folder,
             actions,
-            action_index: Rc::new(Cell::new(0)),
+            action_index,
             game_id: RefCell::new(None),
+            cover_generation: Cell::new(0),
             cover_w: Cell::new(340),
             cover_h: Cell::new(510),
-            enter_fade: RefCell::new(None),
         }
     }
 
@@ -301,31 +383,10 @@ impl Detail {
         self.set_cover(bp, &game);
         self.update_status(bp);
         self.update_cover_size(bp, bp.size.get());
+        self.update_spotlight(bp);
         self.action_index.set(0);
         self.play.grab_focus();
         bp.preview_game(game_id);
-    }
-
-    /// A short, soft entrance so opening a game reads as a transition instead
-    /// of a page swap. The stack already slides; this only lifts the content.
-    pub(crate) fn animate_enter(&self, bp: &Rc<BigPicture>) {
-        stop_animation(&self.enter_fade);
-        if bp.reduce_motion() || !self.left.is_mapped() {
-            self.left.set_opacity(1.0);
-            self.cover_view.set_opacity(1.0);
-            return;
-        }
-        self.left.set_opacity(0.0);
-        self.cover_view.set_opacity(0.0);
-        let left = self.left.clone();
-        let cover = self.cover_view.clone();
-        let target = adw::CallbackAnimationTarget::new(move |value| {
-            left.set_opacity(value);
-            cover.set_opacity(value);
-        });
-        let animation = adw::TimedAnimation::new(&self.left, 0.0, 1.0, 400, target);
-        animation.play();
-        *self.enter_fade.borrow_mut() = Some(animation);
     }
 
     fn populate(&self, bp: &Rc<BigPicture>, game: &Game) {
@@ -341,36 +402,74 @@ impl Detail {
         });
         self.fix_badge.set_visible(game.online_fix);
         self.fix_badge.set_label(i18n::tr(lang, "online_fix"));
-        self.meta.set_label(game.launch_mode.label());
-        self.last
+        let description = game.meta_str("description").unwrap_or_default();
+        self.description.set_label(description);
+        self.description.set_visible(!description.is_empty());
+        self.launch_info.set_label(game.launch_mode.label());
+        self.last_info
             .set_label(&match format_timestamp(game.last_played, lang) {
-                Some(date) => format!("{}: {date}", i18n::tr(lang, "bp_last_played")),
+                Some(date) => date,
                 None => i18n::tr(lang, "bp_never_played").to_string(),
             });
-        self.added.set_label(&format!(
-            "{}: {}",
-            i18n::tr(lang, "bp_added"),
-            format_timestamp(game.added, lang).unwrap_or_default()
-        ));
+        self.added_info
+            .set_label(&format_timestamp(game.added, lang).unwrap_or_default());
         self.folder.set_sensitive(game.location().is_some());
     }
 
     fn set_cover(&self, bp: &Rc<BigPicture>, game: &Game) {
+        let generation = self.cover_generation.get() + 1;
+        self.cover_generation.set(generation);
         self.cover.set_paintable(None::<&gtk::gdk::Texture>);
         self.cover.set_file(None::<&gio::File>);
         self.cover_placeholder.set_visible(true);
-        if let Some(path) = bp.ui.cover_path_for_game(game, false) {
-            self.cover_view.set_visible(true);
-            self.cover.set_file(Some(&gio::File::for_path(&path)));
-        } else {
+        let Some(path) = bp.ui.cover_path_for_game(game, false) else {
             // Without a portrait cover the large empty card is just noise; the
             // hero and logo already identify the game.
             self.cover_view.set_visible(false);
-        }
+            return;
+        };
+        self.cover_view.set_visible(true);
+        // Same decoding and cache service as the grid, the list, the rail and
+        // the search results. GtkPicture cannot render animated WebP, so the
+        // hero must never be handed the original file directly.
+        let scale = bp.ui.thumb_scale();
+        let width = (self.cover_w.get().max(1) * scale).max(1) as u32;
+        let height = (self.cover_h.get().max(1) * scale).max(1) as u32;
+        bp.ui.request_cover_thumb(
+            CoverTarget::BigPicture(game.id.clone()),
+            generation,
+            &path,
+            width,
+            height,
+        );
     }
 
-    fn update_cover_size(&self, _bp: &Rc<BigPicture>, size: BpSize) {
-        let width = (size.home_w as f64 * 1.9).clamp(240.0, 760.0) as i32;
+    /// Applies a decoded cover from the shared thumbnail worker only to the
+    /// still-current game. A decoding failure keeps the designed placeholder
+    /// visible instead of leaving an empty or broken picture behind.
+    pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
+        if self.current_id().as_deref() != Some(game_id)
+            || generation != self.cover_generation.get()
+        {
+            return;
+        }
+        let Some(path) = path else {
+            self.cover.set_paintable(None::<&gtk::gdk::Texture>);
+            self.cover.set_file(None::<&gio::File>);
+            self.cover_placeholder.set_visible(true);
+            return;
+        };
+        self.cover.set_file(Some(&gio::File::for_path(path)));
+    }
+
+    fn update_cover_size(&self, bp: &Rc<BigPicture>, size: BpSize) {
+        // The cover must fit the viewport, not drive it: the stack allocates
+        // its largest child to every page, so a cover taller than the screen
+        // pushes the top bar and all other pages off the content axis.
+        const TOP_AND_GUTTER: i32 = 190;
+        let max_h = (bp.ui.window.height() - TOP_AND_GUTTER).max(240);
+        let width = ((size.home_w as f64 * 1.9).clamp(240.0, 760.0) as i32)
+            .min((max_h as f64 * 2.0 / 3.0).round() as i32);
         let height = (width as f64 * 1.5).round() as i32;
         if width == self.cover_w.get() && height == self.cover_h.get() {
             return;
@@ -381,6 +480,25 @@ impl Detail {
         self.cover_slot.set_size_request(width, height);
         self.cover.set_size_request(width, height);
         self.cover_placeholder.set_size_request(width, height);
+        // The halo is a CSS box-shadow on the 1x1 box; it follows the cover
+        // centre automatically and never contributes to the page size.
+    }
+
+    /// Adapts the local scrim to the cached artwork luminance. No decoding here.
+    pub(crate) fn update_spotlight(&self, bp: &Rc<BigPicture>) {
+        let luma = bp.palette.get().artwork_luma;
+        let boost = if luma > 0.55 || luma < 0.18 {
+            0.08
+        } else {
+            0.0
+        };
+        // Combined with the page veil, total darkening stays <= ~0.65.
+        let combined_max = (0.65 - super::DETAIL_SCRIM_ALPHA) / (1.0 - super::DETAIL_SCRIM_ALPHA);
+        let alpha = (super::DETAIL_SPOTLIGHT_BASE + boost).clamp(
+            super::DETAIL_SPOTLIGHT_MIN,
+            super::DETAIL_SPOTLIGHT_MAX.min(combined_max),
+        );
+        self.spotlight.set_opacity(alpha);
     }
 
     pub(crate) fn apply_artwork(&self, bp: &Rc<BigPicture>, game_id: &str, paths: &ArtworkPaths) {
@@ -401,6 +519,7 @@ impl Detail {
         self.populate(bp, &game);
         self.set_cover(bp, &game);
         self.update_status(bp);
+        self.update_spotlight(bp);
     }
 
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
@@ -458,29 +577,53 @@ impl Detail {
         self.play.set_label(visual.play_label);
         self.play.set_sensitive(visual.play_enabled);
         if visual.idle {
-            self.last
+            self.last_info
                 .set_label(&match format_timestamp(game.last_played, lang) {
-                    Some(date) => format!("{}: {date}", i18n::tr(lang, "bp_last_played")),
+                    Some(date) => date,
                     None => i18n::tr(lang, "bp_never_played").to_string(),
                 });
         }
         true
     }
 
+    /// Focus the first action when returning from the top bar.
+    pub(crate) fn focus_play(&self) {
+        self.action_index.set(0);
+        self.play.grab_focus();
+    }
+
     pub(crate) fn navigate(&self, _bp: &Rc<BigPicture>, direction: Direction) {
         if self.actions.is_empty() {
+            return;
+        }
+        // GIOCA and the secondary row are two levels, not one long strip:
+        // Down enters the row, Up comes back to the Play pill, and Left/Right
+        // only move inside the row.
+        if self.play.has_focus() {
+            if matches!(direction, Direction::Down | Direction::Right) {
+                self.focus_secondary(0);
+            }
             return;
         }
         let current = self
             .action_index
             .get()
             .min(self.actions.len().saturating_sub(1));
-        let next = match direction {
-            Direction::Up | Direction::Left => current.saturating_sub(1),
-            Direction::Down | Direction::Right => (current + 1).min(self.actions.len() - 1),
-        };
-        self.action_index.set(next);
-        self.actions[next].grab_focus();
+        match direction {
+            Direction::Up => self.focus_play(),
+            Direction::Left => self.focus_secondary(current.saturating_sub(1)),
+            Direction::Right => self.focus_secondary((current + 1).min(self.actions.len() - 1)),
+            Direction::Down => {}
+        }
+    }
+
+    fn focus_secondary(&self, index: usize) {
+        if self.actions.is_empty() {
+            return;
+        }
+        let index = index.min(self.actions.len() - 1);
+        self.action_index.set(index);
+        self.actions[index].grab_focus();
     }
 
     pub(crate) fn activate_focused(&self, bp: &Rc<BigPicture>) {
@@ -500,11 +643,14 @@ impl Detail {
     }
 
     fn clear(&self) {
+        self.cover_generation.set(self.cover_generation.get() + 1);
         self.game_id.borrow_mut().take();
         self.title.set_label("");
-        self.meta.set_label("");
-        self.last.set_label("");
-        self.added.set_label("");
+        self.description.set_label("");
+        self.description.set_visible(false);
+        self.launch_info.set_label("");
+        self.last_info.set_label("");
+        self.added_info.set_label("");
         self.status.set_visible(false);
         self.status_visible.set(false);
         stop_animation(&self.status_fade);
@@ -517,25 +663,56 @@ impl Detail {
     }
 }
 
+/// Muted key plus readable value, wrapped as one FlowBox child.
+fn info_item(key: Option<&str>, value: &gtk::Label) -> gtk::Box {
+    let item = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk::Align::Start)
+        .build();
+    if let Some(key) = key {
+        let label = gtk::Label::builder()
+            .label(key)
+            .css_classes(["bp-detail-info-key"])
+            .build();
+        item.append(&label);
+    }
+    value.add_css_class("bp-detail-info-value");
+    item.append(value);
+    item
+}
+
+fn info_value() -> gtk::Label {
+    gtk::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .halign(gtk::Align::Start)
+        .build()
+}
+
 fn secondary_button(label: &str, icon: &str) -> gtk::Button {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(7)
         .build();
-    let image = gtk::Image::builder().icon_name(icon).pixel_size(16).build();
+    let image = gtk::Image::builder().icon_name(icon).pixel_size(18).build();
     let text = gtk::Label::builder().label(label).build();
     content.append(&image);
     content.append(&text);
-    gtk::Button::builder()
+    let button = gtk::Button::builder()
         .child(&content)
         .css_classes(["bp-secondary-button"])
-        .build()
+        .build();
+    button.set_size_request(-1, HERO_SECONDARY_HEIGHT);
+    button
 }
 
 fn badge() -> gtk::Label {
-    gtk::Label::builder()
+    let label = gtk::Label::builder()
         .label("")
-        .xalign(0.0)
+        .xalign(0.5)
         .css_classes(["bp-badge"])
-        .build()
+        .build();
+    label.set_size_request(-1, HERO_CHIP_HEIGHT);
+    label
 }
