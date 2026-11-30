@@ -18,6 +18,8 @@ install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/globe-symbolic.svg" \
   "$prefix/share/icons/hicolor/symbolic/apps/globe-symbolic.svg"
 install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/steam-symbolic.svg" \
   "$prefix/share/icons/hicolor/symbolic/apps/steam-symbolic.svg"
+install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/space-symbolic.svg" \
+  "$prefix/share/icons/hicolor/symbolic/apps/space-symbolic.svg"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$prefix/share/applications" || true
