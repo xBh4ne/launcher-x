@@ -1,18 +1,86 @@
-# Rogue Launcher
+<p align="center">
+  <img src="assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg" width="120" alt="Rogue Launcher icon">
+</p>
 
-A minimal Linux game launcher that puts **Steam**, **Epic Games** and **DRM-free /
-online-fix games** in one grid. It reads local installation data only: no accounts,
-no login, no launcher synchronization and almost no configuration.
+<h1 align="center">Rogue Launcher</h1>
 
-Built with Rust, GTK 4 and Libadwaita. Windows games normally run through
-[umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) with a
-system-wide Proton installation; online-fix games use our own Proton launch path.
+<p align="center">
+  <b>Steam, Epic and DRM-free games in one fast, controller-first launcher.</b><br>
+  Rust · GTK 4 · Libadwaita · local data only · no accounts, no telemetry
+</p>
 
-> Early alpha: the important paths work, but visual details are still being
-> polished and the distro support matrix is small.
+<p align="center">
+  <a href="https://github.com/xBh4ne/launcher-x/releases/latest"><img src="https://img.shields.io/badge/Download-1.0-brightgreen?style=flat-square" alt="Download 1.0"></a>
+  <a href="https://github.com/xBh4ne/launcher-x/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/launcher-x?style=flat-square&amp;label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
+  <img src="https://img.shields.io/badge/GTK-4.22%2B-4a86cf?style=flat-square" alt="GTK 4.22+">
+</p>
+
+Rogue Launcher gathers installed **Steam** games, **Epic Games** titles and
+**DRM-free / online-fix** folders in one grid. It reads local installation data
+only: no store login, no telemetry, no background service. Windows games run
+through [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher)
+with a system Proton; online-fix games use Rogue Launcher's own Proton launch
+path.
+
+## Media
+
+### Big Picture
+
+<p align="center">
+  <img src="docs/screenshots/big-picture-home.jpg" width="49%" alt="Big Picture Home">
+  <img src="docs/screenshots/big-picture-library.jpg" width="49%" alt="Big Picture Library">
+  <br>
+  <sub><b>Home</b> — hero artwork, title logo and the icon rail</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>Library</b> — per-source filters and the virtualized grid</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/big-picture-detail.jpg" width="49%" alt="Big Picture Detail">
+  <img src="docs/screenshots/big-picture-search.jpg" width="49%" alt="Big Picture Search">
+  <br>
+  <sub><b>Detail</b> — artwork, logo, Play and secondary actions</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>Search</b> — live results and the on-screen keyboard</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/big-picture-settings.jpg" width="49%" alt="Big Picture Settings">
+  <br>
+  <sub><b>Settings</b> — dynamic background, dimming, cover size and motion</sub>
+</p>
+
+### Desktop
+
+<p align="center">
+  <img src="docs/screenshots/desktop-grid.jpg" width="49%" alt="Desktop grid">
+  <img src="docs/screenshots/desktop-list.jpg" width="49%" alt="Desktop list">
+  <br>
+  <sub><b>Grid</b> — Cartridges-style tiles and the category sidebar</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>List</b> — large covers and one-click play/edit actions</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
+  <img src="docs/screenshots/desktop-cover-picker.jpg" width="49%" alt="Cover picker">
+  <br>
+  <sub><b>Preferences</b> — engine, folders, sources and covers</sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <sub><b>Cover picker</b> — every provider, with source and resolution</sub>
+</p>
 
 ## Features
 
+- **One library, three sources.** Import Steam and Epic from their local files,
+  add any number of DRM-free folders, and edit everything from the same grid.
+  Source filters (All / Steam / Epic / Local / Online-fix) live in a collapsible
+  sidebar; search filters the whole library live.
+- **Fast by design.** No blocking startup scan and no polling: covers load
+  incrementally, thumbnails and animation frames are cached, heavy work runs on
+  workers, and once idle the launcher performs no periodic main-loop work.
 - **Steam import** from `libraryfolders.vdf` and `appmanifest_*.acf` on all
   library drives (including Flatpak Steam). Proton builds, Steam Linux Runtimes
   and redistributables are filtered out, so only real games appear. Games launch
@@ -21,77 +89,61 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   `library-cache.json` and `catalog-cache.json`. Games launch through the
   `com.epicgames.launcher://` URI handler, or directly through Proton/umu if
   preferred.
-- **Game folders**: pick one or more folders; every subfolder becomes a game.
-  The launcher ignores installers, crash handlers, updaters and redistributables
-  and ranks the remaining executables. A clear winner is selected automatically;
-  if several plausible executables remain, the game is imported without guessing
-  and a dialog asks which one starts the game. The choice is saved and reused.
-  Display names come from the folder first and from a readable executable name
-  only for generic folders (`Game`, `bin`, `Win64`, ...). Folder, display name,
-  independent cover-search title and executable stay separate; IDs are stable
-  across rescans. Local games are also exposed as `.desktop` entries in the
-  system application menu.
+- **Game folders.** Pick one or more folders; every direct subfolder becomes a
+  game. Installers, crash handlers, updaters and redistributables are ignored
+  and the remaining executables are ranked. A clear winner is selected
+  automatically; when several plausible executables remain the game is imported
+  without guessing and a dialog asks which one starts it. The choice is saved
+  and reused. Display names come from the folder, then from a readable
+  executable name for generic folders (`Game`, `bin`, `Win64`, ...). Folder,
+  display name, independent cover-search title and executable stay separate;
+  ids are stable across rescans. Local games also get a one-way `.desktop`
+  entry in the application menu.
 - **Online-fix support** based on
   [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux): markers such as
   `OnlineFix*.dll`, `steamfix.ini`, `winmm.txt`, `dlllist.txt`,
   `launch_data.of*` and `winmm/winhttp.dll` + `steam_api*.dll` are detected,
   `RealAppId`/`FakeAppId` are parsed and `WINEDLLOVERRIDES` is rebuilt on every
-  launch. Games without a fix keep their normal launch mode.
+  launch. The Steam overlay is enabled with `LD_PRELOAD` +
+  `SteamOverlayGameId`, the Steam Linux Runtime is used when available, and
+  games without a fix keep their normal launch mode.
 - **Covers** from SteamGridDB, IGDB and TheGamesDB, tried in the configured
-  order with automatic fallback. All three provide portrait artwork suitable for
-  the 2:3 grid. The manual picker queries all enabled sources in parallel and
-  shows each result with its preview, source and resolution as soon as it
-  arrives. A "refresh all" action runs on worker threads with a live progress
-  bar, per-source counters and a final summary (found / not found / errors) with
-  a retry action for missing titles. Choose **static** or **animated**
-  (WebP/GIF/APNG; every visible loop plays at 30-50 fps with no frame limit,
-  decoded frames are cached on disk and off-screen or modal-covered grids pause) covers; if animated grids are
-  missing, static ones are used instead. Epic games can also use their
+  order with automatic fallback. The manual picker queries all enabled sources
+  in parallel and shows each result with its preview, source and resolution as
+  soon as it arrives. **Refresh all covers** runs on worker threads with a live
+  progress bar, per-source counters and a final summary (found / not found /
+  errors) with a retry action. Choose **static** or **animated** covers
+  (WebP/GIF/APNG; every visible loop plays at 30–50 fps, decoded frames are
+  cached on disk, and off-screen or modal-covered grids pause). If an animated
+  grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
-- Responsive Cartridges-style grid: the number of columns follows the cover size
-  and the window width. Tiles show only the game name (long titles scroll on
-  hover), a play icon appears on hover and a spinner shows while launching.
-  Categories (All / Steam / Epic / Local / Online-fix) live in a collapsible
-  sidebar. The compact list view uses larger fixed 2:3 covers (112×168 px,
-  independent of the grid slider), animated covers included. In the list a left
-  click on the cover or the play button launches; right-click on the cover or
-  the pencil button opens the editor. The row itself is not clickable, so the
-  action buttons always work.
-- **Big Picture** mode: a PS5-inspired, fullscreen, controller-first
-  presentation of the same library. Home shows an unfiltered horizontal rail
-  with every game (most recently played first), a full-bleed SteamGridDB hero, a
-  transparent title logo and a compact Play pill; the left side of the hero sits
-  behind a real blurred glass sheet so the title and Play action stand out. When
-  a game has no hero artwork, the page falls back to a muted two-tone Material
-  You gradient taken from its cover instead of stretching the cover. The
-  library, search and detail screens share the same backend, and source filters
-  live only in the library. Every screen uses a dynamic Material You palette
-  derived from the selected cover (background, surfaces, text, focus rings and
-  Play pill); the library and search backgrounds are a single flat surface, and
-  the grid dissolves into it at the top and bottom with matching fades instead
-  of cutting the covers on a hard edge. Detail keeps GIOCA and the secondary
-  actions on two focus levels, and screen changes are a single 240 ms crossfade.
-  A global **search overlay** (Y on a controller, the search button or a
-  keyboard shortcut) filters the whole library live, with an on-screen
-  keyboard, a horizontal rail of covers whose titles truncate and scroll only
-  while focused, and B returning to the exact previous result and scroll
-  position. Controls are flat, fully rounded pills tinted by the current
-  palette. Heroes, logos and square icons are downloaded on demand, cached under
-  `data/artwork` and never block the UI thread. It is available from the header
-  button, the main menu or `--big-picture`; on the desktop `Ctrl+B` toggles the
-  category sidebar (inside Big Picture it leaves the console view). Controllers
-  are read from the Linux
-  joystick API (hot-plug, dead zone, repeat, D-pad and left stick); keyboard and
-  mouse work everywhere. Big Picture preferences (auto-start, dynamic
-  background, dimming, cover size, reduced motion) live in the console settings
-  page and are saved in `config.json`.
-- Preferences for a **cover size slider**, **UI language** (English/Italian,
-  auto-detected from the system locale), global Proton, global environment
-  variables, WINEPREFIX parent folder for local games and optional automatic
-  Steam start for online-fix games.
-- Per-game editor with **autosave** on focus loss / switch changes: name,
-  executable, arguments, working directory, launch mode, Proton version,
-  WINEPREFIX, environment variables, DLL overrides and cover.
+- **Desktop grid and list.** The number of columns follows the cover size and
+  the window width. Tiles show only the game name, scroll long titles on hover,
+  fade in a play icon and show a spinner while launching. The compact list uses
+  larger fixed 2:3 covers, animated covers included. In the list, left-click the
+  cover or the play button to launch; right-click the cover or click the pencil
+  to edit. A Preferences slider scales covers only in the grid.
+- **Big Picture.** A PS5-inspired, fullscreen, controller-first presentation of
+  the same library. Home shows an unfiltered horizontal rail with every game
+  (most recently played first), a full-bleed SteamGridDB hero, a transparent
+  title logo and a compact Play pill. The library, search and detail screens
+  share the same backend, and source filters live only in the library. Every
+  screen uses a dynamic Material You palette derived from the selected cover;
+  the Home and Detail heroes have a real blurred glass sheet on the left, and
+  games without a hero get a muted two-tone gradient instead of a stretched
+  cover. The global search overlay includes an on-screen keyboard and restores
+  the exact previous result and scroll position when you go back. Heroes, logos
+  and square icons are downloaded on demand, cached under `data/artwork`, and
+  never block the UI thread.
+- **Per-game editor** with autosave on focus loss / switch changes: name,
+  independent cover-search title, executable, arguments, working directory,
+  launch mode, Proton version, WINEPREFIX, environment variables, DLL overrides
+  and cover. **Remove** only hides a game from the library; it never deletes
+  files.
+- **Preferences** for the global Proton, umu/Steam paths, environment
+  variables, game folders, WINEPREFIX parent, import sources, online-fix
+  behavior, covers (animated/static, size, refresh all), cover providers, and
+  UI language (English/Italian, auto-detected from the system locale).
 
 ## Requirements
 
@@ -119,7 +171,8 @@ sudo apt install libgtk-4-dev libadwaita-1-dev cargo rustc
 ### AppImage
 
 The x86_64 AppImage is attached to the
-[latest release](https://github.com/xBh4ne/launcher-x/releases).
+[latest release](https://github.com/xBh4ne/launcher-x/releases/latest)
+(`RogueLauncher-1.0-x86_64.AppImage`).
 
 ```sh
 chmod +x RogueLauncher-1.0-x86_64.AppImage
@@ -150,66 +203,65 @@ cargo build --release -p rogue-launcher
 ```
 
 Useful flags: `rogue-launcher --scan` forces a rescan on startup,
-`rogue-launcher --preferences` opens Preferences directly, `--big-picture` starts in
-the controller-first fullscreen interface, `--check <game-id>` prints the
-resolved launch command and `--launch <game-id>` starts a game directly (both
-useful when debugging a launch).
+`rogue-launcher --preferences` opens Preferences directly, `--big-picture`
+starts in the controller-first fullscreen interface, `--check <game-id>` prints
+the resolved launch command and `--launch <game-id>` starts a game directly
+(both useful when debugging a launch).
 
 ## Usage
 
-1. Launch **Rogue Launcher** (or run `rogue-launcher`).
-2. Installed Steam and Epic games are imported automatically on first start.
-   Use the refresh button in the header bar (or `Ctrl+R`) to rescan at any time.
-3. To add games that do not use a launcher, open **Preferences → Game folders**
-   (or the button shown while the library has no local games) and select a
-   **folder containing games**. Each direct subfolder is imported as one game.
-   If the folder contains several plausible executables, a dialog asks you to
-   choose the right one; the choice is remembered. Add more folders in the same
-   section and press refresh to rescan.
-4. In the grid, **left-click** a tile to launch a game and **right-click** to
-   edit it. In the list, click the cover or the play button to launch; right-
-   click the cover or click the pencil to edit. The editor separates the
-   displayed name, an optional independent cover search title and the
-   executable. Renaming an automatically covered game starts a new cover
-   search; manually chosen covers are preserved. The sidebar toggle in the
-   header bar (or `Ctrl+B`) opens/closes the category list; the search icon
-   opens the search field and the view toggle switches between the grid
-   (default) and the list.
-   Changes in the game editor are saved automatically; **Remove** only hides a
-   game from the library and never deletes files.
-5. Open **Preferences → Cover sources** to configure SteamGridDB, IGDB and
-   TheGamesDB (API keys, enable/disable, drag to reorder). **Preferences →
-   Covers** contains the **Animated covers** switch, the cover-size slider
-   (which affects the grid only; the list always uses larger covers) and
-   **Refresh all covers**. Under
-   **Preferences → Local games** you can set a custom parent folder for the
-   WINEPREFIXes of local games. **Preferences → Language** selects English or
-   Italian (restart the app to apply it). Keys are stored only in
-   `~/.config/launcher-x/config.json` and are never included in this repository.
-   You can also provide the SteamGridDB key through the `LAUNCHERX_SGDB_KEY`
-   environment variable. Each provider has a **Test** button that performs a
-   real query. For terminal diagnostics, run
-   `rogue-launcher --check-covers "Game title" --provider igdb`; it prints every
-   provider attempt and downloads the selected image to the configured data
-   directory. `rogue-launcher --pick-cover <game-id>` opens the multi-source cover
-   picker directly.
+1. **Launch the app.** On first start Steam and Epic games are imported
+   automatically from local data; nothing needs to be logged in. Press
+   `Ctrl+R` (or the reload button) to rescan at any time.
+2. **Browse the library.** The grid is the default view; the switch on the left
+   of the header changes to the list view. The sidebar filters by source, and
+   the search button filters the library live. `Ctrl+B` shows/hides the sidebar.
+   Left-click a tile to play, right-click it to edit.
+3. **Add local games.** Open **Preferences → Game folders** (or click the
+   button shown while no local games exist) and select a folder: each direct
+   subfolder becomes a game. If several executables look plausible, the editor
+   asks you to choose; the choice is remembered. Add more folders in the same
+   section and rescan.
+4. **Edit a game.** Right-click a grid tile, or use the pencil in the list.
+   The editor autosaves on focus loss and switch changes. **Remove** hides the
+   game from the library without touching the files.
+5. **Covers.** **Preferences → Covers** switches between static and animated
+   covers, changes the grid cover size and runs **Refresh all covers**.
+   **Preferences → Cover sources** enables and orders SteamGridDB, IGDB and
+   TheGamesDB, stores their keys and tests each provider. Right-click a game
+   (or use `--pick-cover <game-id>`) to pick a cover manually.
+6. **Big Picture.** Click the expand icon in the header, start with
+   `--big-picture`, or enable **Auto-start** in the console settings. Use a
+   controller or the keyboard; `Esc` / `Ctrl+B` return to the desktop.
+
+### Shortcuts
+
+| Shortcut | Where | Action |
+| --- | --- | --- |
+| `Ctrl+R` | Desktop | Rescan Steam, Epic and local folders |
+| `Ctrl+B` | Desktop | Show/hide the category sidebar |
+| `Ctrl+F` | Big Picture | Open the global search overlay |
+| `Ctrl+B` / `Esc` | Big Picture | Leave Big Picture (`Esc` also goes back) |
+| Arrows / `Enter` | Big Picture | Move focus and confirm |
+| `Enter` | Desktop | Activate the focused control |
 
 ### Big Picture controls
 
 - D-pad / left stick: move. **A** confirm, **B / Esc** back, **Y** search,
   **LB / RB** switch Home ↔ Library, **LT / RT** cycle the library filter,
-  **Start** opens the console settings. `Ctrl+B` leaves Big Picture; keyboard
-  arrows, Enter and Esc work as well.
+  **Start** opens the console settings. Keyboard arrows, Enter and Esc work as
+  well; `Ctrl+F` opens search and `Ctrl+B` leaves Big Picture.
 - Library: A opens the Detail screen, B returns to the previous screen. In
   Detail, Down from GIOCA enters the secondary actions and Up goes back to
   GIOCA.
 - Settings: Up/Down walk the categories, Right enters the rows; sliders change
   with Left/Right, and every row is one focus target.
 
-### How online-fix games are launched
+## How online-fix games are launched
 
-Online-fix games are handled entirely by Rogue Launcher; there is no delegation to
-`onlinefix-linux-launcher` and `umu-run` is not used for them. The launch plan is:
+Online-fix games are handled entirely by Rogue Launcher; there is no delegation
+to `onlinefix-linux-launcher` and `umu-run` is not used for them. The launch plan
+is:
 
 ```text
 <SteamLinuxRuntime>/run -- <selected Proton>/proton run <exe> [arguments]
@@ -231,7 +283,7 @@ automatically when needed, and the Steam overlay is enabled by default for
 online-fix games. The bogus `STEAM_OVERLAY=1` variable is not used: it made the
 overlay fail to load (`err 126`).
 
-### Files and directories
+## Files and directories
 
 | Path | Content |
 | --- | --- |
@@ -243,8 +295,10 @@ overlay fail to load (`err 126`).
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
 | `~/.local/share/applications/launcher-x-*.desktop` | generated entries for local games |
 
-All locations can be overridden with `LAUNCHERX_CONFIG_DIR`,
-`LAUNCHERX_DATA_DIR` and `LAUNCHERX_CACHE_DIR`.
+The historical `launcher-x` directory names are intentionally kept, so existing
+libraries, settings and prefixes survive the rename to Rogue Launcher. All
+locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` and
+`LAUNCHERX_CACHE_DIR`.
 
 ## Limitations
 
