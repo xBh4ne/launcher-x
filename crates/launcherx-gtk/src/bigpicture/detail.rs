@@ -467,7 +467,15 @@ impl Detail {
         // its largest child to every page, so a cover taller than the screen
         // pushes the top bar and all other pages off the content axis.
         const TOP_AND_GUTTER: i32 = 190;
-        let max_h = (bp.ui.window.height() - TOP_AND_GUTTER).max(240);
+        let window_height = bp.ui.window.height();
+        let viewport = if window_height > 0 {
+            window_height
+        } else {
+            // The surface can report zero while it is being remapped after a
+            // game session. Do not let that transient value shrink the cover.
+            1080
+        };
+        let max_h = (viewport - TOP_AND_GUTTER).max(240);
         let width = ((size.home_w as f64 * 1.9).clamp(240.0, 760.0) as i32)
             .min((max_h as f64 * 2.0 / 3.0).round() as i32);
         let height = (width as f64 * 1.5).round() as i32;

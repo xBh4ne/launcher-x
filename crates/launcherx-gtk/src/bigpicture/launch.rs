@@ -37,6 +37,8 @@ pub(crate) struct LaunchOverlay {
     cancel: gtk::Button,
     cover_w: Cell<i32>,
     cover_h: Cell<i32>,
+    game_id: RefCell<Option<String>>,
+    cover_generation: Cell<u64>,
     fade: RefCell<Option<adw::TimedAnimation>>,
     cover_anim: RefCell<Option<adw::TimedAnimation>>,
 }
@@ -151,6 +153,8 @@ impl LaunchOverlay {
             cancel,
             cover_w: Cell::new(280),
             cover_h: Cell::new(420),
+            game_id: RefCell::new(None),
+            cover_generation: Cell::new(0),
             fade: RefCell::new(None),
             cover_anim: RefCell::new(None),
         }
@@ -184,15 +188,27 @@ impl LaunchOverlay {
         cover_size: (i32, i32),
         lang: Lang,
         reduce_motion: bool,
-    ) {
+    ) -> u64 {
         stop_animation(&self.fade);
         stop_animation(&self.cover_anim);
+        *self.game_id.borrow_mut() = Some(game.id.clone());
+        let generation = self.cover_generation.get() + 1;
+        self.cover_generation.set(generation);
         self.cover_w.set(cover_size.0.max(120));
         self.cover_h.set(cover_size.1.max(180));
         self.cover.set_paintable(None::<&gtk::gdk::Texture>);
         self.cover.set_file(None::<&gio::File>);
         if let Some(path) = cover.filter(|path| path.is_file()) {
-            self.cover.set_file(Some(&gio::File::for_path(path)));
+            // Animated WebP/GIF cannot be rendered by GtkPicture. Static files
+            // can show immediately; the thumbnail request replaces both.
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+                self.cover.set_file(Some(&gio::File::for_path(path)));
+            }
         }
         self.logo.set_paintable(None::<&gtk::gdk::Texture>);
         self.logo.set_file(None::<&gio::File>);
@@ -224,7 +240,7 @@ impl LaunchOverlay {
         if reduce_motion {
             self.root.set_opacity(1.0);
             self.set_cover_size(self.cover_w.get(), self.cover_h.get());
-            return;
+            return generation;
         }
         let start_h = (COVER_START as f64 * 1.5).round() as i32;
         self.set_cover_size(COVER_START, start_h);
@@ -250,6 +266,24 @@ impl LaunchOverlay {
         let animation = adw::TimedAnimation::new(&self.root, 0.0, 1.0, FADE_MS, target);
         animation.play();
         *self.fade.borrow_mut() = Some(animation);
+        generation
+    }
+
+    /// Applies a decoded cover from the shared thumbnail worker. Animated
+    /// originals cannot be given to GtkPicture directly, so this is the only
+    /// path used by the launch overlay.
+    pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
+        if self.game_id.borrow().as_deref() != Some(game_id)
+            || generation != self.cover_generation.get()
+        {
+            return;
+        }
+        let Some(path) = path else {
+            // Keep the static original that show() may already have set.
+            return;
+        };
+        self.cover.set_paintable(None::<&gtk::gdk::Texture>);
+        self.cover.set_file(Some(&gio::File::for_path(path)));
     }
 
     pub(crate) fn hide(&self, reduce_motion: bool) {

@@ -1500,6 +1500,7 @@ impl Ui {
                 CoverTarget::Grid(id) => self.load_cover(&id, item.path, item.animated),
                 CoverTarget::List(id) => self.load_list_cover(&id, item.path, item.animated),
                 CoverTarget::BigPicture(_) => {}
+                CoverTarget::Launch(_) => {}
             }
         }
         if more {
@@ -3078,6 +3079,11 @@ impl Ui {
             CoverTarget::BigPicture(id) => {
                 if let Some(bp) = self.big_picture() {
                     bigpicture::apply_thumbnail(&bp, &id, generation, path);
+                }
+            }
+            CoverTarget::Launch(id) => {
+                if let Some(bp) = self.big_picture() {
+                    bp.apply_launch_thumbnail(&id, generation, path.as_deref());
                 }
             }
         }

@@ -363,7 +363,6 @@ pub(crate) fn apply_thumbnail(
     bp.detail
         .apply_thumbnail(game_id, generation, path.as_deref());
 }
-
 impl BigPicture {
     fn new(ui: Rc<Ui>) -> Rc<Self> {
         let width = ui.window.width();
@@ -851,6 +850,16 @@ impl BigPicture {
         }
     }
 
+    pub(crate) fn apply_launch_thumbnail(
+        &self,
+        game_id: &str,
+        generation: u64,
+        path: Option<&std::path::Path>,
+    ) {
+        self.launch_overlay
+            .apply_thumbnail(game_id, generation, path);
+    }
+
     pub(crate) fn launch_game(self: &Rc<Self>, game_id: &str) {
         let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
             return;
@@ -867,7 +876,7 @@ impl BigPicture {
         let cover_w = ((size.home_w as f64 * 1.4).round() as i32).clamp(220, 420);
         let cover_h = ((cover_w as f64 * 1.5).round() as i32).clamp(330, 630);
         let store = matches!(game.launch_mode, LaunchMode::Steam | LaunchMode::Epic);
-        self.launch_overlay.show(
+        let generation = self.launch_overlay.show(
             &game,
             cover.as_deref(),
             logo.as_deref(),
@@ -875,6 +884,16 @@ impl BigPicture {
             self.lang.get(),
             self.reduce_motion(),
         );
+        if let Some(path) = cover.as_deref() {
+            let scale = self.ui.thumb_scale();
+            self.ui.request_cover_thumb(
+                crate::jobs::CoverTarget::Launch(game_id.to_string()),
+                generation,
+                path,
+                (cover_w * scale).max(1) as u32,
+                (cover_h * scale).max(1) as u32,
+            );
+        }
         self.launch_overlay.set_cancel_visible(!store);
         self.launch_overlay.set_cancel_sensitive(false);
         *self.session_game.borrow_mut() = Some(game_id.to_string());
@@ -1026,6 +1045,19 @@ impl BigPicture {
         }
         self.ui.window.set_visible(true);
         self.ui.window.present();
+        // The window height can still be the old one (or zero) on the first
+        // frame after a restore. Recompute the Detail cover once the surface
+        // has been allocated again; otherwise it keeps the transient small
+        // size computed while the launcher was hidden.
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            if let Some(bp) = weak.upgrade()
+                && bp.active.get()
+                && bp.ui.window.width() > 0
+            {
+                bp.update_size(bp.ui.window.width());
+            }
+        });
         if self.active.get() {
             self.start_ticks();
             // Fullscreen can only be granted once the compositor gives the
@@ -1038,6 +1070,9 @@ impl BigPicture {
                 {
                     bp.ui.window.present();
                     bp.ui.window.fullscreen();
+                    if bp.ui.window.width() > 0 {
+                        bp.update_size(bp.ui.window.width());
+                    }
                 }
             });
         }

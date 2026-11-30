@@ -70,6 +70,8 @@ pub enum CoverTarget {
     List(String),
     /// Big Picture card or detail artwork, identified by game id.
     BigPicture(String),
+    /// Big Picture launch overlay artwork, identified by game id.
+    Launch(String),
 }
 
 #[derive(Debug)]
