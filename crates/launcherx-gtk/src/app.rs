@@ -994,8 +994,13 @@ impl Ui {
             ) else {
                 return;
             };
-            let exe = std::env::current_exe()
-                .unwrap_or_else(|_| std::path::PathBuf::from("rogue-launcher"));
+            // `current_exe` points inside the temporary AppImage mount, which
+            // disappears when the launcher exits. The `APPIMAGE` variable is
+            // the real file path, so generated entries keep working.
+            let exe = std::env::var_os("APPIMAGE")
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_exe().ok())
+                .unwrap_or_else(|| std::path::PathBuf::from("rogue-launcher"));
             let report = launcherx_core::desktop::sync_into(&apps, &icons, &games, &exe);
             if report.created + report.updated + report.removed > 0 {
                 tracing::info!(
