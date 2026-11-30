@@ -233,7 +233,7 @@ fn check_covers(title: &str, provider: Option<&str>) {
             attempt
                 .message
                 .as_ref()
-                .map(|message| format!(" — {message}"))
+                .map(|message| format!(": {message}"))
                 .unwrap_or_default()
         );
     }

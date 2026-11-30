@@ -11,20 +11,20 @@ The changes are committed as `perf(idle): event-driven job channel, controller
 input and clock`; the report and the measurement tooling follow in a docs
 commit. No pull request, tag or release was created.
 
-## Phase 0 — baseline
+## Phase 0: baseline
 
 | Scenario | CPU % | wakeups/s | RSS (start→end, KiB) | threads | startup |
 | --- | --- | --- | --- | --- | --- |
 | Big Picture, idle Home | 0.1 | **97.1** | 216508 → 216732 | 33 | 237 ms |
 | Desktop, idle grid (static covers) | 0.1 | **63.9** | 147668 → 147784 | 29 | 58 ms |
-| Desktop, first 10 s (animated covers, cold caches) | — | 234.5 | 1151404 → 161236 (transient peak) | 41 | 216 ms |
+| Desktop, first 10 s (animated covers, cold caches) | - | 234.5 | 1151404 → 161236 (transient peak) | 41 | 216 ms |
 
 Other baseline numbers:
 
 - Binary: **7,455,200 bytes** (7.1 MiB), thin LTO + `codegen-units = 1` + symbols stripped.
 - Incremental release build (whole crate + LTO link): **33.6 s**.
 - `cargo tree -d`: transitive duplicates only (`getrandom` 0.2/0.4, `hashbrown`
-  0.14/0.17) — not worth touching, no measurable gain.
+  0.14/0.17); not worth touching, no measurable gain.
 - `unsafe`: 12 occurrences before this pass (process kill and FFI); no `static mut`.
 - `cargo clippy -W pedantic -W nursery`: 1146 warnings, dominated by
   `cast_possible_truncation` (pixel/geometry math) and style lints; the standard
@@ -72,16 +72,16 @@ on release/deactivate.
 - `ARCHITECTURE.md` (modules, data flow, threads, focus model) and
   `scripts/measure.sh` (repeatable CPU/wakeup/RSS/startup sampler).
 
-## Phase 4 — after
+## Phase 4: after
 
 | Scenario | CPU % | wakeups/s | RSS (KiB) | startup |
 | --- | --- | --- | --- | --- |
-| Big Picture, idle (10 s window right after start) | 0.0–0.1 | **1.9–4.0** (−96 %) | 216576 → 216780 | 241–245 ms |
-| Big Picture, settled (40 s warm-up, 20 s window) | 0.0 | **0** | 216696 | — |
-| Desktop, idle (10 s window right after start) | 0.0–0.1 | **1.7** (−97 %) | 146560 → 146396 | 59–60 ms |
-| Desktop, settled (40 s warm-up, 20 s window) | 0.0 | **0** | 146868 | — |
+| Big Picture, idle (10 s window right after start) | 0.0-0.1 | **1.9-4.0** (-96 %) | 216576 → 216780 | 241-245 ms |
+| Big Picture, settled (40 s warm-up, 20 s window) | 0.0 | **0** | 216696 | - |
+| Desktop, idle (10 s window right after start) | 0.0-0.1 | **1.7** (-97 %) | 146560 → 146396 | 59-60 ms |
+| Desktop, settled (40 s warm-up, 20 s window) | 0.0 | **0** | 146868 | - |
 
-The residual 1.7–4 wakeups/s in the first ten seconds are real work: cover
+The residual 1.7-4 wakeups/s in the first ten seconds are real work: cover
 thumbnails, palette jobs and artwork fetches still in flight. Once the window
 settles the process performs **no periodic main-loop work at all**.
 
@@ -90,17 +90,17 @@ settles the process performs **no periodic main-loop work at all**.
 - Screenshot parity (baseline binary from `HEAD` built in a worktree vs the
   modified tree, same virtual-pad script, 1920×1080):
   - Home, Library, Detail, Settings: **90 differing pixels**, all inside the
-    clock widget (`1749,72–1759,85`, the minute digit);
+    clock widget (`1749,72-1759,85`, the minute digit);
   - Search: **0 differing pixels**;
   - everything else pixel-identical.
 - Input parity: navigation, search, detail, settings and 105 ms held-direction
   repeats verified with the virtual pad (`/dev/input/js*` FIFO harness).
 - Binary: 7,471,656 bytes (+16 KB for the new module); startup unchanged
-  (50–215 ms depending on the compositor's fullscreen round-trip).
+  (50-215 ms depending on the compositor's fullscreen round-trip).
 
 ## Evaluated and not changed
 
-- **Fat LTO**: 7,068,288 bytes (−5.4 %) but 121.7 s incremental build vs 33.6 s
+- **Fat LTO**: 7,068,288 bytes (-5.4 %) but 121.7 s incremental build vs 33.6 s
   (3.6×). Rejected: 0.4 MiB is not worth the developer/CI cost for a launcher
   whose binary is already 7 MiB; thin LTO is kept.
 - **`panic = "abort"`**: would turn a panic in a GTK callback into a hard abort;

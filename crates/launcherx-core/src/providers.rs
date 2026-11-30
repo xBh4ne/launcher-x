@@ -1670,11 +1670,11 @@ pub fn test_connection(cfg: &ProviderConfig) -> Result<String, ProviderError> {
     );
     match fetch(cfg.kind, &game, cfg) {
         Ok(candidate) => Ok(format!(
-            "OK — found {:?} ({} · {})",
+            "OK: found {:?} ({} · {})",
             candidate.title, candidate.provider, candidate.resource_id
         )),
         Err(error) if error.is_missing() => Ok(format!(
-            "OK — endpoint and credentials work, no cover for the probe title ({})",
+            "OK: endpoint and credentials work, no cover for the probe title ({})",
             error.category()
         )),
         Err(error) => Err(error),

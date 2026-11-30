@@ -269,7 +269,7 @@ accounts, no logins, no game installation/update management.
   token-guarded debounce then a 260 ms OKLab interpolation rewrites one small
   CSS provider (reduced motion applies it instantly). Guide game: the selected
   game on Home/Detail/Library, the focused-or-last-focused card in Search,
-  neutral elsewhere — Library with no selection, zero search results and
+  neutral elsewhere: Library with no selection, zero search results and
   Settings always use the monochrome dark-grey neutral palette. Only Big
   Picture reads the roles, so the desktop theme is untouched. The Library and
   Search background is a single Material You surface (the palette `surface`
@@ -377,7 +377,7 @@ accounts, no logins, no game installation/update management.
   on the surface, a dark `dyn_focus_ring_inner` separator guaranteed >=3:1 on
   the fill, plus a soft primary glow; `dyn_primary_focus` brightens GIOCA.
   Secondary/more controls use the same colours at 2 px/2 px. The outline
-  always follows each widget's own corner radius — only top-bar pills are fully
+  always follows each widget's own corner radius; only top-bar pills are fully
   round, and search keys keep their 12 px radius without scaling on focus.
   The Library chip row gives back the horizontal and vertical `FOCUS_BLEED` on
   its children so all four sides of the ring stay visible. The Home rail pads
@@ -393,7 +393,7 @@ accounts, no logins, no game installation/update management.
   underneath it with a short eased tween. The Home page is full-bleed and the
   hero content (logo/title, metadata, buttons) shares
   `content_padding(width)` with the card anchor: 8% of the width clamped to
-  48–160 px, then the content column is capped at 1600 px and centred, so wide
+  48-160 px, then the content column is capped at 1600 px and centred, so wide
   screens grow the margins instead of the covers; the
   padding lives inside the scrollable strip, so cards before the selection stay
   visible to its left up to the real window edge. The top bar, Library,
@@ -418,7 +418,7 @@ accounts, no logins, no game installation/update management.
   navigate with dead zone, hysteresis and
   repeat; A confirms, B/Back/Esc goes back or exits, Y opens search, LB/RB
   switch between Home and Library, LT/RT cycle filter, Start opens
-  settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1–4) and mouse remain fully
+  settings. Keyboard (arrows, Enter, Esc, Ctrl+B, 1-4) and mouse remain fully
   usable. Focus is always visible, screens restore their selection, and
   card/status/cover changes update only the affected game. Home backdrops are
   generated at 480×270 by a worker and cached in `cache/backdrops`; Library

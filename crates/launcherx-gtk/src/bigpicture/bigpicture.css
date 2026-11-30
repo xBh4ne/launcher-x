@@ -1,4 +1,4 @@
-/* Big Picture — dark, minimal console-like presentation layer.
+/* Big Picture: dark, minimal console-like presentation layer.
    PS5 motion/palette values come from the vendored PS5ish reference in
    third_party/ps5ish (MIT). GTK CSS cannot parse --ps-* custom properties or
    transform, so the token/keyframe mapping lives in

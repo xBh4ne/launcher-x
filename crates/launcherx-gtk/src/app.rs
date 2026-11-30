@@ -924,7 +924,7 @@ impl Ui {
                     progress.found, progress.not_found, progress.errors
                 ),
                 "Ricerca in corso:",
-                "—",
+                "-",
                 "Scaricamento copertina:",
             ),
             Lang::En => (
@@ -937,7 +937,7 @@ impl Ui {
                     progress.found, progress.not_found, progress.errors
                 ),
                 "Searching for:",
-                "—",
+                "-",
                 "Downloading cover:",
             ),
         };
@@ -951,7 +951,7 @@ impl Ui {
         };
         self.cover_progress_current.set_label(&format!(
             "{phase} {}",
-            progress.current_game.as_deref().unwrap_or("—")
+            progress.current_game.as_deref().unwrap_or("-")
         ));
         let source = progress.current_provider.as_deref().unwrap_or(source_none);
         let source_label = match lang {
@@ -3473,7 +3473,7 @@ fn show_about(window: &adw::ApplicationWindow) {
         .version(launcherx_core::display_version())
         .developer_name("xBh4ne")
         .comments("A minimal Linux launcher for Steam, Epic and DRM-free games.")
-        .website("https://github.com/xBh4ne/launcher-x")
+        .website("https://github.com/xBh4ne/rogue-launcher")
         .license_type(gtk::License::Gpl30)
         .build();
     dialog.add_credit_section(

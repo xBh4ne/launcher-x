@@ -10,11 +10,11 @@ Design reference used by Rogue Launcher Big Picture.
 
 Contents:
 
-- `ps5ish.css` — a CSS translation of the theme tokens and storyboards
+- `ps5ish.css`: a CSS translation of the theme tokens and storyboards
   (source of the timings, palette, radii and keyframe names used by the
   launcher).
-- `demo.html` — browser demo of the same animation values.
-- `assets/` — Sony artwork and the PlayStation4 symbol font copied from the
+- `demo.html`: browser demo of the same animation values.
+- `assets/`: Sony artwork and the PlayStation4 symbol font copied from the
   upstream theme at the project owner's request. These assets are
   © Sony Interactive Entertainment and are **not** covered by the MIT license.
   They are reference/packaging material, not MIT-licensed code.

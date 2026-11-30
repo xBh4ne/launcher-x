@@ -118,7 +118,7 @@ pub struct Settings {
     pub big_picture_cover_scale: f64,
     /// Use the selected game's artwork as a contextual backdrop.
     pub big_picture_dynamic_background: bool,
-    /// Strength of the dark scrim drawn over the dynamic backdrop (0.0–0.95).
+    /// Strength of the dark scrim drawn over the dynamic backdrop (0.0-0.95).
     pub big_picture_background_dim: f64,
     /// Disable the short selection/background animations.
     pub big_picture_reduce_motion: bool,

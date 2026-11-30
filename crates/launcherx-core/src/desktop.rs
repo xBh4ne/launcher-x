@@ -32,7 +32,7 @@ pub fn applications_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join("applications"))
 }
 
-/// `~/.local/share/launcher-x/icons` — extracted game icons.
+/// `~/.local/share/launcher-x/icons`: extracted game icons.
 pub fn icons_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join(crate::APP_SLUG).join("icons"))
 }

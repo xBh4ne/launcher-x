@@ -3,14 +3,14 @@
    Design tokens + componenti tradotti dal tema Playnite "PS5ish" v5.0.3
    Fonte:   https://github.com/davidkgriggs/PS5ish
    Commit:  c0659d82058f22b98d4df0545a38904c8a2530fa (2022-11-23)
-   Licenza: MIT — Copyright (c) 2021 davidkgriggs
+   Licenza: MIT. Copyright (c) 2021 davidkgriggs
             (vedi LICENSE nel repo clonato; va mantenuta in ogni copia)
    Nota:    traduzione dei valori XAML in CSS. Non contiene codice Sony.
    ============================================================================ */
 
 /* ---------------------------------------------------------------- TOKENS -- */
 :root {
-  /* Palette — source/Constants.xaml */
+  /* Palette: source/Constants.xaml */
   --ps-bg:              #171717;
   --ps-bg-sub:          #16171b;
   --ps-bg-store:        #1b1c20;
@@ -30,7 +30,7 @@
   --ps-border-bright:   #dbbda1;
   --ps-accent-ps:       #0f42d7;
 
-  /* Gradienti — source/Constants.xaml */
+  /* Gradienti: source/Constants.xaml */
   --ps-grad-main:  linear-gradient(225deg, #090c13 0%, #181a1e 90%);
   --ps-grad-top:   linear-gradient(90deg,  #141e30 0%, #181a1e 100%);
   --ps-grad-bottom:linear-gradient(90deg,  #141e30 0%, #181a1e 100%);
@@ -48,7 +48,7 @@
   --ps-radius-lg:     25px;   /* --CornerRadius */
   --ps-radius-sm:     10px;
 
-  /* Tipografia — font reali del tema */
+  /* Tipografia: font reali del tema */
   --ps-font:        "Segoe UI", "Lato", system-ui, -apple-system, sans-serif;
   --ps-font-light:  300;
   --ps-font-display:"Lato", "Segoe UI", system-ui, sans-serif;
@@ -59,7 +59,7 @@
   --ps-fs-xl: 36px;
   --ps-fs-2xl:72px;
 
-  /* Tempi e curve — desunti dagli Storyboard XAML */
+  /* Tempi e curve: desunti dagli Storyboard XAML */
   --ps-dur-press:   75ms;    /* click pulse 1 → 1.5 → 1 */
   --ps-dur-in:     100ms;    /* focus in 1 → 1.06 */
   --ps-dur-out:    200ms;    /* focus out 1.06 → 1 */

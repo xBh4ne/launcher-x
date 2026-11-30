@@ -6,7 +6,7 @@ resolver = "3"
 version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/xBh4ne/launcher-x"
+repository = "https://github.com/xBh4ne/rogue-launcher"
 rust-version = "1.92"
 
 [workspace.dependencies]

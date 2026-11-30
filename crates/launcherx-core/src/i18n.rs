@@ -837,8 +837,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Tutti",
         },
         "bp_sort_title" => match lang {
-            En => "Title A–Z",
-            It => "Titolo A–Z",
+            En => "Title A-Z",
+            It => "Titolo A-Z",
         },
         "bp_sort_recent" => match lang {
             En => "Last played",

@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/launcher-x/releases/latest"><img src="https://img.shields.io/badge/Download-1.0-brightgreen?style=flat-square" alt="Download 1.0"></a>
-  <a href="https://github.com/xBh4ne/launcher-x/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/launcher-x?style=flat-square&amp;label=release" alt="Latest release"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0-brightgreen?style=flat-square" alt="Download 1.0"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
   <img src="https://img.shields.io/badge/GTK-4.22%2B-4a86cf?style=flat-square" alt="GTK 4.22+">
@@ -32,24 +32,24 @@ path.
   <img src="docs/screenshots/big-picture-home.jpg" width="49%" alt="Big Picture Home">
   <img src="docs/screenshots/big-picture-library.jpg" width="49%" alt="Big Picture Library">
   <br>
-  <sub><b>Home</b> — hero artwork, title logo and the icon rail</sub>
+  <sub><b>Home</b>: hero artwork, title logo and the icon rail</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>Library</b> — per-source filters and the virtualized grid</sub>
+  <sub><b>Library</b>: per-source filters and the virtualized grid</sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/big-picture-detail.jpg" width="49%" alt="Big Picture Detail">
   <img src="docs/screenshots/big-picture-search.jpg" width="49%" alt="Big Picture Search">
   <br>
-  <sub><b>Detail</b> — artwork, logo, Play and secondary actions</sub>
+  <sub><b>Detail</b>: artwork, logo, Play and secondary actions</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>Search</b> — live results and the on-screen keyboard</sub>
+  <sub><b>Search</b>: live results and the on-screen keyboard</sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/big-picture-settings.jpg" width="49%" alt="Big Picture Settings">
   <br>
-  <sub><b>Settings</b> — dynamic background, dimming, cover size and motion</sub>
+  <sub><b>Settings</b>: dynamic background, dimming, cover size and motion</sub>
 </p>
 
 ### Desktop
@@ -58,18 +58,18 @@ path.
   <img src="docs/screenshots/desktop-grid.jpg" width="49%" alt="Desktop grid">
   <img src="docs/screenshots/desktop-list.jpg" width="49%" alt="Desktop list">
   <br>
-  <sub><b>Grid</b> — Cartridges-style tiles and the category sidebar</sub>
+  <sub><b>Grid</b>: Cartridges-style tiles and the category sidebar</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>List</b> — large covers and one-click play/edit actions</sub>
+  <sub><b>List</b>: large covers and one-click play/edit actions</sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
   <img src="docs/screenshots/desktop-cover-picker.jpg" width="49%" alt="Cover picker">
   <br>
-  <sub><b>Preferences</b> — engine, folders, sources and covers</sub>
+  <sub><b>Preferences</b>: engine, folders, sources and covers</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>Cover picker</b> — every provider, with source and resolution</sub>
+  <sub><b>Cover picker</b>: every provider, with source and resolution</sub>
 </p>
 
 ## Features
@@ -113,7 +113,7 @@ path.
   soon as it arrives. **Refresh all covers** runs on worker threads with a live
   progress bar, per-source counters and a final summary (found / not found /
   errors) with a retry action. Choose **static** or **animated** covers
-  (WebP/GIF/APNG; every visible loop plays at 30–50 fps, decoded frames are
+  (WebP/GIF/APNG; every visible loop plays at 30-50 fps, decoded frames are
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
@@ -171,7 +171,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev cargo rustc
 ### AppImage
 
 The x86_64 AppImage is attached to the
-[latest release](https://github.com/xBh4ne/launcher-x/releases/latest)
+[latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
 (`RogueLauncher-1.0-x86_64.AppImage`).
 
 ```sh
@@ -190,8 +190,8 @@ without FUSE use:
 ### From source
 
 ```sh
-git clone https://github.com/xBh4ne/launcher-x.git
-cd launcher-x
+git clone https://github.com/xBh4ne/rogue-launcher.git
+cd rogue-launcher
 ./scripts/install.sh
 ```
 
@@ -320,13 +320,13 @@ locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` an
 
 ## Credits
 
-- [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux) — reference
+- [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux), reference
   for online-fix detection, `WINEDLLOVERRIDES` and Steam handling.
-- [Cartridges](https://codeberg.org/kramo/cartridges) — reference for Steam
+- [Cartridges](https://codeberg.org/kramo/cartridges), reference for Steam
   import, SteamGridDB usage and animated cover rendering.
 - [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) and
   Valve's Proton for running Windows games.
-- [PS5ish](https://github.com/davidkgriggs/PS5ish) by davidkgriggs — PS5 UI
+- [PS5ish](https://github.com/davidkgriggs/PS5ish) by davidkgriggs: PS5 UI
   reference for Big Picture (focus, press pulse, rotating ring and title
   timings). MIT; see `third_party/ps5ish/LICENSE`. The Sony artwork and
   PlayStation4 font vendored under `third_party/ps5ish/assets` are **not**
