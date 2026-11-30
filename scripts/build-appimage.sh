@@ -25,9 +25,14 @@ mkdir -p \
   "$appdir/usr/bin" \
   "$appdir/usr/share/applications" \
   "$appdir/usr/share/icons/hicolor/scalable/apps" \
-  "$appdir/usr/share/icons/hicolor/symbolic/apps"
+  "$appdir/usr/share/icons/hicolor/symbolic/apps" \
+  "$appdir/usr/share/rogue-launcher"
 
 install -Dm755 target/release/rogue-launcher "$appdir/usr/bin/rogue-launcher"
+install -Dm755 third_party/winetricks/winetricks \
+  "$appdir/usr/share/rogue-launcher/winetricks"
+install -Dm644 third_party/winetricks/COPYING \
+  "$appdir/usr/share/rogue-launcher/winetricks-COPYING"
 install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
   "$appdir/io.github.xBh4ne.LauncherX.desktop"
 install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \

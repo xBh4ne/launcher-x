@@ -23,6 +23,7 @@ use launcherx_core::providers::{self, CoverCandidate, ProviderConfig, ProviderKi
 use launcherx_core::settings::{self, CoverType, EpicLaunchMode};
 use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
 use launcherx_core::util;
+use launcherx_core::winetricks;
 
 use crate::animated;
 use crate::app::Ui;
@@ -571,6 +572,72 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     );
     proton_group.add(&overrides_row);
     page.add(&proton_group);
+
+    if game.is_windows() && game.launch_mode == LaunchMode::Umu {
+        let components_group = adw::PreferencesGroup::builder()
+            .title(i18n::tr(lang, "windows_components"))
+            .build();
+        let components_row = action_row(
+            i18n::tr(lang, "install_windows_components"),
+            i18n::tr(lang, "windows_components_hint"),
+        );
+        let install_button = gtk::Button::builder()
+            .label(i18n::tr(lang, "install_now"))
+            .valign(gtk::Align::Center)
+            .build();
+        {
+            let ui = ui.clone();
+            let components_game_id = game_id.to_string();
+            install_button.connect_clicked(move |button| {
+                let (game, settings, dirs) = {
+                    let state = ui.state.borrow();
+                    let Some(game) = state.library.game(&components_game_id).cloned() else {
+                        return;
+                    };
+                    (game, state.settings.clone(), state.dirs.clone())
+                };
+                let verbs = winetricks::parse_verbs(&settings.winetricks_verbs);
+                if verbs.is_empty() {
+                    ui.toast(match lang {
+                        Lang::It => "Nessun verbo winetricks configurato",
+                        Lang::En => "No winetricks verbs configured",
+                    });
+                    return;
+                }
+                if winetricks::find().is_none() {
+                    ui.toast(match lang {
+                        Lang::It => "winetricks non trovato",
+                        Lang::En => "winetricks was not found",
+                    });
+                    return;
+                }
+                button.set_sensitive(false);
+                let tx = ui.tx.clone();
+                let name = game.name.clone();
+                let _ = tx.send(Job::Message(match lang {
+                    Lang::It => format!("Installazione dei componenti Windows per {name}..."),
+                    Lang::En => format!("Installing Windows components for {name}..."),
+                }));
+                std::thread::spawn(move || {
+                    let report = winetricks::install(&game, &settings, &dirs, &verbs);
+                    let message = match report.error {
+                        Some(error) => match lang {
+                            Lang::It => format!("Componenti Windows per {name}: {error}"),
+                            Lang::En => format!("Windows components for {name}: {error}"),
+                        },
+                        None => match lang {
+                            Lang::It => format!("Componenti Windows pronti per {name}"),
+                            Lang::En => format!("Windows components ready for {name}"),
+                        },
+                    };
+                    let _ = tx.send(Job::Message(message));
+                });
+            });
+        }
+        components_row.add_suffix(&install_button);
+        components_group.add(&components_row);
+        page.add(&components_group);
+    }
 
     let fix_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "online_fix"))
@@ -1865,6 +1932,48 @@ pub fn open_settings(ui: Rc<Ui>) {
     prefix_row.add_suffix(&prefix_reset);
     local_group.add(&prefix_row);
     page.add(&local_group);
+
+    let components_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "windows_components"))
+        .description(i18n::tr(lang, "windows_components_desc"))
+        .build();
+    let auto_winetricks = adw::SwitchRow::builder()
+        .title(i18n::tr(lang, "install_winetricks"))
+        .subtitle(i18n::tr(lang, "install_winetricks_sub"))
+        .active(settings.install_winetricks)
+        .build();
+    {
+        let ui = ui.clone();
+        auto_winetricks.connect_active_notify(move |row| {
+            ui.state.borrow_mut().settings.install_winetricks = row.is_active();
+            persist(&ui);
+        });
+    }
+    components_group.add(&auto_winetricks);
+
+    let verbs_row = adw::EntryRow::builder()
+        .title(i18n::tr(lang, "winetricks_verbs"))
+        .text(&settings.winetricks_verbs)
+        .build();
+    verbs_row.set_tooltip_text(Some(i18n::tr(lang, "winetricks_verbs_sub")));
+    {
+        let ui = ui.clone();
+        verbs_row.connect_changed(move |row| {
+            ui.state.borrow_mut().settings.winetricks_verbs = row.text().to_string();
+            persist(&ui);
+        });
+    }
+    components_group.add(&verbs_row);
+
+    let winetricks_status = adw::ActionRow::builder()
+        .title(i18n::tr(lang, "winetricks_status"))
+        .subtitle(match winetricks::find() {
+            Some(path) => path.display().to_string(),
+            None => i18n::tr(lang, "winetricks_not_found").to_string(),
+        })
+        .build();
+    components_group.add(&winetricks_status);
+    page.add(&components_group);
 
     let sources = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "sources"))

@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! winetricks integration for Windows game prefixes.
+//!
+//! The launcher ships winetricks itself (see `third_party/winetricks`) and runs
+//! it against the selected Proton installation, so every user can install the
+//! common Windows runtimes into a game's WINEPREFIX without preparing the
+//! prefix by hand. The actual Microsoft redistributables are downloaded by
+//! winetricks at runtime; they are never stored in this repository.
+
+use std::collections::BTreeSet;
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::fsutil::write_atomic;
+use crate::launch;
+use crate::model::{Game, LaunchMode};
+use crate::paths::AppDirs;
+use crate::proton;
+use crate::settings::Settings;
+use crate::util;
+
+/// Verbs are installed once per prefix. This marker also records which verbs
+/// succeeded, so adding a verb later only installs the new one.
+const MARKER: &str = ".rogue-launcher-winetricks";
+const TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const POLL: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default)]
+pub struct WinetricksReport {
+    /// At least one verb was attempted.
+    pub ran: bool,
+    /// Verbs that were attempted and succeeded.
+    pub verbs: Vec<String>,
+    /// Verbs already present in the prefix.
+    pub skipped: usize,
+    pub error: Option<String>,
+}
+
+/// Finds the bundled winetricks script. `WINETRICKS` overrides it; then the
+/// system tool; then the copy shipped next to the binary or in the source
+/// checkout.
+pub fn find() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("WINETRICKS").map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
+    }
+    if let Some(path) = util::which("winetricks") {
+        return Some(path);
+    }
+    let mut candidates = Vec::new();
+    if let Some(appdir) = env::var_os("APPDIR") {
+        candidates.push(PathBuf::from(appdir).join("usr/share/rogue-launcher/winetricks"));
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        // Installed tree: ~/.local/bin -> ~/.local/share/rogue-launcher.
+        candidates.push(bin.join("../share/rogue-launcher/winetricks"));
+        // Source checkout: target/release -> <repo>/third_party.
+        candidates.push(bin.join("../../third_party/winetricks/winetricks"));
+    }
+    if let Some(data) = dirs::data_local_dir() {
+        candidates.push(data.join("launcher-x/tools/winetricks"));
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// Splits a space separated verb list, dropping duplicates and anything that
+/// is not a plausible verb name.
+pub fn parse_verbs(text: &str) -> Vec<String> {
+    let mut verbs = Vec::new();
+    for verb in text.split_whitespace() {
+        if !verb
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '.'))
+        {
+            continue;
+        }
+        if !verbs.iter().any(|existing| existing == verb) {
+            verbs.push(verb.to_string());
+        }
+    }
+    verbs
+}
+
+/// Verbs that still need to be installed in the game's prefix.
+pub fn pending_verbs(
+    game: &Game,
+    settings: &Settings,
+    dirs: &AppDirs,
+    verbs: &[String],
+) -> Vec<String> {
+    let prefix = launch::prefix_for(game, settings, dirs);
+    let installed = read_marker(&wine_prefix(&prefix).join(MARKER));
+    verbs
+        .iter()
+        .filter(|verb| !installed.contains(*verb))
+        .cloned()
+        .collect()
+}
+
+/// Installs the pending verbs into the game's prefix. Blocks until winetricks
+/// exits or the timeout expires; call it from a worker thread.
+pub fn install(
+    game: &Game,
+    settings: &Settings,
+    dirs: &AppDirs,
+    verbs: &[String],
+) -> WinetricksReport {
+    let mut report = WinetricksReport::default();
+    if game.launch_mode != LaunchMode::Umu || !game.is_windows() {
+        return report;
+    }
+    let verbs = parse_verbs(&verbs.join(" "));
+    if verbs.is_empty() {
+        return report;
+    }
+    let prefix = launch::prefix_for(game, settings, dirs);
+    let wine_prefix = wine_prefix(&prefix);
+    let marker = wine_prefix.join(MARKER);
+    let installed = read_marker(&marker);
+    let pending: Vec<String> = verbs
+        .iter()
+        .filter(|verb| !installed.contains(*verb))
+        .cloned()
+        .collect();
+    report.skipped = verbs.len() - pending.len();
+    if pending.is_empty() {
+        return report;
+    }
+
+    let Some(script) = find() else {
+        report.error = Some("winetricks was not found".to_string());
+        return report;
+    };
+    if needs_cabextract(&pending) && util::which("cabextract").is_none() {
+        report.error = Some(
+            "cabextract is required by winetricks; install it (for example with your package manager) and try again"
+                .to_string(),
+        );
+        return report;
+    }
+    if util::which("curl").is_none() && util::which("wget").is_none() {
+        report.error = Some("winetricks needs curl or wget to download components".to_string());
+        return report;
+    }
+    let installation = match proton::resolve(settings, game) {
+        Ok(installation) => installation,
+        Err(error) => {
+            report.error = Some(format!("could not resolve Proton: {error}"));
+            return report;
+        }
+    };
+    let wine_bin = installation.path.join("files/bin");
+    let wine = wine_bin.join("wine");
+    if !wine.is_file() {
+        report.error = Some(format!(
+            "the selected Proton installation has no wine binary: {}",
+            wine.display()
+        ));
+        return report;
+    }
+    if let Err(error) = fs::create_dir_all(&wine_prefix) {
+        report.error = Some(format!("could not create the prefix: {error}"));
+        return report;
+    }
+    let _ = fs::create_dir_all(dirs.logs_dir());
+
+    let Ok(mut log) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dirs.logs_dir().join("winetricks.log"))
+    else {
+        report.error = Some("could not open logs/winetricks.log".to_string());
+        return report;
+    };
+    let _ = writeln!(
+        log,
+        "\n== winetricks {} for {} in {}",
+        pending.join(" "),
+        game.name,
+        wine_prefix.display()
+    );
+    let Ok(log_err) = log.try_clone() else {
+        report.error = Some("could not open logs/winetricks.log".to_string());
+        return report;
+    };
+
+    let mut command = Command::new(&script);
+    command
+        .arg("-q")
+        .args(&pending)
+        .env("WINEPREFIX", &wine_prefix)
+        .env("WINE", &wine)
+        .env("WINESERVER", wine_bin.join("wineserver"))
+        .env("WINELOADER", &wine)
+        .env("WINEDEBUG", "-all")
+        .env("STEAM_COMPAT_DATA_PATH", &prefix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+
+    if let Some(home) = dirs::home_dir() {
+        command.env(
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+            home.join(".steam/steam"),
+        );
+    }
+    if let Some(path) = winetricks_path(&wine_bin) {
+        command.env("PATH", path);
+    }
+    if let Some(dll_path) = wine_dll_path(&installation.path) {
+        command.env("WINEDLLPATH", dll_path);
+    }
+    if let Some(library_path) = wine_library_path(&installation.path) {
+        command.env("LD_LIBRARY_PATH", library_path);
+    }
+    command.process_group(0);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            report.error = Some(format!("could not start winetricks: {error}"));
+            return report;
+        }
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(POLL),
+            Ok(None) => {
+                terminate(&mut child);
+                break None;
+            }
+            Err(error) => {
+                terminate(&mut child);
+                report.error = Some(format!("could not wait for winetricks: {error}"));
+                return report;
+            }
+        }
+    };
+
+    match status {
+        Some(status) if status.success() => {
+            let mut done = installed;
+            done.extend(pending.iter().cloned());
+            if let Err(error) = write_marker(&marker, &done) {
+                tracing::warn!("could not write the winetricks marker: {error}");
+            }
+            report.ran = true;
+            report.verbs = pending;
+        }
+        Some(status) => {
+            report.error = Some(format!(
+                "winetricks exited with status {}",
+                status.code().unwrap_or(-1)
+            ));
+        }
+        None => {
+            report.error = Some(format!(
+                "winetricks timed out after {} minutes",
+                TIMEOUT.as_secs() / 60
+            ));
+        }
+    }
+    report
+}
+
+fn wine_prefix(root: &Path) -> PathBuf {
+    let pfx = root.join("pfx");
+    if pfx.is_dir() {
+        return pfx;
+    }
+    if root.join("system.reg").is_file() || root.join("drive_c").is_dir() {
+        return root.to_path_buf();
+    }
+    // umu and Proton compat data store the real Wine prefix in `pfx`; create it
+    // there so the game and winetricks share the same prefix.
+    pfx
+}
+
+fn needs_cabextract(verbs: &[String]) -> bool {
+    verbs.iter().any(|verb| {
+        let verb = verb.to_ascii_lowercase();
+        verb.starts_with("vcrun")
+            || verb.starts_with("d3dx")
+            || verb.starts_with("d3dcompiler")
+            || verb.starts_with("dotnet")
+            || verb.starts_with("msxml")
+            || verb.starts_with("wmp")
+            || matches!(verb.as_str(), "xact" | "xinput" | "physx" | "quartz")
+    })
+}
+
+fn winetricks_path(wine_bin: &Path) -> Option<std::ffi::OsString> {
+    let existing = env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<PathBuf> = env::split_paths(&existing).collect();
+    paths.insert(0, wine_bin.to_path_buf());
+    env::join_paths(paths).ok()
+}
+
+fn wine_dll_path(proton: &Path) -> Option<std::ffi::OsString> {
+    let root = proton.join("files/lib/wine");
+    let mut paths = Vec::new();
+    for arch in ["x86_64-unix", "i386-unix", "x86_64-windows", "i386-windows"] {
+        let path = root.join(arch);
+        if path.is_dir() {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    env::join_paths(paths).ok()
+}
+
+fn wine_library_path(proton: &Path) -> Option<std::ffi::OsString> {
+    let existing = env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+    let mut paths: Vec<PathBuf> = env::split_paths(&existing).collect();
+    for dir in ["files/lib64", "files/lib"] {
+        let path = proton.join(dir);
+        if path.is_dir() {
+            paths.insert(0, path);
+        }
+    }
+    env::join_paths(paths).ok()
+}
+
+fn terminate(child: &mut std::process::Child) {
+    let pid = child.id() as i32;
+    unsafe {
+        libc::kill(-pid, libc::SIGTERM);
+    }
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    let _ = child.wait();
+}
+
+fn read_marker(path: &Path) -> BTreeSet<String> {
+    fs::read_to_string(path)
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_marker(path: &Path, verbs: &BTreeSet<String>) -> std::io::Result<()> {
+    let mut text = String::new();
+    for verb in verbs {
+        text.push_str(verb);
+        text.push('\n');
+    }
+    write_atomic(path, text.as_bytes(), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verb_list_is_cleaned_and_deduplicated() {
+        assert_eq!(
+            parse_verbs("vcrun2022  d3dx9\tvcrun2022 bad;verb dotnet48"),
+            vec![
+                "vcrun2022".to_string(),
+                "d3dx9".to_string(),
+                "dotnet48".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn marker_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MARKER);
+        let mut verbs = BTreeSet::new();
+        verbs.insert("vcrun2022".to_string());
+        verbs.insert("d3dx9".to_string());
+        write_marker(&path, &verbs).unwrap();
+        assert_eq!(read_marker(&path), verbs);
+    }
+
+    #[test]
+    fn cabextract_is_required_for_common_verbs() {
+        assert!(needs_cabextract(&["vcrun2022".to_string()]));
+        assert!(needs_cabextract(&["d3dx9".to_string()]));
+        assert!(!needs_cabextract(&["corefonts".to_string()]));
+    }
+
+    #[test]
+    fn compat_data_uses_the_pfx_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("compat");
+        fs::create_dir_all(root.join("pfx")).unwrap();
+        fs::create_dir_all(root.join("drive_c")).unwrap();
+        assert_eq!(wine_prefix(&root), root.join("pfx"));
+
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(plain.join("drive_c")).unwrap();
+        assert_eq!(wine_prefix(&plain), plain);
+
+        let fresh = dir.path().join("fresh");
+        assert_eq!(wine_prefix(&fresh), fresh.join("pfx"));
+    }
+}

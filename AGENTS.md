@@ -59,6 +59,10 @@ accounts, no logins, no game installation/update management.
   account-based or network-required import paths.
 - Games without online-fix must keep launching normally; fix handling must be
   automatic but never required.
+- Windows components: winetricks is bundled in `third_party/winetricks` and
+  runs with the selected Proton's wine. Never bundle Microsoft
+  redistributables; winetricks downloads them at runtime. Component
+  installation must never prevent a game from launching when it fails.
 - Big Picture uses only the existing library, settings, cover cache, launch
   planner and process tracker. Do not add a second database, launcher or process
   monitor.
@@ -76,7 +80,7 @@ accounts, no logins, no game installation/update management.
     local discovery, executable detection, online-fix detection and overrides,
     Proton discovery, launch planning, settings/library persistence, cover
     providers (SteamGridDB, IGDB, RAWG, LaunchBox, TheGamesDB, ScreenScraper,
-    MobyGames) and the cover source cache.
+    MobyGames), the cover source cache and winetricks component installation.
   - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
@@ -445,6 +449,12 @@ accounts, no logins, no game installation/update management.
   Running/Stopping/Exited (or EarlyExit/Timeout) through the job channel, so
   the GTK main thread never scans `/proc`. `LaunchPlan::spawn` puts the child
   in its own process group and returns it to the caller.
+- Windows components are installed before the first launch of a local Windows
+  game with `winetricks` (bundled) and the selected Proton's wine, targeting
+  the real Wine prefix: `<prefix>/pfx` for umu/Proton compat data, or a plain
+  prefix that already has `drive_c`. A marker in the prefix stores the installed
+  verbs; the default list is `vcrun2022 d3dx9 d3dcompiler_47`. Failures are
+  logged to `logs/winetricks.log` and never block the launch.
 - The desktop and Big Picture both use the system-installed Google Sans
   (`window { font-family: "Google Sans", sans-serif; }` in `style.css`, plus
   the `.bp-root` rule in `bigpicture.css`). Do not introduce per-widget fonts

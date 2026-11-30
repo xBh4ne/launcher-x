@@ -14,8 +14,10 @@ install -Dm644 "$root/assets/io.github.xBh4ne.LauncherX.desktop" \
   "$prefix/share/applications/io.github.xBh4ne.LauncherX.desktop"
 install -Dm644 "$root/assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg" \
   "$prefix/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
-install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/globe-symbolic.svg" \
-  "$prefix/share/icons/hicolor/symbolic/apps/globe-symbolic.svg"
+install -Dm755 "$root/third_party/winetricks/winetricks" \
+  "$prefix/share/rogue-launcher/winetricks"
+install -Dm644 "$root/third_party/winetricks/COPYING" \
+  "$prefix/share/rogue-launcher/winetricks-COPYING"
 install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/steam-symbolic.svg" \
   "$prefix/share/icons/hicolor/symbolic/apps/steam-symbolic.svg"
 install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/space-symbolic.svg" \

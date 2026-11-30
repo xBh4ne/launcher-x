@@ -172,6 +172,10 @@ impl LaunchOverlay {
         self.cancel.set_sensitive(sensitive);
     }
 
+    pub(crate) fn set_status(&self, message: &str) {
+        self.status.set_label(message);
+    }
+
     pub(crate) fn show(
         &self,
         game: &Game,

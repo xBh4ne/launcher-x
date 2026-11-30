@@ -92,6 +92,13 @@ pub struct Settings {
     /// Parent directory for WINEPREFIXes of local games only.
     /// `None` uses the application data directory.
     pub local_prefix_dir: Option<PathBuf>,
+    /// Install the configured winetricks verbs into a Windows prefix before
+    /// the first launch.
+    #[serde(default = "default_true")]
+    pub install_winetricks: bool,
+    /// Space separated winetricks verbs applied to Windows prefixes.
+    #[serde(default = "default_winetricks_verbs")]
+    pub winetricks_verbs: String,
     pub ensure_steam_for_onlinefix: bool,
     /// Enable the Steam overlay for online-fix games (follows onlinefix-linux).
     pub use_steam_overlay: bool,
@@ -126,6 +133,14 @@ pub struct Settings {
     pub big_picture_auto_start: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_winetricks_verbs() -> String {
+    "vcrun2022 d3dx9 d3dcompiler_47".to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -137,6 +152,8 @@ impl Default for Settings {
             epic_extra_manifest_dirs: Vec::new(),
             local_library_dirs: Vec::new(),
             local_prefix_dir: None,
+            install_winetricks: true,
+            winetricks_verbs: default_winetricks_verbs(),
             ensure_steam_for_onlinefix: true,
             use_steam_overlay: true,
             use_steam_runtime: true,

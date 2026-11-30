@@ -26,6 +26,7 @@ pub mod settings;
 pub mod sgdb;
 pub mod util;
 pub mod vdf;
+pub mod winetricks;
 
 /// Application id, also used for the desktop file and the GApplication id.
 ///

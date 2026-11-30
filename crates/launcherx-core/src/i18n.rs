@@ -502,6 +502,54 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Default: ~/.local/share/launcher-x/prefixes",
             It => "Predefinita: ~/.local/share/launcher-x/prefixes",
         },
+        "windows_components" => match lang {
+            En => "Windows components",
+            It => "Componenti Windows",
+        },
+        "windows_components_desc" => match lang {
+            En => {
+                "Installed into each game prefix with winetricks. Components are downloaded from Microsoft at runtime; cabextract and curl or wget are required."
+            }
+            It => {
+                "Installati nel prefisso di ogni gioco con winetricks. I componenti vengono scaricati da Microsoft al momento; servono cabextract e curl o wget."
+            }
+        },
+        "install_winetricks" => match lang {
+            En => "Prepare prefixes on first launch",
+            It => "Prepara i prefissi al primo avvio",
+        },
+        "install_winetricks_sub" => match lang {
+            En => "Run the verbs below once per Windows game prefix before the game starts",
+            It => "Esegue i verbi seguenti una volta per prefisso Windows prima del gioco",
+        },
+        "winetricks_verbs" => match lang {
+            En => "winetricks verbs",
+            It => "Verbi winetricks",
+        },
+        "winetricks_verbs_sub" => match lang {
+            En => "Space separated, for example vcrun2022 d3dx9 d3dcompiler_47",
+            It => "Separati da spazio, per esempio vcrun2022 d3dx9 d3dcompiler_47",
+        },
+        "winetricks_status" => match lang {
+            En => "winetricks",
+            It => "winetricks",
+        },
+        "winetricks_not_found" => match lang {
+            En => "not found; install it or use the AppImage",
+            It => "non trovato; installalo o usa l'AppImage",
+        },
+        "install_windows_components" => match lang {
+            En => "Install Windows components",
+            It => "Installa componenti Windows",
+        },
+        "windows_components_hint" => match lang {
+            En => "Download and install the configured winetricks verbs into this game's prefix",
+            It => "Scarica e installa i verbi winetricks configurati nel prefisso di questo gioco",
+        },
+        "install_now" => match lang {
+            En => "Install now",
+            It => "Installa ora",
+        },
         "reset" => match lang {
             En => "Reset",
             It => "Ripristina",

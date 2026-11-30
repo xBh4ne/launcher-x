@@ -135,6 +135,8 @@ pub enum Job {
     GameSession(SessionEvent),
     /// A generic message to show as a toast (from background workers).
     Message(String),
+    /// Progress text for a launch that is still preparing (component install).
+    LaunchStatus { game_id: String, message: String },
 }
 
 /// Producer side of the job channel. Cloning shares the wakeup pipe.

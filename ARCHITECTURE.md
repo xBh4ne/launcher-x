@@ -12,6 +12,8 @@ is about how the pieces fit together.
   - `launch.rs` / `proton.rs` / `onlinefix.rs`: launch planning, Proton and
     runtime discovery, online-fix detection and DLL overrides.
   - `library.rs`, `settings.rs`, `state.rs`: persistence (atomic JSON writes).
+  - `winetricks.rs`: installs Windows components into a game's Wine prefix
+    with the bundled winetricks and the selected Proton.
   - `artwork.rs` / `providers.rs`: cover providers, provider priority and the
     artwork cache index.
 - `crates/launcherx-gtk`: the `rogue-launcher` binary.

@@ -843,6 +843,14 @@ impl BigPicture {
         self.page.add_toast(adw::Toast::new(message));
     }
 
+    /// Replaces the text under the launch overlay spinner, for long preparation
+    /// steps such as installing winetricks components.
+    pub(crate) fn launch_status(&self, game_id: &str, message: &str) {
+        if self.session_game.borrow().as_deref() == Some(game_id) {
+            self.launch_overlay.set_status(message);
+        }
+    }
+
     pub(crate) fn launch_game(self: &Rc<Self>, game_id: &str) {
         let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
             return;

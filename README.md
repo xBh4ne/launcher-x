@@ -135,6 +135,14 @@ path.
   the exact previous result and scroll position when you go back. Heroes, logos
   and square icons are downloaded on demand, cached under `data/artwork`, and
   never block the UI thread.
+- **Windows components.** The AppImage ships winetricks. On the first launch
+  of a local Windows game it installs the configured verbs (by default
+  `vcrun2022 d3dx9 d3dcompiler_47`) into that game's WINEPREFIX, so the common
+  VC++ and DirectX runtimes are ready without opening an installer. The verbs
+  are configurable in **Preferences → Windows components**, and the game editor
+  has an **Install Windows components** action. Microsoft files are downloaded
+  by winetricks at runtime and are never stored in the repository; cabextract
+  and curl or wget must be installed.
 - **Per-game editor** with autosave on focus loss / switch changes: name,
   independent cover-search title, executable, arguments, working directory,
   launch mode, Proton version, WINEPREFIX, environment variables, DLL overrides
@@ -181,6 +189,7 @@ drivers and library size.
 - Linux with GTK 4.22+ and Libadwaita 1.9+ (GTK 4.24 / Libadwaita 1.10 also tested)
 - Rust 1.92+ (edition 2024) when building from source
 - `umu-launcher` for Windows games without online-fix
+- `cabextract` and `curl` or `wget` for the winetricks component path
 - Steam and/or the official Epic Games Launcher if you want to import them
 - `xdg-open` (or `gio`) for Epic URI launches
 - A [SteamGridDB API key](https://www.steamgriddb.com/api/v2) for online covers
@@ -211,8 +220,9 @@ chmod +x RogueLauncher-1.0-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: the system must provide
-`libgtk-4.so.1` and `libadwaita-1.so.0`. Running it directly requires FUSE;
-without FUSE use:
+`libgtk-4.so.1` and `libadwaita-1.so.0`. It does include winetricks; the
+Microsoft components it installs are downloaded at runtime. Running it directly
+requires FUSE; without FUSE use:
 
 ```sh
 ./RogueLauncher-1.0-x86_64.AppImage --appimage-extract-and-run
@@ -256,12 +266,18 @@ the resolved launch command and `--launch <game-id>` starts a game directly
 4. **Edit a game.** Right-click a grid tile, or use the pencil in the list.
    The editor autosaves on focus loss and switch changes. **Remove** hides the
    game from the library without touching the files.
-5. **Covers.** **Preferences → Covers** switches between static and animated
+5. **Windows components.** For local Windows games, enable **Preferences →
+   Windows components** to prepare each prefix once on first launch, or use
+   **Install Windows components** in the game editor. The default verbs install
+   VC++ 2022, DirectX 9 and d3dcompiler 47; edit the list when a game needs
+   something else, for example `dotnet48`. The first run needs network access
+   and `cabextract`.
+6. **Covers.** **Preferences → Covers** switches between static and animated
    covers, changes the grid cover size and runs **Refresh all covers**.
    **Preferences → Cover sources** enables and orders SteamGridDB, IGDB and
    TheGamesDB, stores their keys and tests each provider. Right-click a game
    (or use `--pick-cover <game-id>`) to pick a cover manually.
-6. **Big Picture.** Click the expand icon in the header, start with
+7. **Big Picture.** Click the expand icon in the header, start with
    `--big-picture`, or enable **Auto-start** in the console settings. Use a
    controller or the keyboard; `Esc` / `Ctrl+B` return to the desktop.
 
@@ -324,6 +340,8 @@ overlay fail to load (`err 126`).
 | `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game (e.g. `moon-sweepers`) |
 | `~/.local/share/launcher-x/logs/launcher-x.log` | application and cover-provider diagnostics |
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
+| `~/.local/share/launcher-x/logs/winetricks.log` | Windows component installation output |
+| `~/.cache/winetricks/` | Microsoft components downloaded by winetricks |
 | `~/.local/share/applications/launcher-x-*.desktop` | generated entries for local games |
 
 The historical `launcher-x` directory names are intentionally kept, so existing
@@ -344,6 +362,9 @@ locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` an
   discover games that were never installed locally.
 - Online-fix detection is file based. Fixes that need manual registry edits,
   ini patching or extra DLLs outside the game folder may need manual overrides.
+- Windows components are installed by winetricks into the game prefix. They
+  need network access and `cabextract`; Microsoft files are never bundled.
+  Verbs that require a GUI or a reboot may not install automatically.
 - The AppImage does not bundle GTK/Libadwaita and needs FUSE (or the
   `--appimage-extract-and-run` flag).
 - Changing the language requires restarting the app.
@@ -364,6 +385,9 @@ release. Read the full [AI assistance notice](AI_NOTICE.md).
   import, SteamGridDB usage and animated cover rendering.
 - [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) and
   Valve's Proton for running Windows games.
+- [winetricks](https://github.com/Winetricks/winetricks) (LGPL-2.1-or-later)
+  for installing Windows components. The bundled script is in
+  `third_party/winetricks`, with its license.
 - [PS5ish](https://github.com/davidkgriggs/PS5ish) by davidkgriggs: PS5 UI
   reference for Big Picture (focus, press pulse, rotating ring and title
   timings). MIT; see `third_party/ps5ish/LICENSE`. The Sony artwork and

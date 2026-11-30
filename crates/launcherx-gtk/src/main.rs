@@ -333,8 +333,10 @@ fn check_launch(id: &str) {
 fn launch_now(id: &str) {
     use launcherx_core::launch::{self, LaunchPlan};
     use launcherx_core::library::Library;
+    use launcherx_core::model::{LaunchMode, Source};
     use launcherx_core::paths::AppDirs;
     use launcherx_core::settings;
+    use launcherx_core::winetricks;
 
     let dirs = AppDirs::system();
     let settings = settings::load_settings(&dirs.settings_file()).settings;
@@ -345,6 +347,22 @@ fn launch_now(id: &str) {
     };
     if game.online_fix {
         println!("ensure Steam: {:?}", launch::ensure_steam(&settings));
+    }
+    if settings.install_winetricks
+        && game.source == Source::Local
+        && game.launch_mode == LaunchMode::Umu
+        && game.is_windows()
+    {
+        let verbs = winetricks::parse_verbs(&settings.winetricks_verbs);
+        let pending = winetricks::pending_verbs(game, &settings, &dirs, &verbs);
+        if !pending.is_empty() {
+            println!("installing Windows components: {}", pending.join(" "));
+            let report = winetricks::install(game, &settings, &dirs, &pending);
+            match report.error {
+                Some(error) => println!("components error: {error}"),
+                None => println!("components installed: {}", report.verbs.join(" ")),
+            }
+        }
     }
     match LaunchPlan::build(game, &settings, &dirs).and_then(|plan| {
         println!("command: {}", plan.command_line());

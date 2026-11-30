@@ -52,6 +52,21 @@ pub struct LaunchPlan {
     pub fix: Option<OnlineFixInfo>,
 }
 
+/// WINEPREFIX used for a Windows game. A per-game override wins; local games
+/// otherwise use the configured parent folder, and everything else uses the
+/// application data directory.
+pub fn prefix_for(game: &Game, settings: &Settings, dirs: &AppDirs) -> PathBuf {
+    game.prefix.clone().unwrap_or_else(|| {
+        let name = slugify(&game.name);
+        if game.source == Source::Local
+            && let Some(root) = &settings.local_prefix_dir
+        {
+            return root.join(name);
+        }
+        dirs.prefixes_dir().join(name)
+    })
+}
+
 impl LaunchPlan {
     /// Builds the command without starting it. Useful for a "show command"
     /// feature and for tests.
@@ -184,15 +199,7 @@ impl LaunchPlan {
                     .ok_or(LaunchError::MissingExecutable)?;
                 let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
                 let installation = proton::resolve(settings, game)?;
-                let prefix = game.prefix.clone().unwrap_or_else(|| {
-                    let name = slugify(&game.name);
-                    if game.source == Source::Local
-                        && let Some(root) = &settings.local_prefix_dir
-                    {
-                        return root.join(name);
-                    }
-                    dirs.prefixes_dir().join(name)
-                });
+                let prefix = prefix_for(game, settings, dirs);
                 let mut args = Vec::new();
                 let program = if game.online_fix {
                     // Mirror onlinefix-linux: call Proton directly instead of

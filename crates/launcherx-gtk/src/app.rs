@@ -26,6 +26,7 @@ use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
 use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
 use launcherx_core::util::{self, ProcessRoot};
+use launcherx_core::winetricks;
 
 use crate::animated;
 use crate::artwork_fetch::ArtworkFetcher;
@@ -2513,6 +2514,73 @@ impl Ui {
             {
                 tracing::warn!("could not ensure Steam is running: {error}");
             }
+            if settings.install_winetricks
+                && game.source == Source::Local
+                && game.launch_mode == LaunchMode::Umu
+                && game.is_windows()
+            {
+                let verbs = winetricks::parse_verbs(&settings.winetricks_verbs);
+                let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs);
+                if !pending.is_empty() {
+                    let lang = i18n::resolve(settings.language.as_deref());
+                    if winetricks::find().is_none() {
+                        let _ = tx.send(Job::LaunchStatus {
+                            game_id: id.clone(),
+                            message: match lang {
+                                Lang::It => format!(
+                                    "winetricks non trovato: componenti Windows non installati per {name}"
+                                ),
+                                Lang::En => format!(
+                                    "winetricks not found: Windows components not installed for {name}"
+                                ),
+                            },
+                        });
+                    } else {
+                        let _ = tx.send(Job::LaunchStatus {
+                            game_id: id.clone(),
+                            message: match lang {
+                                Lang::It => {
+                                    format!("Installazione dei componenti Windows per {name}...")
+                                }
+                                Lang::En => {
+                                    format!("Installing Windows components for {name}...")
+                                }
+                            },
+                        });
+                        let report = winetricks::install(&game, &settings, &dirs, &pending);
+                        if let Some(error) = &report.error {
+                            tracing::warn!("winetricks for {name}: {error}");
+                            let _ = tx.send(Job::LaunchStatus {
+                                game_id: id.clone(),
+                                message: match lang {
+                                    Lang::It => {
+                                        format!("Componenti Windows per {name}: {error}")
+                                    }
+                                    Lang::En => {
+                                        format!("Windows components for {name}: {error}")
+                                    }
+                                },
+                            });
+                        } else if report.ran {
+                            let _ = tx.send(Job::LaunchStatus {
+                                game_id: id.clone(),
+                                message: match lang {
+                                    Lang::It => {
+                                        format!("Componenti Windows pronti per {name}")
+                                    }
+                                    Lang::En => {
+                                        format!("Windows components ready for {name}")
+                                    }
+                                },
+                            });
+                        }
+                        let _ = tx.send(Job::LaunchStatus {
+                            game_id: id.clone(),
+                            message: format!("{} {name}…", i18n::tr(lang, "bp_launching_game")),
+                        });
+                    }
+                }
+            }
             let mode = game.launch_mode;
             let root = game
                 .meta_path(meta::STEAM_INSTALL_DIR)
@@ -2668,6 +2736,15 @@ impl Ui {
                 self.auto_fetch_new_games(added);
             }
             Job::Message(message) => self.toast(&message),
+            Job::LaunchStatus { game_id, message } => {
+                if let Some(bp) = self.big_picture()
+                    && bp.is_active()
+                {
+                    bp.launch_status(&game_id, &message);
+                } else {
+                    self.toast(&message);
+                }
+            }
             Job::CoverFrame(frame) => {
                 if let Some(preview) = self.picker_previews.borrow().get(&frame.game_id) {
                     if preview.generation.load(Ordering::SeqCst) == frame.generation
