@@ -23,6 +23,14 @@ impl CoverType {
             CoverType::Animated => "Animated",
         }
     }
+
+    /// Grid type requested from providers during an automatic cover search.
+    pub fn grid_type(self) -> crate::sgdb::GridType {
+        match self {
+            CoverType::Static => crate::sgdb::GridType::Static,
+            CoverType::Animated => crate::sgdb::GridType::Animated,
+        }
+    }
 }
 
 /// How games are displayed in the main window.
@@ -359,6 +367,15 @@ mod tests {
         assert_eq!(parsed.get("A").unwrap(), "1");
         assert_eq!(parsed.get("B").unwrap(), "x=y");
         assert!(parse_env_text("nope").is_err());
+    }
+
+    #[test]
+    fn cover_type_selects_the_requested_grid_kind() {
+        assert_eq!(CoverType::Static.grid_type(), crate::sgdb::GridType::Static);
+        assert_eq!(
+            CoverType::Animated.grid_type(),
+            crate::sgdb::GridType::Animated
+        );
     }
 
     #[test]

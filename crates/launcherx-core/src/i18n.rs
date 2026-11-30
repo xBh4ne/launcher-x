@@ -736,6 +736,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Exit Big Picture",
             It => "Esci da Big Picture",
         },
+        "bp_exit_confirm_title" => match lang {
+            En => "Exit Big Picture?",
+            It => "Uscire da Big Picture?",
+        },
+        "bp_exit_confirm_body" => match lang {
+            En => "Return to the desktop?",
+            It => "Tornare al desktop?",
+        },
+        "bp_exit_running" => match lang {
+            En => "A game is still running. Leaving Big Picture will not stop it.",
+            It => "Un gioco è ancora in esecuzione. Uscire da Big Picture non lo interromperà.",
+        },
         "bp_home" => match lang {
             En => "Home",
             It => "Home",
@@ -763,6 +775,50 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_search_placeholder" => match lang {
             En => "Search your library",
             It => "Cerca nella libreria",
+        },
+        "bp_search_clear" => match lang {
+            En => "Clear",
+            It => "Svuota",
+        },
+        "bp_search_space" => match lang {
+            En => "Space",
+            It => "Spazio",
+        },
+        "bp_search_backspace" => match lang {
+            En => "Del",
+            It => "Canc",
+        },
+        "bp_search_shift" => match lang {
+            En => "Shift",
+            It => "Maiusc",
+        },
+        "bp_search_symbols" => match lang {
+            En => "Symbols",
+            It => "Simboli",
+        },
+        "bp_search_go" => match lang {
+            En => "Go",
+            It => "Vai",
+        },
+        "bp_search_empty_hint" => match lang {
+            En => "Try another title",
+            It => "Prova con un altro titolo",
+        },
+        "bp_search_results" => match lang {
+            En => "results",
+            It => "risultati",
+        },
+        "bp_search_global_placeholder" => match lang {
+            En => "Search games…",
+            It => "Cerca giochi…",
+        },
+        "bp_search_all_games" => match lang {
+            En => "All games",
+            It => "Tutti i giochi",
+        },
+        "bp_search_results_for" => match lang {
+            En => "results for",
+            It => "risultati per",
         },
         "bp_search_prompt" => match lang {
             En => "Type a title to search your library",
@@ -839,6 +895,84 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_controller_mapping" => match lang {
             En => "Controller mapping",
             It => "Mappatura controller",
+        },
+        "bp_settings_general" => match lang {
+            En => "General",
+            It => "Generale",
+        },
+        "bp_settings_appearance" => match lang {
+            En => "Appearance",
+            It => "Aspetto",
+        },
+        "bp_background_dim_requires" => match lang {
+            En => "Requires dynamic background",
+            It => "Richiede lo sfondo dinamico",
+        },
+        "bp_reduce_motion_system" => match lang {
+            En => "Active from system setting",
+            It => "Attivo per impostazione di sistema",
+        },
+        "bp_controller_badge_connected" => match lang {
+            En => "Connected",
+            It => "Collegato",
+        },
+        "bp_controller_badge_offline" => match lang {
+            En => "Not connected",
+            It => "Non collegato",
+        },
+        "bp_cover_step_small" => match lang {
+            En => "Small",
+            It => "Piccole",
+        },
+        "bp_cover_step_medium" => match lang {
+            En => "Medium",
+            It => "Medie",
+        },
+        "bp_cover_step_large" => match lang {
+            En => "Large",
+            It => "Grandi",
+        },
+        "bp_open_preferences_sub" => match lang {
+            En => "Opens the desktop preferences window",
+            It => "Apre le preferenze della modalità desktop",
+        },
+        "bp_open_preferences_confirm_body" => match lang {
+            En => "The desktop preferences window is not controller-navigable. Continue?",
+            It => {
+                "La finestra delle preferenze desktop non è navigabile con il controller. Continuare?"
+            }
+        },
+        "bp_legend_navigate" => match lang {
+            En => "Navigate",
+            It => "Naviga",
+        },
+        "bp_legend_confirm" => match lang {
+            En => "Confirm",
+            It => "Conferma",
+        },
+        "bp_legend_back" => match lang {
+            En => "Back",
+            It => "Indietro",
+        },
+        "bp_legend_search" => match lang {
+            En => "Search",
+            It => "Cerca",
+        },
+        "bp_legend_section" => match lang {
+            En => "Change section",
+            It => "Cambia sezione",
+        },
+        "bp_legend_filter" => match lang {
+            En => "Filter",
+            It => "Filtro",
+        },
+        "bp_legend_settings" => match lang {
+            En => "Settings",
+            It => "Impostazioni",
+        },
+        "bp_legend_exit" => match lang {
+            En => "Exit",
+            It => "Esci",
         },
         "bp_controller_mapping_desc" => match lang {
             En => {
@@ -963,10 +1097,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_sort_changed" => match lang {
             En => "Sort order updated",
             It => "Ordinamento aggiornato",
-        },
-        "bp_filter_changed" => match lang {
-            En => "Filter updated",
-            It => "Filtro aggiornato",
         },
         "bp_keyboard_hint" => match lang {
             En => "Arrows navigate · Enter confirm · Esc back · Ctrl+B desktop",

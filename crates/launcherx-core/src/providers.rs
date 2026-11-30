@@ -182,6 +182,7 @@ pub fn reorder_provider(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverCandidate {
     pub url: String,
+    pub kind: GridType,
     pub provider: ProviderKind,
     pub resource_id: String,
     pub title: String,
@@ -463,12 +464,23 @@ pub fn fetch(
     game: &Game,
     cfg: &ProviderConfig,
 ) -> Result<CoverCandidate, ProviderError> {
+    fetch_for_grid(kind, game, cfg, GridType::Static)
+}
+
+/// Same as [`fetch`], but asks SteamGridDB for the requested grid type.
+/// Other providers only expose static artwork and keep that behaviour.
+pub fn fetch_for_grid(
+    kind: ProviderKind,
+    game: &Game,
+    cfg: &ProviderConfig,
+    grid_kind: GridType,
+) -> Result<CoverCandidate, ProviderError> {
     if !cfg.has_credentials() {
         return Err(ProviderError::NotConfigured(kind));
     }
     let started = Instant::now();
     let result = match kind {
-        ProviderKind::SteamGridDb => fetch_sgdb(game, cfg),
+        ProviderKind::SteamGridDb => fetch_sgdb(game, cfg, grid_kind),
         ProviderKind::Igdb => fetch_igdb(game, cfg),
         ProviderKind::Rawg => fetch_rawg(game, cfg),
         ProviderKind::LaunchBox => fetch_launchbox(game),
@@ -502,7 +514,21 @@ pub fn fetch(
 // SteamGridDB
 // ---------------------------------------------------------------------------
 
-fn fetch_sgdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, ProviderError> {
+/// Animated grids are optional: an empty result set means the game has no
+/// animation, so the static grid must be saved instead.
+fn resolved_grid_kind(requested: GridType, grids_empty: bool) -> GridType {
+    if grids_empty && requested == GridType::Animated {
+        GridType::Static
+    } else {
+        requested
+    }
+}
+
+fn fetch_sgdb(
+    game: &Game,
+    cfg: &ProviderConfig,
+    grid_kind: GridType,
+) -> Result<CoverCandidate, ProviderError> {
     let client = SgdbClient::new(cfg.api_key.trim());
     let mut last_missing = ProviderError::NotFound;
     for variant in search_variants(&game.name).into_iter().take(5) {
@@ -523,12 +549,19 @@ fn fetch_sgdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, Provi
         let Some((_, best)) = best else {
             continue;
         };
-        let grids = client.grids(best.id, GridType::Static).map_err(map_sgdb)?;
+        let grids = client.grids(best.id, grid_kind).map_err(map_sgdb)?;
+        let resolved = resolved_grid_kind(grid_kind, grids.is_empty());
+        let (grids, grid_kind) = if resolved != grid_kind {
+            (client.grids(best.id, resolved).map_err(map_sgdb)?, resolved)
+        } else {
+            (grids, grid_kind)
+        };
         tracing::debug!(
-            "SteamGridDB: game id={} title={:?} grids={}",
+            "SteamGridDB: game id={} title={:?} grids={} kind={}",
             best.id,
             best.name,
-            grids.len()
+            grids.len(),
+            grid_kind.api_value()
         );
         let grid = grids
             .iter()
@@ -541,6 +574,7 @@ fn fetch_sgdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, Provi
         };
         return Ok(CoverCandidate {
             url: grid.url.clone(),
+            kind: grid_kind,
             provider: ProviderKind::SteamGridDb,
             resource_id: grid.id.to_string(),
             title: best.name.clone(),
@@ -797,6 +831,7 @@ fn igdb_candidate(found: IgdbMatch) -> CoverCandidate {
             found.image_id
         ),
         provider: ProviderKind::Igdb,
+        kind: GridType::Static,
         resource_id: found.image_id,
         title: found.title,
         width: found.width,
@@ -933,6 +968,7 @@ fn fetch_rawg(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, Provi
             return Ok(CoverCandidate {
                 url,
                 provider: ProviderKind::Rawg,
+                kind: GridType::Static,
                 resource_id: id,
                 title,
                 width: 0,
@@ -1040,6 +1076,7 @@ fn fetch_launchbox(game: &Game) -> Result<CoverCandidate, ProviderError> {
         return Ok(CoverCandidate {
             url: format!("https://images.launchbox-app.com/{file}"),
             provider: ProviderKind::LaunchBox,
+            kind: GridType::Static,
             resource_id: key.to_string(),
             title,
             width,
@@ -1164,6 +1201,7 @@ fn fetch_thegamesdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate,
                 image.trim_start_matches('/')
             ),
             provider: ProviderKind::TheGamesDb,
+            kind: GridType::Static,
             resource_id: id.to_string(),
             title,
             width: 0,
@@ -1313,6 +1351,7 @@ fn fetch_mobygames(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, 
             return Ok(CoverCandidate {
                 url: image,
                 provider: ProviderKind::MobyGames,
+                kind: GridType::Static,
                 resource_id: id.to_string(),
                 title,
                 width,
@@ -1349,6 +1388,7 @@ fn fetch_mobygames(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate, 
             return Ok(CoverCandidate {
                 url: image,
                 provider: ProviderKind::MobyGames,
+                kind: GridType::Static,
                 resource_id: id.to_string(),
                 title,
                 width,
@@ -1478,6 +1518,7 @@ fn fetch_screenscraper(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandida
             return Ok(CoverCandidate {
                 url: image,
                 provider: ProviderKind::ScreenScraper,
+                kind: GridType::Static,
                 resource_id: id.to_string(),
                 title,
                 width,
@@ -1511,6 +1552,7 @@ fn fetch_screenscraper(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandida
         return Ok(CoverCandidate {
             url: image,
             provider: ProviderKind::ScreenScraper,
+            kind: GridType::Static,
             resource_id: id.to_string(),
             title,
             width,
@@ -1534,6 +1576,18 @@ pub fn fetch_with_fallback(
     configs: &[ProviderConfig],
     fallback: bool,
     cancel: &AtomicBool,
+    observer: impl FnMut(ProviderEvent),
+) -> CoverSearchResult {
+    fetch_with_fallback_for_grid(game, configs, fallback, cancel, GridType::Static, observer)
+}
+
+/// Provider fallback loop with an explicit SteamGridDB grid type.
+pub fn fetch_with_fallback_for_grid(
+    game: &Game,
+    configs: &[ProviderConfig],
+    fallback: bool,
+    cancel: &AtomicBool,
+    grid_kind: GridType,
     mut observer: impl FnMut(ProviderEvent),
 ) -> CoverSearchResult {
     let mut result = CoverSearchResult::default();
@@ -1553,7 +1607,7 @@ pub fn fetch_with_fallback(
         }
         observer(ProviderEvent::Started(cfg.kind));
         let started = Instant::now();
-        let fetched = fetch(cfg.kind, game, cfg);
+        let fetched = fetch_for_grid(cfg.kind, game, cfg, grid_kind);
         let elapsed_ms = started.elapsed().as_millis();
         let attempt = match &fetched {
             Ok(_) => ProviderAttempt {
@@ -1685,7 +1739,7 @@ pub fn download_candidate(
     let path = covers::save_cover(
         &dirs.covers_dir(),
         &game.id,
-        GridType::Static,
+        candidate.kind,
         &candidate.url,
         &format!("image/{extension}"),
         &bytes,
@@ -1708,6 +1762,35 @@ pub fn download_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Source;
+
+    #[test]
+    fn animated_requests_fall_back_to_static_only_when_empty() {
+        assert_eq!(
+            resolved_grid_kind(GridType::Animated, false),
+            GridType::Animated
+        );
+        assert_eq!(
+            resolved_grid_kind(GridType::Animated, true),
+            GridType::Static
+        );
+        assert_eq!(resolved_grid_kind(GridType::Static, true), GridType::Static);
+    }
+
+    #[test]
+    fn non_sgdb_candidates_are_always_static() {
+        let cfg = ProviderConfig::new(ProviderKind::Igdb);
+        assert!(!cfg.has_credentials());
+        let game = Game::new(
+            "probe",
+            "probe",
+            Source::Local,
+            crate::model::LaunchMode::Umu,
+        );
+        let error =
+            fetch_for_grid(ProviderKind::Igdb, &game, &cfg, GridType::Animated).unwrap_err();
+        assert!(matches!(error, ProviderError::NotConfigured(_)));
+    }
 
     #[test]
     fn default_order_starts_with_sgdb() {
