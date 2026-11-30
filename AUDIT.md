@@ -123,7 +123,7 @@ settles the process performs **no periodic main-loop work at all**.
 ## How to repeat
 
 ```sh
-cargo build --release -p launcher-x
+cargo build --release -p rogue-launcher
 ./scripts/measure.sh bp-10s bp 10              # first 10 s after start
 ./scripts/measure.sh desktop-10s desktop 10   # desktop mode, real config
 XDG_CONFIG_HOME=/tmp/cfg ./scripts/measure.sh static desktop 10  # static covers
@@ -142,3 +142,4 @@ inspected separately.
 Standard gates: `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, `cargo build --release --workspace`.
+eeeee

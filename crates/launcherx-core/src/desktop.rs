@@ -3,13 +3,13 @@
 //! One-way `.desktop` entry sync for local games.
 //!
 //! Every local game gets an entry in the system applications menu that launches
-//! it through Launcher X. Entries are (re)created when missing or stale and
+//! it through Rogue Launcher. Entries are (re)created when missing or stale and
 //! deleted when the game is no longer in the library. The sync is one-way: the
 //! launcher never reads back manual edits from the applications folder.
 //!
 //! The entry icon is the game's own executable icon when it can be extracted
 //! (via `icoextract`/`ffmpeg`), falling back to the SteamGridDB cover and then
-//! to the Launcher X icon.
+//! to the Rogue Launcher icon.
 
 use std::collections::HashSet;
 use std::fs;

@@ -199,16 +199,16 @@ pub struct Ui {
     pub list_scroller: gtk::ScrolledWindow,
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
+    /// Shown only when the library has no local games: opens the folder picker
+    /// from the empty state instead of the toolbar.
+    pub empty_add: gtk::Button,
     pub search: gtk::SearchEntry,
     pub sidebar_toggle: gtk::ToggleButton,
     pub sidebar_revealer: gtk::Revealer,
     pub filter_label: gtk::Label,
     pub category_list: gtk::ListBox,
-    pub add_button: gtk::Button,
     pub scan_button: gtk::Button,
-    pub covers_button: gtk::Button,
     pub big_picture_button: gtk::Button,
-    pub big_picture_menu: gtk::Button,
     pub preferences_button: gtk::Button,
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
@@ -344,30 +344,21 @@ pub fn activate(
     search_popover.set_child(Some(&search_box));
     search_button.set_popover(Some(&search_popover));
     cursors::apply_tree(&search_popover);
-    header.pack_end(&search_button);
 
     let sidebar_toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
-        .tooltip_text(i18n::tr(lang, "toggle_categories"))
+        .tooltip_text(format!("{} (Ctrl+B)", i18n::tr(lang, "toggle_categories")))
         .active(true)
         .build();
     header.pack_start(&sidebar_toggle);
 
-    let add_button = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text(i18n::tr(lang, "add_folder"))
-        .build();
-    header.pack_start(&add_button);
+    // Only the reload action stays in the toolbar; adding folders and
+    // refreshing covers live in Preferences.
     let scan_button = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text(i18n::tr(lang, "rescan"))
+        .tooltip_text(format!("{} (Ctrl+R)", i18n::tr(lang, "rescan")))
         .build();
     header.pack_start(&scan_button);
-    let covers_button = gtk::Button::builder()
-        .icon_name("folder-pictures-symbolic")
-        .tooltip_text(i18n::tr(lang, "refresh_covers"))
-        .build();
-    header.pack_start(&covers_button);
 
     let view_group = adw::ToggleGroup::builder().build();
     for (name, icon, tooltip) in [
@@ -382,8 +373,10 @@ pub fn activate(
         view_group.add(toggle);
     }
     view_group.set_active_name(Some(state.settings.view_mode.name()));
-    header.pack_end(&view_group);
+    header.pack_start(&view_group);
 
+    // Right side, from the window controls leftwards: menu (Preferences),
+    // Big Picture, search. The view switch lives with the left actions.
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text(i18n::tr(lang, "main_menu"))
@@ -394,6 +387,8 @@ pub fn activate(
         .tooltip_text(i18n::tr(lang, "enter_big_picture"))
         .build();
     header.pack_end(&big_picture_button);
+    header.pack_end(&search_button);
+
     let popover = gtk::Popover::new();
     let menu_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -407,10 +402,6 @@ pub fn activate(
         .label(i18n::tr(lang, "preferences"))
         .css_classes(["flat"])
         .build();
-    let big_picture_menu = gtk::Button::builder()
-        .label(i18n::tr(lang, "enter_big_picture"))
-        .css_classes(["flat"])
-        .build();
     let about_button = gtk::Button::builder()
         .label(i18n::tr(lang, "about"))
         .css_classes(["flat"])
@@ -419,7 +410,6 @@ pub fn activate(
         .label(i18n::tr(lang, "quit"))
         .css_classes(["flat"])
         .build();
-    menu_box.append(&big_picture_menu);
     menu_box.append(&preferences_button);
     menu_box.append(&about_button);
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -433,7 +423,7 @@ pub fn activate(
         .css_classes(["navigation-sidebar"])
         .build();
     let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
-    let online_icon = icon_name("globe-symbolic", "web-browser-symbolic");
+    let online_icon = "web-browser-symbolic".to_string();
     // Never fall back to a gamepad: a missing Steam icon must be visible as a
     // broken icon (and logged), not silently replaced by another symbol.
     let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
@@ -522,11 +512,22 @@ pub fn activate(
     view_stack.add_named(&list_scrolled, Some("list"));
     view_stack.set_visible_child_name(state.settings.view_mode.name());
 
+    let empty_add = gtk::Button::builder()
+        .label(i18n::tr(lang, "add_folder"))
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    let empty_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .halign(gtk::Align::Center)
+        .build();
+    empty_box.append(&empty_add);
     let status = adw::StatusPage::builder()
         .title(i18n::tr(lang, "no_games"))
         .description(i18n::tr(lang, "no_games_desc"))
-        .icon_name("applications-games-symbolic")
+        .icon_name("input-gaming-symbolic")
         .build();
+    status.set_child(Some(&empty_box));
     let stack = gtk::Stack::builder().hexpand(true).build();
     stack.add_named(&view_stack, Some("games"));
     stack.add_named(&status, Some("empty"));
@@ -639,16 +640,14 @@ pub fn activate(
         list_scroller: list_scrolled,
         stack,
         status,
+        empty_add,
         search,
         sidebar_toggle,
         sidebar_revealer,
         filter_label,
         category_list,
-        add_button,
         scan_button,
-        covers_button,
         big_picture_button,
-        big_picture_menu,
         preferences_button,
         about_button,
         quit_button,
@@ -865,6 +864,12 @@ impl Ui {
         bigpicture::enter(self);
     }
 
+    /// Shows or hides the category sidebar (Ctrl+B on the desktop).
+    pub(crate) fn toggle_sidebar(&self) {
+        self.sidebar_toggle
+            .set_active(!self.sidebar_toggle.is_active());
+    }
+
     /// Real lifecycle state shared by both presentation layers.
     pub fn game_status(&self, id: &str) -> GameStatus {
         self.state
@@ -989,8 +994,8 @@ impl Ui {
             ) else {
                 return;
             };
-            let exe =
-                std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("launcher-x"));
+            let exe = std::env::current_exe()
+                .unwrap_or_else(|_| std::path::PathBuf::from("rogue-launcher"));
             let report = launcherx_core::desktop::sync_into(&apps, &icons, &games, &exe);
             if report.created + report.updated + report.removed > 0 {
                 tracing::info!(
@@ -1067,13 +1072,10 @@ impl Ui {
         }
 
         let ui = self.clone();
-        self.add_button
+        self.empty_add
             .connect_clicked(move |_| ui.add_library_folder());
         let ui = self.clone();
         self.scan_button.connect_clicked(move |_| ui.start_scan());
-        let ui = self.clone();
-        self.covers_button
-            .connect_clicked(move |_| ui.refresh_covers());
 
         let ui = self.clone();
         self.cover_cancel_button.connect_clicked(move |button| {
@@ -1133,17 +1135,26 @@ impl Ui {
         self.big_picture_button.connect_clicked(move |_| {
             ui.enter_big_picture();
         });
-        let ui = self.clone();
-        self.big_picture_menu.connect_clicked(move |_| {
-            ui.menu_popover.set_visible(false);
-            ui.enter_big_picture();
-        });
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
         key.connect_key_pressed(move |_, key, _, modifiers| {
-            if key == gtk::gdk::Key::b && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-                bigpicture::toggle(&ui);
+            let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            if control && key == gtk::gdk::Key::b {
+                // Inside Big Picture Ctrl+B still leaves it; on the desktop it
+                // toggles the category sidebar.
+                if ui.big_picture().is_some_and(|bp| bp.is_active()) {
+                    bigpicture::toggle(&ui);
+                } else {
+                    ui.toggle_sidebar();
+                }
+                return glib::Propagation::Stop;
+            }
+            if control
+                && key == gtk::gdk::Key::r
+                && !ui.big_picture().is_some_and(|bp| bp.is_active())
+            {
+                ui.start_scan();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -1215,11 +1226,38 @@ impl Ui {
             .filter(|entry| entry.visible)
             .count();
         let lang = self.lang();
-        self.status.set_title(if count == 0 {
-            i18n::tr(lang, "no_games")
-        } else {
-            i18n::tr(lang, "no_matches")
-        });
+        if count == 0 {
+            let (searching, filter, has_local, library_empty) = {
+                let state = self.state.borrow();
+                (
+                    !state.search.trim().is_empty(),
+                    state.filter,
+                    state
+                        .library
+                        .games()
+                        .iter()
+                        .any(|game| game.source == Source::Local && !game.hidden),
+                    state.library.games().iter().all(|game| game.hidden),
+                )
+            };
+            // First run (or no local games on the All/Local sections): offer
+            // the folder picker here instead of keeping it in the toolbar.
+            // Once a local game is imported this page disappears.
+            let folders = !has_local && !searching && matches!(filter, Filter::All | Filter::Local);
+            if folders {
+                self.status.set_title(i18n::tr(lang, "no_local_games"));
+                self.status
+                    .set_description(Some(i18n::tr(lang, "no_local_games_desc")));
+            } else if library_empty {
+                self.status.set_title(i18n::tr(lang, "no_games"));
+                self.status
+                    .set_description(Some(i18n::tr(lang, "no_games_desc")));
+            } else {
+                self.status.set_title(i18n::tr(lang, "no_matches"));
+                self.status.set_description(None);
+            }
+            self.empty_add.set_visible(folders);
+        }
         self.stack
             .set_visible_child_name(if count == 0 { "empty" } else { "games" });
         self.view_stack.set_visible_child_name(mode.name());
@@ -3432,7 +3470,7 @@ fn show_about(window: &adw::ApplicationWindow) {
     let dialog = adw::AboutDialog::builder()
         .application_name(APP_NAME)
         .application_icon("io.github.xBh4ne.LauncherX")
-        .version(launcherx_core::VERSION)
+        .version(launcherx_core::display_version())
         .developer_name("xBh4ne")
         .comments("A minimal Linux launcher for Steam, Epic and DRM-free games.")
         .website("https://github.com/xBh4ne/launcher-x")

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Repeatable resource measurements for Launcher X.
+# Repeatable resource measurements for Rogue Launcher.
 #
 # Usage:
 #   ./scripts/measure.sh <label> [bp|desktop] [seconds]
@@ -21,7 +21,7 @@ set -u
 LABEL=${1:-run}
 MODE=${2:-bp}
 SECS=${3:-10}
-BIN=${LAUNCHERX_BIN:-$(dirname "$0")/../target/release/launcher-x}
+BIN=${LAUNCHERX_BIN:-$(dirname "$0")/../target/release/rogue-launcher}
 LOG=${TMPDIR:-/tmp}/launcherx-measure-$LABEL.log
 ARGS=()
 [ "$MODE" = "bp" ] && ARGS=(--big-picture)

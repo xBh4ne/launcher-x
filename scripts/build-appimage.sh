@@ -27,14 +27,14 @@ mkdir -p \
   "$appdir/usr/share/icons/hicolor/scalable/apps" \
   "$appdir/usr/share/icons/hicolor/symbolic/apps"
 
-install -Dm755 target/release/launcher-x "$appdir/usr/bin/launcher-x"
+install -Dm755 target/release/rogue-launcher "$appdir/usr/bin/rogue-launcher"
 install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
   "$appdir/io.github.xBh4ne.LauncherX.desktop"
-install -Dm644 assets/io.github.xBh4ne.LauncherX.svg \
+install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
   "$appdir/io.github.xBh4ne.LauncherX.svg"
 install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
   "$appdir/usr/share/applications/io.github.xBh4ne.LauncherX.desktop"
-install -Dm644 assets/io.github.xBh4ne.LauncherX.svg \
+install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
   "$appdir/usr/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
 for icon in assets/icons/hicolor/symbolic/apps/*.svg; do
   install -Dm644 "$icon" \
@@ -45,11 +45,11 @@ cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="$HERE"
-exec "$HERE/usr/bin/launcher-x" "$@"
+exec "$HERE/usr/bin/rogue-launcher" "$@"
 EOF
 chmod +x "$appdir/AppRun"
 
-output="$root/target/LauncherX-x86_64.AppImage"
+output="$root/target/RogueLauncher-x86_64.AppImage"
 rm -f "$output"
 echo "Creating $output..."
 ARCH=x86_64 "$appimagetool" "$appdir" "$output"

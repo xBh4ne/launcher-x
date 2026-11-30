@@ -1,6 +1,6 @@
 [package]
 name = "launcherx-core"
-description = "Core library for Launcher X: Steam/Epic/local game discovery, Proton/umu launch planning and online-fix handling"
+description = "Core library for Rogue Launcher: Steam/Epic/local game discovery, Proton/umu launch planning and online-fix handling"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

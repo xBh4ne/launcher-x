@@ -5,7 +5,7 @@ Keep this file concise: update only the macro areas below when they change.
 
 ## What this project is
 
-Launcher X is a minimal Linux game launcher. It gathers Steam, Epic Games and
+Rogue Launcher is a minimal Linux game launcher. It gathers Steam, Epic Games and
 DRM-free/online-fix games in one GTK 4 grid, launches Windows games through
 `umu-launcher` + a system Proton, and downloads covers from SteamGridDB.
 
@@ -24,13 +24,21 @@ accounts, no logins, no game installation/update management.
 ## Constraints that must not be broken
 
 - Repository text, README, commits and metadata are in **English**.
+- The product is **Rogue Launcher**. The window title and About dialog show it;
+  no other screen displays the product name. Internal identity is deliberately
+  stable across the rename: `APP_ID = io.github.xBh4ne.LauncherX`, the desktop
+  file/icon names, `APP_SLUG = launcher-x` (config/data/cache dirs, generated
+  `.desktop` entries and logs) and the `LAUNCHERX_*` variables. The CLI binary is
+  `rogue-launcher`.
 - Custom symbolic icons live in `assets/icons/hicolor/symbolic/apps`: the
   hicolor `index.theme` only indexes `symbolic/apps`, so icons placed in other
   contexts (e.g. `symbolic/actions`) are silently ignored by the icon theme.
+  The application icon is `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg`
+  (installed and AppImage scripts read it from there).
 - The SteamGridDB API key is a **secret**: it lives only in the local config
   (`~/.config/launcher-x/config.json`) or `LAUNCHERX_SGDB_KEY`. Never commit it,
   never hardcode it.
-- Repo is private for now; do not publish or change visibility.
+- The repository is public; keep commits, issues and release notes clean.
 - Keep GTK/Libadwaita feature flags at `v4_22` / `v1_9`: CI runs on Ubuntu
   with GTK 4.22 and Libadwaita 1.9, while local dev may use newer versions.
 - Tests must be self-contained: never depend on host binaries such as
@@ -69,8 +77,8 @@ accounts, no logins, no game installation/update management.
     Proton discovery, launch planning, settings/library persistence, cover
     providers (SteamGridDB, IGDB, RAWG, LaunchBox, TheGamesDB, ScreenScraper,
     MobyGames) and the cover source cache.
-  - `crates/launcherx-gtk`: binary `launcher-x`. GTK4/Libadwaita UI, background
-    threads sending `Job`s to the main loop via `mpsc` + `timeout_add_local`.
+  - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
+    threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
     `cover_index.rs` resolves cover files, `thumbs.rs` generates cached
     thumbnails, `animated.rs` decodes animation frames and `cursors.rs` gives
@@ -166,9 +174,13 @@ accounts, no logins, no game installation/update management.
   never destroys widgets or re-decodes covers. Only the active view is built;
   the other one is created lazily when the user switches. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
-  during startup. Categories live in a collapsible sidebar with a plain globe
-  icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
-  click launches, right click opens the editor.
+  during startup. Categories live in a collapsible sidebar with the theme's
+  globe icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
+  click launches, right click opens the editor. The desktop header keeps only
+  the sidebar toggle, reload (Ctrl+R) and the view switch on the left, with
+  search, Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
+  Adding folders and refreshing covers live in Preferences, and the empty state
+  offers the folder picker while no local games exist.
 - Covers come from three configurable providers tried in priority order with
   automatic fallback (SteamGridDB → IGDB → TheGamesDB). These are the only
   sources exposed in Preferences; all provide portrait artwork suitable for the
@@ -195,7 +207,7 @@ accounts, no logins, no game installation/update management.
   worker thread and reports processed/found/not-found/error counters, the
   current game and source, a live progress bar, cancellation and a final summary
   with a retry action. Diagnostics are also written to `logs/launcher-x.log`;
-  secrets are never logged. `launcher-x --check-covers "Title" --provider igdb`
+  secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.
   The manual cover picker queries all enabled providers in parallel, shows
   source/resolution metadata, and loads previews incrementally through the
@@ -213,7 +225,8 @@ accounts, no logins, no game installation/update management.
 - UI language (English/Italian) is auto-detected from the system locale and can
   be changed in Preferences (applies after restart).
 - Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
-  `Ctrl+B`), dark palette with a cached blurred backdrop, a PS5-inspired Home
+  the header button; inside it Ctrl+B still leaves), dark palette with a cached
+  blurred backdrop, a PS5-inspired Home
   (unfiltered icon rail with every visible game, most recently played first;
   SteamGridDB hero, transparent title logo fitted to a max size and aligned
   with the Play pill, Play pill), virtualized library grid, search, cinematic

@@ -1,6 +1,6 @@
 # PS5ish reference (vendored)
 
-Design reference used by Launcher X Big Picture.
+Design reference used by Rogue Launcher Big Picture.
 
 - Upstream: https://github.com/davidkgriggs/PS5ish
 - Version: 5.0.3
@@ -19,7 +19,7 @@ Contents:
   © Sony Interactive Entertainment and are **not** covered by the MIT license.
   They are reference/packaging material, not MIT-licensed code.
 
-Launcher X does not ship these Sony assets in its compiled binary; only the
+Rogue Launcher does not ship these Sony assets in its compiled binary; only the
 MIT-licensed timing/palette values are implemented in the GTK UI. Keep this
 directory and `LICENSE` intact when redistributing the source.
 
@@ -29,7 +29,7 @@ GTK CSS has no custom properties (`--ps-*`) and no `transform`, so the values
 are consumed by the GTK implementation instead of being copied into CSS. The
 vendored `ps5ish.css` remains the single source of truth.
 
-| Reference | Launcher X |
+| Reference | Rogue Launcher |
 | --- | --- |
 | `--ps-dur-in`, `ps5-focus-in` | `FOCUS_IN_MS = 100`, `FOCUS_SCALE = 1.06`, `ease_ps` in `cards.rs` |
 | `--ps-dur-out`, `ps5-focus-out` | `FOCUS_OUT_MS = 200` |

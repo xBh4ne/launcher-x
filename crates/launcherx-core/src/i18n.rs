@@ -117,8 +117,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Preferenze",
         },
         "about" => match lang {
-            En => "About Launcher X",
-            It => "Informazioni su Launcher X",
+            En => "About Rogue Launcher",
+            It => "Informazioni su Rogue Launcher",
         },
         "quit" => match lang {
             En => "Quit",
@@ -133,6 +133,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "no_games_desc" => match lang {
             En => "Add a folder of games or rescan your Steam and Epic libraries.",
             It => "Aggiungi una cartella di giochi o riscansiona le librerie Steam ed Epic.",
+        },
+        "no_local_games" => match lang {
+            En => "No local games registered",
+            It => "Nessun gioco locale registrato",
+        },
+        "no_local_games_desc" => match lang {
+            En => "Assign a folder with your games: each subfolder becomes a game.",
+            It => "Assegna una cartella con i tuoi giochi: ogni sottocartella diventa un gioco.",
         },
         "no_matches" => match lang {
             En => "No matches",

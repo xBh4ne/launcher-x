@@ -2067,6 +2067,23 @@ pub fn open_settings(ui: Rc<Ui>) {
     size_box.append(&size_subtitle);
     size_box.append(&size_scale);
     cover_group.add(&size_box);
+
+    // Moved here from the toolbar: refresh every cover from the configured
+    // providers. Manually chosen covers are preserved.
+    let refresh_row = adw::ActionRow::builder()
+        .title(i18n::tr(lang, "refresh_covers"))
+        .build();
+    let refresh_button = gtk::Button::builder()
+        .icon_name("folder-pictures-symbolic")
+        .valign(gtk::Align::Center)
+        .tooltip_text(i18n::tr(lang, "refresh_covers"))
+        .build();
+    {
+        let ui = ui.clone();
+        refresh_button.connect_clicked(move |_| ui.refresh_covers());
+    }
+    refresh_row.add_suffix(&refresh_button);
+    cover_group.add(&refresh_row);
     page.add(&cover_group);
 
     // Image sources / fallback chain.

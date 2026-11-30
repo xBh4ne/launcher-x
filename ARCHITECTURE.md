@@ -1,6 +1,6 @@
 # Architecture
 
-Short map of Launcher X: the crates, the data flow, the focus model and the
+Short map of Rogue Launcher: the crates, the data flow, the focus model and the
 threads/channels. Domain rules and UI behaviour live in `AGENTS.md`; this file
 is about how the pieces fit together.
 
@@ -14,7 +14,7 @@ is about how the pieces fit together.
   - `library.rs`, `settings.rs`, `state.rs`: persistence (atomic JSON writes).
   - `artwork.rs` / `providers.rs`: cover providers, provider priority and the
     artwork cache index.
-- `crates/launcherx-gtk` — the `launcher-x` binary.
+- `crates/launcherx-gtk` — the `rogue-launcher` binary.
   - `app.rs`: `Ui` (application state), the desktop window, job dispatch.
   - `bigpicture/`: the console interface (`mod.rs` orchestrator, `home`,
     `browser`, `detail`, `settings_page`, `search`, `cards`, `layers`, `ring`,

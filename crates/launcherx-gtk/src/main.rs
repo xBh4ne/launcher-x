@@ -24,7 +24,11 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Parser)]
-#[command(name = "launcher-x", about = "A minimal Linux game launcher", version)]
+#[command(
+    name = "rogue-launcher",
+    about = "A minimal Linux game launcher",
+    version
+)]
 struct Args {
     /// Rescan all configured sources on startup.
     #[arg(long)]
@@ -161,7 +165,7 @@ fn init_logging() {
             .try_init(),
     };
     if result.is_err() {
-        eprintln!("Launcher X {VERSION}: logging already initialized");
+        eprintln!("Rogue Launcher {VERSION}: logging already initialized");
     } else {
         tracing::info!("logging to {}", log_path.display());
     }

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// All filesystem locations used by Launcher X.
+/// All filesystem locations used by Rogue Launcher.
 ///
 /// They can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR`
 /// and `LAUNCHERX_CACHE_DIR`, which is useful for portable installs and tests.

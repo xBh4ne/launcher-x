@@ -1,5 +1,5 @@
 [package]
-name = "launcher-x"
+name = "rogue-launcher"
 description = "A minimal Linux game launcher for Steam, Epic and DRM-free games"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "launcher-x"
+name = "rogue-launcher"
 path = "src/main.rs"
 
 [dependencies]

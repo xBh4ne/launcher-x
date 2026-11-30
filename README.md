@@ -1,4 +1,4 @@
-# Launcher X
+# Rogue Launcher
 
 A minimal Linux game launcher that puts **Steam**, **Epic Games** and **DRM-free /
 online-fix games** in one grid. It reads local installation data only: no accounts,
@@ -77,8 +77,10 @@ system-wide Proton installation; online-fix games use our own Proton launch path
   while focused, and B returning to the exact previous result and scroll
   position. Controls are flat, fully rounded pills tinted by the current
   palette. Heroes, logos and square icons are downloaded on demand, cached under
-  `data/artwork` and never block the UI thread. It is available from the header,
-  the main menu, `Ctrl+B` or `--big-picture`. Controllers are read from the Linux
+  `data/artwork` and never block the UI thread. It is available from the header
+  button, the main menu or `--big-picture`; on the desktop `Ctrl+B` toggles the
+  category sidebar (inside Big Picture it leaves the console view). Controllers
+  are read from the Linux
   joystick API (hot-plug, dead zone, repeat, D-pad and left stick); keyboard and
   mouse work everywhere. Big Picture preferences (auto-start, dynamic
   background, dimming, cover size, reduced motion) live in the console settings
@@ -114,15 +116,14 @@ sudo apt install libgtk-4-dev libadwaita-1-dev cargo rustc
 
 ## Install
 
-### AppImage (early alpha)
+### AppImage
 
-A prerelease x86_64 AppImage is attached to the
-[latest release](https://github.com/xBh4ne/launcher-x/releases). The repo is
-private, so you need access to it to download the asset.
+The x86_64 AppImage is attached to the
+[latest release](https://github.com/xBh4ne/launcher-x/releases).
 
 ```sh
-chmod +x LauncherX-x86_64.AppImage
-./LauncherX-x86_64.AppImage
+chmod +x RogueLauncher-1.0-x86_64.AppImage
+./RogueLauncher-1.0-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: the system must provide
@@ -130,7 +131,7 @@ The AppImage does **not** bundle GTK 4 or Libadwaita: the system must provide
 without FUSE use:
 
 ```sh
-./LauncherX-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -145,39 +146,42 @@ This builds a release binary and installs it, the `.desktop` file and the icon
 under `~/.local`. To build only:
 
 ```sh
-cargo build --release -p launcher-x
+cargo build --release -p rogue-launcher
 ```
 
-Useful flags: `launcher-x --scan` forces a rescan on startup,
-`launcher-x --preferences` opens Preferences directly, `--big-picture` starts in
+Useful flags: `rogue-launcher --scan` forces a rescan on startup,
+`rogue-launcher --preferences` opens Preferences directly, `--big-picture` starts in
 the controller-first fullscreen interface, `--check <game-id>` prints the
 resolved launch command and `--launch <game-id>` starts a game directly (both
 useful when debugging a launch).
 
 ## Usage
 
-1. Launch **Launcher X** (or run `launcher-x`).
+1. Launch **Rogue Launcher** (or run `rogue-launcher`).
 2. Installed Steam and Epic games are imported automatically on first start.
-   Use the refresh button in the header bar to rescan at any time.
-3. To add games that do not use a launcher, click the **+** button and select a
+   Use the refresh button in the header bar (or `Ctrl+R`) to rescan at any time.
+3. To add games that do not use a launcher, open **Preferences → Game folders**
+   (or the button shown while the library has no local games) and select a
    **folder containing games**. Each direct subfolder is imported as one game.
    If the folder contains several plausible executables, a dialog asks you to
-   choose the right one; the choice is remembered. Add more folders in
-   **Preferences → Game folders** and press refresh to rescan.
+   choose the right one; the choice is remembered. Add more folders in the same
+   section and press refresh to rescan.
 4. In the grid, **left-click** a tile to launch a game and **right-click** to
    edit it. In the list, click the cover or the play button to launch; right-
    click the cover or click the pencil to edit. The editor separates the
    displayed name, an optional independent cover search title and the
    executable. Renaming an automatically covered game starts a new cover
    search; manually chosen covers are preserved. The sidebar toggle in the
-   header bar opens/closes the category list; the search icon opens the search
-   field and the view toggle switches between the grid (default) and the list.
+   header bar (or `Ctrl+B`) opens/closes the category list; the search icon
+   opens the search field and the view toggle switches between the grid
+   (default) and the list.
    Changes in the game editor are saved automatically; **Remove** only hides a
    game from the library and never deletes files.
 5. Open **Preferences → Cover sources** to configure SteamGridDB, IGDB and
    TheGamesDB (API keys, enable/disable, drag to reorder). **Preferences →
-   Covers** contains the **Animated covers** switch and the cover-size slider,
-   which affects the grid only; the list always uses larger covers. Under
+   Covers** contains the **Animated covers** switch, the cover-size slider
+   (which affects the grid only; the list always uses larger covers) and
+   **Refresh all covers**. Under
    **Preferences → Local games** you can set a custom parent folder for the
    WINEPREFIXes of local games. **Preferences → Language** selects English or
    Italian (restart the app to apply it). Keys are stored only in
@@ -185,9 +189,9 @@ useful when debugging a launch).
    You can also provide the SteamGridDB key through the `LAUNCHERX_SGDB_KEY`
    environment variable. Each provider has a **Test** button that performs a
    real query. For terminal diagnostics, run
-   `launcher-x --check-covers "Game title" --provider igdb`; it prints every
+   `rogue-launcher --check-covers "Game title" --provider igdb`; it prints every
    provider attempt and downloads the selected image to the configured data
-   directory. `launcher-x --pick-cover <game-id>` opens the multi-source cover
+   directory. `rogue-launcher --pick-cover <game-id>` opens the multi-source cover
    picker directly.
 
 ### Big Picture controls
@@ -204,7 +208,7 @@ useful when debugging a launch).
 
 ### How online-fix games are launched
 
-Online-fix games are handled entirely by Launcher X; there is no delegation to
+Online-fix games are handled entirely by Rogue Launcher; there is no delegation to
 `onlinefix-linux-launcher` and `umu-run` is not used for them. The launch plan is:
 
 ```text

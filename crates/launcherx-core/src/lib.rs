@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Core library for Launcher X.
+//! Core library for Rogue Launcher.
 //!
 //! This crate intentionally has no GUI dependency so that game discovery,
 //! launch planning and online-fix handling can be tested headlessly.
@@ -28,7 +28,18 @@ pub mod util;
 pub mod vdf;
 
 /// Application id, also used for the desktop file and the GApplication id.
+///
+/// Kept stable across display-name changes so existing desktop entries, icons
+/// and the `GApplication` identity keep working.
 pub const APP_ID: &str = "io.github.xBh4ne.LauncherX";
-pub const APP_NAME: &str = "Launcher X";
+/// Display name shown in the window title and the About dialog.
+pub const APP_NAME: &str = "Rogue Launcher";
+/// On-disk storage name. Deliberately unchanged so user data (library,
+/// settings, prefixes, caches) survives the rename.
 pub const APP_SLUG: &str = "launcher-x";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Version shown in the About dialog: `1.0.0` is presented as `1.0`.
+pub fn display_version() -> &'static str {
+    VERSION.strip_suffix(".0").unwrap_or(VERSION)
+}

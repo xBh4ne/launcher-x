@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Launcher X
+Name=Rogue Launcher
 GenericName=Game Launcher
 Comment=Launch Steam, Epic and DRM-free games from one place
-Exec=launcher-x
-TryExec=launcher-x
+Exec=rogue-launcher
+TryExec=rogue-launcher
 Icon=io.github.xBh4ne.LauncherX
 Terminal=false
 Categories=Game;Utility;
