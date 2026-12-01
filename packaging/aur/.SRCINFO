@@ -17,7 +17,7 @@ pkgbase = rogue-launcher
 	optdepends = icoextract: extract icons from Windows executables
 	conflicts = rogue-launcher-git
 	options = !lto
-	source = rogue-launcher-1.0.12.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/0a8d9ae9a7a783227b7fcd183e3b5a6cc0d2b61f
-	sha256sums = f1fb511c184f4a0c473b52880c384c73324a8bffcaf1c3b58f651523614dd179
+	source = rogue-launcher-1.0.12.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/4e8ed9942a829ad846e9a9aeb3a1e081e5489802
+	sha256sums = d23fcef25a97797c05a0c955a17b0ca17c9a700c3116e8aab018ee9e0227b0d1
 
 pkgname = rogue-launcher
