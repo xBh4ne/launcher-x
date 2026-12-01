@@ -32,6 +32,10 @@ pub enum LaunchError {
     Proton(#[from] proton::ProtonError),
     #[error("\"{0}\" was not found; install it or set its path in Settings")]
     MissingTool(String),
+    #[error(
+        "Steam was not found. Install the Steam package or set the Steam path in Settings. Flatpak and Snap installs are detected automatically"
+    )]
+    MissingSteam,
     #[error("invalid launch arguments: {0}")]
     Arguments(String),
     #[error("could not create the log file: {0}")]
@@ -156,11 +160,14 @@ impl LaunchPlan {
                     .clone()
                     .filter(|id| !id.is_empty())
                     .ok_or(LaunchError::MissingAppId)?;
-                let steam = tool_path(settings.steam_binary.as_deref(), "steam")?;
+                let (steam, prefix_args) = steam_command(settings)?;
+                let mut args = prefix_args;
+                args.push("-applaunch".to_string());
+                args.push(app_id);
                 Self {
                     game_id: game.id.clone(),
                     program: steam,
-                    args: vec!["-applaunch".to_string(), app_id],
+                    args,
                     env,
                     working_dir: game.working_dir.clone(),
                     mode: game.launch_mode,
@@ -377,7 +384,7 @@ fn tool_path(configured: Option<&Path>, binary: &str) -> Result<PathBuf, LaunchE
     if let Some(path) = util::which(binary) {
         return Ok(path);
     }
-    for fallback in ["/usr/bin", "/bin", "/usr/local/bin"] {
+    for fallback in ["/usr/bin", "/usr/local/bin", "/bin", "/usr/games"] {
         let candidate = Path::new(fallback).join(binary);
         if candidate.is_file() {
             return Ok(candidate);
@@ -386,14 +393,84 @@ fn tool_path(configured: Option<&Path>, binary: &str) -> Result<PathBuf, LaunchE
     Err(LaunchError::MissingTool(binary.to_string()))
 }
 
+/// Locates the Steam client and the arguments that must come before
+/// `-applaunch`.
+///
+/// Steam is not always a plain `steam` binary: Flatpak and Snap installs only
+/// provide a wrapper through their own runner, and a self-updating install can
+/// live entirely under the home directory. A fresh system that installed Steam
+/// through Flatpak otherwise reported "steam was not found".
+fn steam_command(settings: &Settings) -> Result<(PathBuf, Vec<String>), LaunchError> {
+    if let Some(path) = settings.steam_binary.as_deref() {
+        if path.is_file() {
+            return Ok((path.to_path_buf(), Vec::new()));
+        }
+        return Err(LaunchError::MissingTool(path.display().to_string()));
+    }
+    if let Some(path) = util::which("steam").or_else(steam_fallback) {
+        return Ok((path, Vec::new()));
+    }
+    if let Some(runner) = flatpak_steam() {
+        return Ok(runner);
+    }
+    Err(LaunchError::MissingSteam)
+}
+
+/// Well known locations used when `steam` is not in `PATH` (a desktop entry
+/// started with a minimal environment, or a self-contained install).
+fn steam_fallback() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from("/usr/games/steam"),
+        PathBuf::from("/snap/bin/steam"),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".local/bin/steam"));
+        candidates.push(home.join(".steam/steam/steam.sh"));
+        candidates.push(home.join(".local/share/Steam/steam.sh"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Flatpak Steam: `flatpak run com.valvesoftware.Steam <args>`.
+fn flatpak_steam() -> Option<(PathBuf, Vec<String>)> {
+    let flatpak = tool_path(None, "flatpak").ok()?;
+    if !flatpak_steam_dir_exists()
+        && !Command::new(&flatpak)
+            .args(["info", "com.valvesoftware.Steam"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return None;
+    }
+    Some((
+        flatpak,
+        vec!["run".to_string(), "com.valvesoftware.Steam".to_string()],
+    ))
+}
+
+/// Cheap check for a Flatpak Steam install before spawning `flatpak info`.
+fn flatpak_steam_dir_exists() -> bool {
+    let mut roots = vec![PathBuf::from(
+        "/var/lib/flatpak/app/com.valvesoftware.Steam",
+    )];
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".local/share/flatpak/app/com.valvesoftware.Steam"));
+    }
+    roots.into_iter().any(|path| path.is_dir())
+}
+
 /// Starts Steam when needed for an online-fix game.
 pub fn ensure_steam(settings: &Settings) -> Result<bool, LaunchError> {
     if !settings.ensure_steam_for_onlinefix || util::process_running("steam") {
         return Ok(false);
     }
-    let steam = tool_path(settings.steam_binary.as_deref(), "steam")?;
+    let (steam, mut args) = steam_command(settings)?;
+    args.push("-silent".to_string());
     Command::new(steam)
-        .arg("-silent")
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -430,6 +507,23 @@ mod tests {
         let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
         assert_eq!(plan.args, ["-applaunch", "10"]);
         assert!(plan.command_line().contains("-applaunch 10"));
+    }
+
+    #[test]
+    fn a_missing_steam_path_never_falls_back_to_the_host() {
+        let mut game = Game::new(
+            "steam:10",
+            "Game",
+            crate::model::Source::Steam,
+            LaunchMode::Steam,
+        );
+        game.app_id = Some("10".into());
+        let settings = Settings {
+            steam_binary: Some(PathBuf::from("/nonexistent/steam")),
+            ..Default::default()
+        };
+        let error = LaunchPlan::build(&game, &settings, &dirs()).unwrap_err();
+        assert!(matches!(error, LaunchError::MissingTool(_)), "{error:?}");
     }
 
     #[test]
