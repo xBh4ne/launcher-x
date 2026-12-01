@@ -36,6 +36,7 @@
   background-color: @dyn_bg;
   color: @dyn_on_surface;
   font-family: "Nunito", sans-serif;
+  font-weight: 600;
 }
 
 .bp-backdrop-base {

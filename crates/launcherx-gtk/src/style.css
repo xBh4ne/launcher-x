@@ -1,8 +1,10 @@
-/* The whole application uses Google Sans (installed via fontconfig).
+/* The whole application uses the bundled Nunito (see fonts.rs).
    The top-level window rule also reaches dialogs and Big Picture, which are
-   children of the same window. */
+   children of the same window. SemiBold: Nunito Regular was too thin at small
+   sizes on dark backgrounds. */
 window {
   font-family: "Nunito", sans-serif;
+  font-weight: 600;
 }
 
 .no-hover > flowboxchild:hover {
