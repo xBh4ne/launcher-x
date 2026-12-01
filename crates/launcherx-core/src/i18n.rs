@@ -96,10 +96,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Rescan installed games",
             It => "Riscansiona i giochi installati",
         },
-        "refresh_covers" => match lang {
-            En => "Refresh all covers",
-            It => "Aggiorna tutte le copertine",
-        },
         "main_menu" => match lang {
             En => "Main menu",
             It => "Menu principale",
@@ -421,6 +417,62 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "close" => match lang {
             En => "Close",
             It => "Chiudi",
+        },
+        "cover_refresh_title" => match lang {
+            En => "Cover refresh",
+            It => "Aggiornamento copertine",
+        },
+        "cover_refresh_sub" => match lang {
+            En => {
+                "Missing only keeps the current art. Re-download everything searches again and removes covers no enabled source can find."
+            }
+            It => {
+                "Solo mancanti conserva le copertine attuali. Riscarica tutto cerca di nuovo e rimuove quelle che nessuna fonte abilitata trova."
+            }
+        },
+        "cover_refresh_missing" => match lang {
+            En => "Missing",
+            It => "Mancanti",
+        },
+        "cover_refresh_missing_tip" => match lang {
+            En => "Download covers only for games that have none",
+            It => "Scarica le copertine solo per i giochi che non ne hanno",
+        },
+        "cover_refresh_all" => match lang {
+            En => "Re-download all",
+            It => "Riscarica tutte",
+        },
+        "cover_refresh_all_tip" => match lang {
+            En => "Search every game again and remove covers that are no longer found",
+            It => "Cerca di nuovo tutte le copertine e rimuove quelle non più trovate",
+        },
+        "cover_refresh_all_q" => match lang {
+            En => "Re-download every cover?",
+            It => "Riscaricare tutte le copertine?",
+        },
+        "cover_refresh_all_body" => match lang {
+            En => {
+                "Covers that no enabled source can find any more will be removed, including art from a provider you disabled. Manually chosen covers are kept."
+            }
+            It => {
+                "Le copertine che nessuna fonte abilitata trova più verranno rimosse, comprese quelle di un provider disattivato. Le copertine scelte manualmente restano."
+            }
+        },
+        "bp_refresh_missing" => match lang {
+            En => "Download missing covers",
+            It => "Scarica le copertine mancanti",
+        },
+        "bp_refresh_missing_sub" => match lang {
+            En => "Games without a cover, existing art untouched",
+            It => "Solo i giochi senza copertina, senza toccare le altre",
+        },
+        "bp_refresh_all" => match lang {
+            En => "Re-download all covers",
+            It => "Riscarica tutte le copertine",
+        },
+        "bp_refresh_all_sub" => match lang {
+            En => "Search again and remove covers no enabled source finds",
+            It => "Cerca di nuovo e rimuove le copertine che nessuna fonte abilitata trova",
         },
         "retry_missing" => match lang {
             En => "Retry missing covers",
@@ -763,10 +815,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "automatic_fallback_desc" => match lang {
             En => "Try the next source when one has no cover or fails.",
             It => "Passa alla fonte successiva quando una non ha la copertina o fallisce.",
-        },
-        "retry_covers_tip" => match lang {
-            En => "Retry covers without art",
-            It => "Riprova le copertine mancanti",
         },
         "provider_enabled" => match lang {
             En => "Enabled",

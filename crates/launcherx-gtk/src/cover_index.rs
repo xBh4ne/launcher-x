@@ -50,6 +50,13 @@ impl CoverIndex {
         }
     }
 
+    /// Forgets both stored covers of a game after a full refresh removed them.
+    pub(crate) fn remove(&mut self, game_id: &str) {
+        let slug = util::slugify(game_id);
+        self.static_paths.remove(&slug);
+        self.animated_paths.remove(&slug);
+    }
+
     pub(crate) fn resolve(&self, game: &Game, animated: bool) -> Option<PathBuf> {
         let slug = util::slugify(&game.id);
         let (wanted, other) = if animated {

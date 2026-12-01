@@ -877,7 +877,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             let _ = sources.save();
             let game = ui.state.borrow().library.game(&id).cloned();
             if let Some(game) = game {
-                ui.start_cover_download(vec![game], true, false);
+                ui.start_cover_download(vec![game], true, false, false);
             }
         });
     }
@@ -1079,7 +1079,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 if sources.is_manual(&game_id) {
                     ui.toast(i18n::tr(ui.lang(), "manual_cover_kept"));
                 } else {
-                    ui.start_cover_download(vec![game], true, false);
+                    ui.start_cover_download(vec![game], true, false, false);
                 }
             }
         }
@@ -2295,21 +2295,65 @@ pub fn open_settings(ui: Rc<Ui>) {
     size_box.append(&size_scale);
     cover_group.add(&size_box);
 
-    // Moved here from the toolbar: refresh every cover from the configured
-    // providers. Manually chosen covers are preserved.
+    // Two adjacent actions with different reach. "Missing" is the safe one;
+    // "all" re-searches everything and removes covers no source can find any
+    // more, which is how a disabled provider leaves the cache.
     let refresh_row = adw::ActionRow::builder()
-        .title(i18n::tr(lang, "refresh_covers"))
+        .title(i18n::tr(lang, "cover_refresh_title"))
+        .subtitle(i18n::tr(lang, "cover_refresh_sub"))
         .build();
-    let refresh_button = gtk::Button::builder()
-        .icon_name("folder-pictures-symbolic")
+    let refresh_actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
         .valign(gtk::Align::Center)
-        .tooltip_text(i18n::tr(lang, "refresh_covers"))
         .build();
+    let missing_button = cover_action_button(
+        "view-refresh-symbolic",
+        i18n::tr(lang, "cover_refresh_missing"),
+        i18n::tr(lang, "cover_refresh_missing_tip"),
+    );
     {
         let ui = ui.clone();
-        refresh_button.connect_clicked(move |_| ui.refresh_covers());
+        missing_button.connect_clicked(move |_| ui.refresh_missing_covers());
     }
-    refresh_row.add_suffix(&refresh_button);
+    let all_button = cover_action_button(
+        "software-update-available-symbolic",
+        i18n::tr(lang, "cover_refresh_all"),
+        i18n::tr(lang, "cover_refresh_all_tip"),
+    );
+    {
+        let ui = ui.clone();
+        let parent = page.clone();
+        all_button.connect_clicked(move |_| {
+            let alert = adw::AlertDialog::builder()
+                .heading(i18n::tr(
+                    i18n::resolve(ui.state.borrow().settings.language.as_deref()),
+                    "cover_refresh_all_q",
+                ))
+                .body(i18n::tr(
+                    i18n::resolve(ui.state.borrow().settings.language.as_deref()),
+                    "cover_refresh_all_body",
+                ))
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            let lang = i18n::resolve(ui.state.borrow().settings.language.as_deref());
+            alert.add_response("cancel", i18n::tr(lang, "cancel"));
+            alert.add_response("refresh", i18n::tr(lang, "cover_refresh_all"));
+            alert.set_response_appearance("refresh", adw::ResponseAppearance::Destructive);
+            let ui = ui.clone();
+            alert.connect_response(None, move |_, response| {
+                if response == "refresh" {
+                    ui.refresh_covers();
+                }
+            });
+            cursors::apply_on_map(&alert);
+            alert.present(Some(&parent));
+        });
+    }
+    refresh_actions.append(&missing_button);
+    refresh_actions.append(&all_button);
+    refresh_row.add_suffix(&refresh_actions);
     cover_group.add(&refresh_row);
     page.add(&cover_group);
 
@@ -2332,28 +2376,6 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     sources_group.add(&fallback_row);
 
-    let retry = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
-        .tooltip_text(i18n::tr(lang, "retry_covers_tip"))
-        .valign(gtk::Align::Center)
-        .build();
-    {
-        let ui = ui.clone();
-        retry.connect_clicked(move |_| {
-            let games: Vec<Game> = ui
-                .state
-                .borrow()
-                .library
-                .games()
-                .iter()
-                .filter(|game| !game.has_valid_cover())
-                .cloned()
-                .collect();
-            ui.start_cover_download(games, true, false);
-            ui.toast("Retrying covers…");
-        });
-    }
-    sources_group.set_header_suffix(Some(&retry));
     rebuild_provider_rows(&sources_group, &ui);
     page.add(&sources_group);
 
@@ -2479,6 +2501,20 @@ fn move_provider(ui: &Rc<Ui>, from: usize, direction: isize) {
     if to >= 0 && (to as usize) < providers.len() {
         providers.swap(from, to as usize);
     }
+}
+
+/// A small labelled button for the cover actions: the icon alone was not
+/// telling the two actions apart.
+fn cover_action_button(icon: &str, label: &str, tooltip: &str) -> gtk::Button {
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(label)
+        .build();
+    gtk::Button::builder()
+        .child(&content)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .build()
 }
 
 fn provider_kind_from_label(label: &str) -> Option<ProviderKind> {

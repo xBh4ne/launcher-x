@@ -253,6 +253,24 @@ pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError>
     Ok(path)
 }
 
+/// Deletes every stored cover of a game, static and animated.
+///
+/// Used by a full refresh when no enabled provider finds a cover any more, for
+/// example after the source that provided it was disabled.
+pub fn remove_all(dirs: &AppDirs, game_id: &str) {
+    let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
+        return;
+    };
+    let slug = slugify(game_id);
+    let prefixes = [format!("{slug}-static."), format!("{slug}-animated.")];
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Removes stale covers for a game, keeping the currently selected one.
 pub fn cleanup(dirs: &AppDirs, game: &Game) {
     let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
@@ -284,6 +302,29 @@ mod tests {
             animated_path.to_str().unwrap(),
             "steam-105600-animated.webp"
         );
+    }
+
+    #[test]
+    fn removes_every_cover_of_one_game() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::from_root(root.path());
+        fs::create_dir_all(dirs.covers_dir()).unwrap();
+        let keep = dirs
+            .covers_dir()
+            .join(cover_file("steam:1", GridType::Static, "jpg"));
+        let drop_static = dirs
+            .covers_dir()
+            .join(cover_file("other:1", GridType::Static, "png"));
+        let drop_animated =
+            dirs.covers_dir()
+                .join(cover_file("other:1", GridType::Animated, "webp"));
+        for path in [&keep, &drop_static, &drop_animated] {
+            fs::write(path, b"x").unwrap();
+        }
+        remove_all(&dirs, "other:1");
+        assert!(keep.is_file());
+        assert!(!drop_static.exists());
+        assert!(!drop_animated.exists());
     }
 
     #[test]

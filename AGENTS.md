@@ -172,7 +172,9 @@ accounts, no logins, no game installation/update management.
   backed by a per-rebuild visibility and sort snapshot, so switching sections
   never destroys widgets or re-decodes covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
-  during startup. Categories live in a collapsible sidebar with the theme's
+  during startup. Categories live in a collapsible sidebar with a draggable
+  edge: both its open/closed state and its width (clamped to 160-340 px) are
+  stored in settings and restored on the next run. The sidebar holds the theme's
   globe icon for Online-fix, a symbolic white Steam icon and the bundled Epic
   Games mark (`epic-symbolic.svg`, the official shield from Simple Icons CC0;
   never rely on the `EpicGamesLauncher` icon from the system theme, it is
@@ -182,6 +184,13 @@ accounts, no logins, no game installation/update management.
   Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
   Adding folders and refreshing covers live in Preferences, and the empty state
   offers the folder picker while no local games exist.
+- Two cover actions exist in desktop Preferences and Big Picture settings,
+  side by side and labelled, never as a bare refresh icon: "missing" fetches
+  only games without a valid cover, while "re-download all" re-searches every
+  game and, for a game where no enabled provider finds anything, deletes the
+  stored static and animated files and clears `game.cover`. That is how a
+  disabled provider leaves the cache; a network error or a failed download
+  must never delete working art, and manual covers are always skipped.
 - Covers come from four configurable providers tried in priority order with
   automatic fallback (SteamGridDB → IGDB → TheGamesDB → Steam). These are the
   only sources exposed in Preferences; all provide portrait artwork suitable

@@ -53,6 +53,16 @@ impl EpicLaunchMode {
     }
 }
 
+/// Sidebar width limits, shared by the desktop layout and the drag handle.
+pub const SIDEBAR_MIN_WIDTH: i32 = 160;
+pub const SIDEBAR_MAX_WIDTH: i32 = 340;
+pub const SIDEBAR_DEFAULT_WIDTH: i32 = 190;
+
+/// Clamps a stored or dragged sidebar width to the allowed range.
+pub fn clamp_sidebar_width(width: i32) -> i32 {
+    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -87,6 +97,12 @@ pub struct Settings {
     pub cover_type: CoverType,
     /// Multiplier applied to the cover size in the grid.
     pub cover_scale: f64,
+    /// The desktop category sidebar is visible.
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
+    /// Desktop category sidebar width in pixels, clamped on use.
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
     /// UI language ("en"/"it"). `None` follows the system locale.
     pub language: Option<String>,
     /// SteamGridDB API key. Kept only in the local config file.
@@ -116,6 +132,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sidebar_width() -> i32 {
+    SIDEBAR_DEFAULT_WIDTH
+}
+
 fn default_winetricks_verbs() -> String {
     "vcrun2022 d3dx9 d3dcompiler_47".to_string()
 }
@@ -138,6 +158,8 @@ impl Default for Settings {
             use_steam_runtime: true,
             cover_type: CoverType::Static,
             cover_scale: 1.0,
+            sidebar_visible: true,
+            sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             language: None,
             sgdb_api_key: String::new(),
             scan_steam: true,
@@ -403,6 +425,30 @@ mod tests {
         assert!(!loaded.settings.big_picture_reduce_motion);
         assert_eq!(loaded.settings.big_picture_cover_scale, 1.0);
         assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn sidebar_state_roundtrips_and_clamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut settings = Settings::default();
+        assert!(settings.sidebar_visible);
+        assert_eq!(settings.sidebar_width, SIDEBAR_DEFAULT_WIDTH);
+        settings.sidebar_visible = false;
+        settings.sidebar_width = SIDEBAR_MAX_WIDTH + 200;
+        save_settings(&path, &settings).unwrap();
+        let loaded = load_settings(&path).settings;
+        assert!(!loaded.sidebar_visible);
+        assert_eq!(clamp_sidebar_width(loaded.sidebar_width), SIDEBAR_MAX_WIDTH);
+        assert_eq!(clamp_sidebar_width(10), SIDEBAR_MIN_WIDTH);
+        assert_eq!(clamp_sidebar_width(200), 200);
+
+        // Old configurations without the fields keep the defaults.
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, r#"{"language":"en"}"#).unwrap();
+        let loaded = load_settings(&legacy).settings;
+        assert!(loaded.sidebar_visible);
+        assert_eq!(loaded.sidebar_width, SIDEBAR_DEFAULT_WIDTH);
     }
 
     #[test]

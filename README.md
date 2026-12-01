@@ -110,9 +110,12 @@ path.
   key: it uses the public storefront database and matches local and Epic games
   by title, so a fresh install gets covers for the whole library immediately. The manual picker queries all enabled sources
   in parallel and shows each result with its preview, source and resolution as
-  soon as it arrives. **Refresh all covers** runs on worker threads with a live
-  progress bar, per-source counters and a final summary (found / not found /
-  errors) with a retry action. Choose **static** or **animated** covers
+  soon as it arrives. Two adjacent actions sit in **Preferences → Covers**:
+  **Missing** downloads only games without art, **Re-download all** searches
+  every game again and removes the covers that no enabled source can find any
+  more, so disabling a provider really clears its art. Both run on worker
+  threads with a live progress bar, per-source counters and a final summary
+  (found / not found / errors) with a retry action. Choose **static** or **animated** covers
   (WebP/GIF/APNG; every visible loop plays at 30-50 fps, decoded frames are
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
@@ -353,7 +356,10 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    retried automatically on later launches, so use **Install now** to retry
    them. The first run needs network access and `cabextract`.
 6. **Covers.** **Preferences → Covers** switches between static and animated
-   covers, changes the grid cover size and runs **Refresh all covers**.
+   covers, changes the grid cover size and offers **Missing** (only games
+   without a cover) or **Re-download all** (searches everything again and
+   removes covers no enabled source finds). The same two actions are in the
+   Big Picture settings.
    **Preferences → Cover sources** enables and orders SteamGridDB, IGDB,
    TheGamesDB and Steam, stores their keys and tests each provider. Steam
    works without a key, so it also fills the covers of local and Epic games

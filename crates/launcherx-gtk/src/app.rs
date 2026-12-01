@@ -186,6 +186,8 @@ pub struct Ui {
     pub empty_add: gtk::Button,
     pub search: gtk::SearchEntry,
     pub sidebar_toggle: gtk::ToggleButton,
+    pub sidebar_box: gtk::Box,
+    pub sidebar_handle: gtk::Box,
     pub sidebar_revealer: gtk::Revealer,
     pub filter_label: gtk::Label,
     pub category_list: gtk::ListBox,
@@ -329,7 +331,7 @@ pub fn activate(
     let sidebar_toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
         .tooltip_text(format!("{} (Ctrl+B)", i18n::tr(lang, "toggle_categories")))
-        .active(true)
+        .active(state.settings.sidebar_visible)
         .build();
     header.pack_start(&sidebar_toggle);
 
@@ -416,7 +418,7 @@ pub fn activate(
     }
     let sidebar_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .width_request(190)
+        .width_request(settings::clamp_sidebar_width(state.settings.sidebar_width))
         .vexpand(true)
         .build();
     let sidebar_title = gtk::Label::builder()
@@ -432,9 +434,19 @@ pub fn activate(
     let sidebar_revealer = gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::SlideRight)
         .transition_duration(180)
-        .reveal_child(true)
+        .reveal_child(state.settings.sidebar_visible)
         .child(&sidebar_box)
         .build();
+    // Drag handle: the sidebar width is stored, so the split the user picks
+    // survives a restart like the open/closed state does.
+    let sidebar_handle = gtk::Box::builder()
+        .width_request(6)
+        .vexpand(true)
+        .halign(gtk::Align::Center)
+        .visible(state.settings.sidebar_visible)
+        .css_classes(["sidebar-handle"])
+        .build();
+    sidebar_handle.set_cursor_from_name(Some("col-resize"));
 
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
@@ -549,6 +561,7 @@ pub fn activate(
         .vexpand(true)
         .build();
     content.append(&sidebar_revealer);
+    content.append(&sidebar_handle);
     content.append(&main_box);
 
     let toolbar = adw::ToolbarView::builder().build();
@@ -584,6 +597,8 @@ pub fn activate(
         empty_add,
         search,
         sidebar_toggle,
+        sidebar_box,
+        sidebar_handle,
         sidebar_revealer,
         filter_label,
         category_list,
@@ -1019,8 +1034,49 @@ impl Ui {
 
         let ui = self.clone();
         self.sidebar_toggle.connect_toggled(move |button| {
-            ui.sidebar_revealer.set_reveal_child(button.is_active());
+            let visible = button.is_active();
+            ui.sidebar_revealer.set_reveal_child(visible);
+            ui.sidebar_handle.set_visible(visible);
+            {
+                let mut state = ui.state.borrow_mut();
+                state.settings.sidebar_visible = visible;
+            }
+            ui.schedule_save_settings();
         });
+
+        // Drag the sidebar edge to resize it. The gesture reads the committed
+        // width on press, so repeated drags accumulate correctly even when the
+        // revealer animation is still running.
+        let drag_start = Rc::new(Cell::new(0));
+        let gesture = gtk::GestureDrag::new();
+        {
+            let box_widget = self.sidebar_box.clone();
+            let start = drag_start.clone();
+            gesture.connect_drag_begin(move |_, _, _| {
+                start.set(box_widget.width_request());
+            });
+        }
+        {
+            let box_widget = self.sidebar_box.clone();
+            let start = drag_start.clone();
+            gesture.connect_drag_update(move |_, offset_x, _| {
+                let width = settings::clamp_sidebar_width(start.get() + offset_x.round() as i32);
+                box_widget.set_width_request(width);
+            });
+        }
+        {
+            let ui = self.clone();
+            gesture.connect_drag_end(move |_, _, _| {
+                let width = settings::clamp_sidebar_width(ui.sidebar_box.width_request());
+                ui.sidebar_box.set_width_request(width);
+                {
+                    let mut state = ui.state.borrow_mut();
+                    state.settings.sidebar_width = width;
+                }
+                ui.schedule_save_settings();
+            });
+        }
+        self.sidebar_handle.add_controller(gesture);
 
         let ui = self.clone();
         self.category_list.connect_row_selected(move |_, row| {
@@ -2018,7 +2074,16 @@ impl Ui {
         });
     }
 
-    pub fn start_cover_download(self: &Rc<Self>, games: Vec<Game>, force: bool, quiet: bool) {
+    /// `prune` gives a full refresh its meaning: a game whose cover is not
+    /// found by any enabled provider loses its stored file instead of keeping
+    /// artwork from a source the user disabled.
+    pub fn start_cover_download(
+        self: &Rc<Self>,
+        games: Vec<Game>,
+        force: bool,
+        quiet: bool,
+        prune: bool,
+    ) {
         if self.cover_running.get() {
             if quiet {
                 // A manual update is already using the worker. Replay these
@@ -2056,7 +2121,7 @@ impl Ui {
         let providers_ready = configs
             .iter()
             .any(|config| config.enabled && config.has_credentials());
-        if !providers_ready && games.iter().all(|game| game.cover_url.is_none()) {
+        if !prune && !providers_ready && games.iter().all(|game| game.cover_url.is_none()) {
             if !quiet {
                 self.toast(i18n::tr(self.lang(), "cover_no_providers"));
             }
@@ -2084,7 +2149,18 @@ impl Ui {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            run_cover_update(games, dirs, configs, fallback, grid, cancel, tx);
+            run_cover_update(
+                games,
+                dirs,
+                configs,
+                CoverOptions {
+                    fallback,
+                    grid,
+                    prune,
+                },
+                cancel,
+                tx,
+            );
         });
     }
 
@@ -2102,7 +2178,7 @@ impl Ui {
         if let Some(key) = self.state.borrow().settings.sgdb_key() {
             self.artwork_fetcher.request_batch(games.clone(), &key);
         }
-        self.start_cover_download(games, false, true);
+        self.start_cover_download(games, false, true, false);
     }
 
     pub fn launch_game(&self, game_id: &str) {
@@ -2449,6 +2525,7 @@ impl Ui {
                         Lang::En => format!("Cover error: {error}"),
                     })
                 };
+                let removed = path.is_none() && error.is_none();
                 let mut state = self.state.borrow_mut();
                 let mut updated = false;
                 if let Some(path) = path {
@@ -2457,6 +2534,15 @@ impl Ui {
                         game.cover = Some(path);
                         updated = true;
                     }
+                } else if removed {
+                    // A full refresh found nothing: forget the cached file so
+                    // every view falls back to the placeholder.
+                    self.cover_index.borrow_mut().remove(&game_id);
+                    if let Some(game) = state.library.game_mut(&game_id) {
+                        game.cover = None;
+                        updated = true;
+                    }
+                    tracing::info!("cover removed for {game_id}: no source found it");
                 }
                 if updated {
                     let _ = state.library.save();
@@ -2695,7 +2781,8 @@ impl Ui {
 
     /// Re-downloads covers for every game that is not protected by a manual
     /// selection. Existing files stay visible until the new cover replaces
-    /// them, so refreshing does not blank the grid.
+    /// them; a game that no enabled source can cover any more is left empty,
+    /// which is what makes disabling a provider actually remove its art.
     pub fn refresh_covers(self: &Rc<Self>) {
         let (games, manual) = {
             let state = self.state.borrow();
@@ -2720,7 +2807,26 @@ impl Ui {
             };
             self.toast(&message);
         }
-        self.start_cover_download(games, true, false);
+        self.start_cover_download(games, true, false, true);
+    }
+
+    /// Fetches only the games without a usable cover, keeping every existing
+    /// one. This is the safe action; the full refresh can clear covers.
+    pub fn refresh_missing_covers(self: &Rc<Self>) {
+        let games: Vec<Game> = self
+            .state
+            .borrow()
+            .library
+            .games()
+            .iter()
+            .filter(|game| !game.has_valid_cover())
+            .cloned()
+            .collect();
+        if games.is_empty() {
+            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            return;
+        }
+        self.start_cover_download(games, true, false, false);
     }
 
     fn show_cover_summary(self: &Rc<Self>, summary: &CoverSummary) {
@@ -2803,7 +2909,7 @@ impl Ui {
                     .filter_map(|id| state.library.game(id).cloned())
                     .collect()
             };
-            ui.start_cover_download(games, true, false);
+            ui.start_cover_download(games, true, false, false);
         });
         dialog.present(Some(&self.window));
     }
@@ -2883,15 +2989,28 @@ fn games_added_by<'a>(
         .collect()
 }
 
+/// How one cover update run behaves. `prune` is what separates a full refresh
+/// from a fill-the-gaps run.
+#[derive(Debug, Clone, Copy)]
+struct CoverOptions {
+    fallback: bool,
+    grid: launcherx_core::sgdb::GridType,
+    prune: bool,
+}
+
 fn run_cover_update(
     games: Vec<Game>,
     dirs: AppDirs,
     configs: Vec<launcherx_core::providers::ProviderConfig>,
-    fallback: bool,
-    grid: launcherx_core::sgdb::GridType,
+    options: CoverOptions,
     cancel: Arc<AtomicBool>,
     tx: jobs::Sender,
 ) {
+    let CoverOptions {
+        fallback,
+        grid,
+        prune,
+    } = options;
     use launcherx_core::cover_sources::{self, CoverOutcome};
     use launcherx_core::providers::{self, ProviderEvent};
 
@@ -2966,6 +3085,9 @@ fn run_cover_update(
         }
 
         let mut got_cover = false;
+        // Only a genuine "nothing found" may clear an existing cover. A failed
+        // download or a network error must never delete working artwork.
+        let mut nothing_found = false;
         if let Some(candidate) = result.candidate.as_ref() {
             sources.reload_if_changed();
             if sources.is_manual(&game.id) {
@@ -3048,9 +3170,10 @@ fn run_cover_update(
                     });
                 }
             }
-        } else if !providers_ready {
+        } else if !providers_ready && !prune {
             // No enabled provider has credentials: this is a configuration
-            // error, not a "no cover exists" result.
+            // error, not a "no cover exists" result. A full refresh still
+            // clears the cover, because nothing is left that could supply it.
             tally.errors += 1;
             sources.record_missing(&game.id, CoverOutcome::Error);
             let _ = sources.save();
@@ -3061,12 +3184,23 @@ fn run_cover_update(
             let _ = sources.save();
         } else {
             tally.not_found += 1;
+            nothing_found = true;
             sources.record_missing(&game.id, CoverOutcome::NotFound);
             let _ = sources.save();
         }
 
         if !got_cover {
             missing.push((game.id.clone(), game.name.clone()));
+            if prune && nothing_found {
+                // A full refresh must not leave a cover from a provider the
+                // user disabled, and must not keep art nobody can find.
+                covers::remove_all(&dirs, &game.id);
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: None,
+                    error: None,
+                });
+            }
         }
         tally.done += 1;
         emit_cover_progress(
