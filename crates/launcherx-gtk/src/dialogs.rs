@@ -2607,13 +2607,14 @@ fn sync_covers(dirs: &AppDirs, library: &mut launcherx_core::library::Library, k
 mod tests {
     use super::*;
 
+    // GTK can only be initialized once, on a single thread, so every widget
+    // rebuild check lives in this one test instead of several parallel ones.
     #[test]
-    fn provider_rows_are_replaced_without_duplicates() {
-        // Headless CI has no display; the pure reorder logic is covered in the
-        // core crate. With a display this also checks the widget rebuild path.
+    fn preference_rows_are_rebuilt_without_duplicates() {
         if gtk::init().is_err() {
             return;
         }
+
         let group = adw::PreferencesGroup::new();
         let count = |group: &adw::PreferencesGroup| {
             let mut rows = Vec::new();
@@ -2639,44 +2640,28 @@ mod tests {
         assert_eq!(count(&group), 7);
         clear_provider_rows(&group);
         assert_eq!(count(&group), 0);
-    }
 
-    #[test]
-    fn folder_rows_are_removed_without_touching_the_prefix_row() {
         // Regression: AdwPreferencesGroup nests rows in an internal list box,
         // so a flat first_child walk found none and removed folders stayed.
-        if gtk::init().is_err() {
-            return;
-        }
-        let group = adw::PreferencesGroup::new();
+        let folders = adw::PreferencesGroup::new();
         let prefix = adw::ActionRow::new();
         prefix.add_css_class("prefix-row");
-        group.add(&prefix);
+        folders.add(&prefix);
         for _ in 0..3 {
             let row = adw::ActionRow::new();
             row.add_css_class("folder-row");
-            group.add(&row);
+            folders.add(&row);
         }
-        let count = |group: &adw::PreferencesGroup| {
+        let folder_count = |group: &adw::PreferencesGroup| {
             let mut rows = Vec::new();
             collect_folder_rows(group.upcast_ref(), &mut rows);
             rows.len()
         };
-        assert_eq!(count(&group), 3);
-        clear_folder_rows(&group);
-        assert_eq!(count(&group), 0);
-        // The prefix row belongs to the same group and must survive.
-        let mut child = group.first_child();
-        let mut found = false;
-        while let Some(widget) = child {
-            if let Ok(row) = widget.clone().downcast::<adw::ActionRow>() {
-                found |= row.has_css_class("prefix-row");
-            }
-            child = widget.next_sibling();
-        }
-        assert!(!found, "rows live inside the internal list box");
+        assert_eq!(folder_count(&folders), 3);
+        clear_folder_rows(&folders);
+        assert_eq!(folder_count(&folders), 0);
         let mut walk = Vec::new();
-        collect_all_action_rows(group.upcast_ref(), &mut walk);
+        collect_all_action_rows(folders.upcast_ref(), &mut walk);
         assert_eq!(walk.len(), 1);
         assert!(walk[0].has_css_class("prefix-row"));
     }

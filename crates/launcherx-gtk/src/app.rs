@@ -3230,6 +3230,23 @@ fn install_css() {
 }
 
 /// Fills the category sidebar with the origins that are enabled in Settings.
+/// Sidebar categories for the enabled import sources. Online-fix games are
+/// local games, so that category follows the local folder switch.
+fn category_filters(settings: &Settings) -> Vec<Filter> {
+    let mut filters = vec![Filter::All];
+    if settings.scan_steam {
+        filters.push(Filter::Steam);
+    }
+    if settings.scan_epic {
+        filters.push(Filter::Epic);
+    }
+    if settings.scan_local {
+        filters.push(Filter::Local);
+        filters.push(Filter::Fixed);
+    }
+    filters
+}
+
 fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
@@ -3238,20 +3255,14 @@ fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
     // Never fall back to a gamepad: a missing Steam icon must be visible as a
     // broken icon (and logged), not silently replaced by another symbol.
     let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
-    let mut entries = vec![(Filter::All, "input-gaming-symbolic".to_string())];
-    if settings.scan_steam {
-        entries.push((Filter::Steam, steam_icon));
-    }
-    if settings.scan_epic {
-        entries.push((Filter::Epic, epic_icon));
-    }
-    if settings.scan_local {
-        entries.push((Filter::Local, "folder-symbolic".to_string()));
-        // Online-fix games are local games: the category has no meaning while
-        // local folders are disabled.
-        entries.push((Filter::Fixed, "web-browser-symbolic".to_string()));
-    }
-    for (filter, icon) in entries {
+    for filter in category_filters(settings) {
+        let icon = match filter {
+            Filter::All => "input-gaming-symbolic".to_string(),
+            Filter::Steam => steam_icon.clone(),
+            Filter::Epic => epic_icon.clone(),
+            Filter::Local => "folder-symbolic".to_string(),
+            Filter::Fixed => "web-browser-symbolic".to_string(),
+        };
         let row = adw::ActionRow::builder().title(filter.title(lang)).build();
         row.set_widget_name(filter.name());
         let image = gtk::Image::builder()
@@ -3313,37 +3324,21 @@ mod tests {
 
     #[test]
     fn online_fix_category_follows_local_sources() {
-        // The desktop sidebar builds its rows from the enabled import sources.
-        if gtk::init().is_err() {
-            return;
-        }
-        let list = gtk::ListBox::new();
-        let names = |list: &gtk::ListBox| {
-            let mut names = Vec::new();
-            let mut child = list.first_child();
-            while let Some(widget) = child {
-                names.push(widget.widget_name().to_string());
-                child = widget.next_sibling();
-            }
-            names
-        };
         let disabled = Settings {
             scan_local: false,
             ..Default::default()
         };
-        fill_category_list(&list, Lang::En, &disabled);
-        let hidden = names(&list);
-        assert!(!hidden.contains(&"local".to_string()));
-        assert!(!hidden.contains(&"fixed".to_string()));
+        let hidden = category_filters(&disabled);
+        assert!(!hidden.contains(&Filter::Local));
+        assert!(!hidden.contains(&Filter::Fixed));
 
         let enabled = Settings {
             scan_local: true,
             ..Default::default()
         };
-        fill_category_list(&list, Lang::En, &enabled);
-        let shown = names(&list);
-        assert!(shown.contains(&"local".to_string()));
-        assert!(shown.contains(&"fixed".to_string()));
+        let shown = category_filters(&enabled);
+        assert!(shown.contains(&Filter::Local));
+        assert!(shown.contains(&Filter::Fixed));
     }
 
     #[test]
