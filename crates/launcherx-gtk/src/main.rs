@@ -353,11 +353,11 @@ fn launch_now(id: &str) {
         && game.launch_mode == LaunchMode::Umu
         && game.is_windows()
     {
-        let verbs = winetricks::parse_verbs(&settings.winetricks_verbs);
-        let pending = winetricks::pending_verbs(game, &settings, &dirs, &verbs);
+        let verbs = winetricks::effective_verbs(game, &settings);
+        let pending = winetricks::pending_verbs(game, &settings, &dirs, &verbs, false);
         if !pending.is_empty() {
             println!("installing Windows components: {}", pending.join(" "));
-            let report = winetricks::install(game, &settings, &dirs, &pending);
+            let report = winetricks::install(game, &settings, &dirs, &pending, false);
             match report.error {
                 Some(error) => println!("components error: {error}"),
                 None => println!("components installed: {}", report.verbs.join(" ")),

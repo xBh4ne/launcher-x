@@ -2520,8 +2520,8 @@ impl Ui {
                 && game.launch_mode == LaunchMode::Umu
                 && game.is_windows()
             {
-                let verbs = winetricks::parse_verbs(&settings.winetricks_verbs);
-                let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs);
+                let verbs = winetricks::effective_verbs(&game, &settings);
+                let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs, false);
                 if !pending.is_empty() {
                     let lang = i18n::resolve(settings.language.as_deref());
                     if winetricks::find().is_none() {
@@ -2548,7 +2548,7 @@ impl Ui {
                                 }
                             },
                         });
-                        let report = winetricks::install(&game, &settings, &dirs, &pending);
+                        let report = winetricks::install(&game, &settings, &dirs, &pending, false);
                         if let Some(error) = &report.error {
                             tracing::warn!("winetricks for {name}: {error}");
                             let _ = tx.send(Job::LaunchStatus {

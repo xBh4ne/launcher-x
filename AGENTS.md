@@ -452,9 +452,14 @@ accounts, no logins, no game installation/update management.
 - Windows components are installed before the first launch of a local Windows
   game with `winetricks` (bundled) and the selected Proton's wine, targeting
   the real Wine prefix: `<prefix>/pfx` for umu/Proton compat data, or a plain
-  prefix that already has `drive_c`. A marker in the prefix stores the installed
-  verbs; the default list is `vcrun2022 d3dx9 d3dcompiler_47`. Failures are
-  logged to `logs/winetricks.log` and never block the launch.
+  prefix that already has `drive_c`. The effective verb list is the per-game
+  override from the editor, then the global setting, then the built-in defaults
+  (`vcrun2022 d3dx9 d3dcompiler_47`); the global field falls back to the
+  built-in defaults when empty. The game editor exposes Minimal, Common,
+  Moderate and Aggressive presets and a free-form per-game list. A marker in
+  the prefix stores installed verbs; failed verbs are recorded and skipped by
+  the automatic path, and the editor's install action retries them. Failures
+  are logged to `logs/winetricks.log` and never block the launch.
 - The desktop and Big Picture both use the system-installed Google Sans
   (`window { font-family: "Google Sans", sans-serif; }` in `style.css`, plus
   the `.bp-root` rule in `bigpicture.css`). Do not introduce per-widget fonts

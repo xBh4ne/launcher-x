@@ -138,11 +138,14 @@ path.
 - **Windows components.** The AppImage ships winetricks. On the first launch
   of a local Windows game it installs the configured verbs (by default
   `vcrun2022 d3dx9 d3dcompiler_47`) into that game's WINEPREFIX, so the common
-  VC++ and DirectX runtimes are ready without opening an installer. The verbs
-  are configurable in **Preferences → Windows components**, and the game editor
-  has an **Install Windows components** action. Microsoft files are downloaded
-  by winetricks at runtime and are never stored in the repository; cabextract
-  and curl or wget must be installed.
+  VC++ and DirectX runtimes are ready without opening an installer. The global
+  list is in **Preferences → Windows components**; leave it empty to use the
+  built-in defaults. Each game can override it in its editor with a preset
+  (Minimal, Common, Moderate, Aggressive) or a custom list: a non-empty
+  per-game list replaces the global one. Failed verbs are recorded and skipped
+  on later launches; **Install Windows components** in the editor retries them.
+  Microsoft files are downloaded by winetricks at runtime and are never stored
+  in the repository; cabextract and curl or wget must be installed.
 - **Per-game editor** with autosave on focus loss / switch changes: name,
   independent cover-search title, executable, arguments, working directory,
   launch mode, Proton version, WINEPREFIX, environment variables, DLL overrides
@@ -268,10 +271,12 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    game from the library without touching the files.
 5. **Windows components.** For local Windows games, enable **Preferences →
    Windows components** to prepare each prefix once on first launch, or use
-   **Install Windows components** in the game editor. The default verbs install
-   VC++ 2022, DirectX 9 and d3dcompiler 47; edit the list when a game needs
-   something else, for example `dotnet48`. The first run needs network access
-   and `cabextract`.
+   **Install Windows components** in the game editor. The global verb list can
+   be left empty to use the built-in defaults. In the editor, pick a preset
+   (Minimal, Common, Moderate, Aggressive) or edit the list for that game only;
+   a non-empty per-game list replaces the global one. Failed verbs are not
+   retried automatically on later launches, so use **Install now** to retry
+   them. The first run needs network access and `cabextract`.
 6. **Covers.** **Preferences → Covers** switches between static and animated
    covers, changes the grid cover size and runs **Refresh all covers**.
    **Preferences → Cover sources** enables and orders SteamGridDB, IGDB and
@@ -364,7 +369,8 @@ locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` an
   ini patching or extra DLLs outside the game folder may need manual overrides.
 - Windows components are installed by winetricks into the game prefix. They
   need network access and `cabextract`; Microsoft files are never bundled.
-  Verbs that require a GUI or a reboot may not install automatically.
+  Verbs that require a GUI or a reboot may not install automatically, and
+  failed verbs require a manual retry from the game editor.
 - The AppImage does not bundle GTK/Libadwaita and needs FUSE (or the
   `--appimage-extract-and-run` flag).
 - Changing the language requires restarting the app.

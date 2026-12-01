@@ -104,6 +104,9 @@ pub struct Game {
     pub app_id: Option<String>,
     #[serde(default)]
     pub prefix: Option<PathBuf>,
+    /// Per-game winetricks verbs. `None` or empty follows the global setting.
+    #[serde(default)]
+    pub winetricks_verbs: Option<String>,
     #[serde(default)]
     pub proton: Option<PathBuf>,
     #[serde(default)]
@@ -144,6 +147,7 @@ impl Game {
             working_dir: None,
             app_id: None,
             prefix: None,
+            winetricks_verbs: None,
             proton: None,
             env: BTreeMap::new(),
             overrides: String::new(),

@@ -281,6 +281,9 @@ fn merge_imported(existing: &mut Game, mut new_game: Game) {
     if existing.app_id.is_none() {
         existing.app_id = new_game.app_id.take();
     }
+    if existing.winetricks_verbs.is_none() {
+        existing.winetricks_verbs = new_game.winetricks_verbs.take();
+    }
     if !existing.has_valid_cover() {
         existing.cover = new_game.cover.take();
     }

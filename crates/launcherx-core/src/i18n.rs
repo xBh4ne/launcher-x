@@ -508,10 +508,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "windows_components_desc" => match lang {
             En => {
-                "Installed into each game prefix with winetricks. Components are downloaded from Microsoft at runtime; cabextract and curl or wget are required."
+                "Installed into each game prefix with winetricks. Components are downloaded from Microsoft at runtime; cabextract and curl or wget are required. Leave the verbs empty to use the built-in defaults."
             }
             It => {
-                "Installati nel prefisso di ogni gioco con winetricks. I componenti vengono scaricati da Microsoft al momento; servono cabextract e curl o wget."
+                "Installati nel prefisso di ogni gioco con winetricks. I componenti vengono scaricati da Microsoft al momento; servono cabextract e curl o wget. Lascia i verbi vuoti per usare quelli predefiniti."
             }
         },
         "install_winetricks" => match lang {
@@ -528,10 +528,54 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "winetricks_verbs_sub" => match lang {
             En => {
-                "Space separated, without the winetricks command, for example vcrun2022 d3dx9 d3dcompiler_47"
+                "Space separated, without the winetricks command. Leave empty for the built-in defaults (vcrun2022 d3dx9 d3dcompiler_47)."
             }
             It => {
-                "Separati da spazio, senza il comando winetricks, per esempio vcrun2022 d3dx9 d3dcompiler_47"
+                "Separati da spazio, senza il comando winetricks. Lascia vuoto per i predefiniti (vcrun2022 d3dx9 d3dcompiler_47)."
+            }
+        },
+        "winetricks_preset" => match lang {
+            En => "Preset",
+            It => "Preset",
+        },
+        "winetricks_preset_sub" => match lang {
+            En => "Apply a curated dependency set, then edit the verbs if needed",
+            It => "Applica un set di dipendenze curato, poi modifica i verbi se serve",
+        },
+        "winetricks_preset_global" => match lang {
+            En => "Use global default",
+            It => "Usa il predefinito globale",
+        },
+        "winetricks_preset_minimal" => match lang {
+            En => "Minimal",
+            It => "Minimo",
+        },
+        "winetricks_preset_common" => match lang {
+            En => "Common",
+            It => "Comune",
+        },
+        "winetricks_preset_moderate" => match lang {
+            En => "Moderate",
+            It => "Moderato",
+        },
+        "winetricks_preset_aggressive" => match lang {
+            En => "Aggressive",
+            It => "Aggressivo",
+        },
+        "winetricks_preset_custom" => match lang {
+            En => "Custom",
+            It => "Personalizzato",
+        },
+        "winetricks_game_verbs" => match lang {
+            En => "Verbs for this game",
+            It => "Verbi per questo gioco",
+        },
+        "winetricks_game_verbs_sub" => match lang {
+            En => {
+                "Leave empty to follow the global default. A value here replaces the global list for this game."
+            }
+            It => {
+                "Lascia vuoto per seguire il predefinito globale. Un valore qui sostituisce la lista globale per questo gioco."
             }
         },
         "winetricks_status" => match lang {

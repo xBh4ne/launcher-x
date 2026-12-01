@@ -28,8 +28,80 @@ use crate::util;
 /// Verbs are installed once per prefix. This marker also records which verbs
 /// succeeded, so adding a verb later only installs the new one.
 const MARKER: &str = ".rogue-launcher-winetricks";
+const FAILED: &str = ".rogue-launcher-winetricks-failed";
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_millis(250);
+
+/// Built-in component set used when neither the game nor the global setting
+/// provides a verb list.
+pub const DEFAULT_VERBS: &str = "vcrun2022 d3dx9 d3dcompiler_47";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Minimal,
+    Common,
+    Moderate,
+    Aggressive,
+}
+
+impl Preset {
+    pub const ALL: [Self; 4] = [
+        Self::Minimal,
+        Self::Common,
+        Self::Moderate,
+        Self::Aggressive,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Common => "common",
+            Self::Moderate => "moderate",
+            Self::Aggressive => "aggressive",
+        }
+    }
+
+    pub fn verbs(self) -> &'static str {
+        match self {
+            Self::Minimal => "vcrun2022",
+            Self::Common => DEFAULT_VERBS,
+            Self::Moderate => {
+                "vcrun2022 vcrun2013 vcrun2010 d3dx9 d3dx10 d3dcompiler_43 d3dcompiler_47 xact xinput msxml6 openal"
+            }
+            Self::Aggressive => {
+                "vcrun2022 vcrun2013 vcrun2012 vcrun2010 vcrun2008 vcrun2005 d3dx9 d3dx10 d3dcompiler_43 d3dcompiler_47 xact xinput msxml3 msxml6 openal physx quartz wmp10 dotnet48 xna40"
+            }
+        }
+    }
+}
+
+/// Returns the preset whose verb list matches `text`, when there is one.
+pub fn preset_for_text(text: &str) -> Option<Preset> {
+    let parsed = parse_verbs(text);
+    if parsed.is_empty() {
+        return None;
+    }
+    Preset::ALL
+        .into_iter()
+        .find(|preset| parse_verbs(preset.verbs()) == parsed)
+}
+
+/// Resolves a per-game override, then the global setting, then the built-in
+/// defaults. A non-empty per-game value replaces the global list entirely.
+pub fn effective_verbs_text(game_override: Option<&str>, global: &str) -> Vec<String> {
+    let game_text = game_override.map(str::trim).filter(|text| !text.is_empty());
+    let global_text = global.trim();
+    let text = game_text.unwrap_or(if global_text.is_empty() {
+        DEFAULT_VERBS
+    } else {
+        global_text
+    });
+    parse_verbs(text)
+}
+
+pub fn effective_verbs(game: &Game, settings: &Settings) -> Vec<String> {
+    effective_verbs_text(game.winetricks_verbs.as_deref(), &settings.winetricks_verbs)
+}
 
 #[derive(Debug, Default)]
 pub struct WinetricksReport {
@@ -105,12 +177,19 @@ pub fn pending_verbs(
     settings: &Settings,
     dirs: &AppDirs,
     verbs: &[String],
+    retry_failed: bool,
 ) -> Vec<String> {
     let prefix = launch::prefix_for(game, settings, dirs);
-    let installed = read_marker(&wine_prefix(&prefix).join(MARKER));
+    let wine_prefix = wine_prefix(&prefix);
+    let installed = read_marker(&wine_prefix.join(MARKER));
+    let failed = if retry_failed {
+        BTreeSet::new()
+    } else {
+        read_marker(&wine_prefix.join(FAILED))
+    };
     verbs
         .iter()
-        .filter(|verb| !installed.contains(*verb))
+        .filter(|verb| !installed.contains(*verb) && !failed.contains(*verb))
         .cloned()
         .collect()
 }
@@ -122,6 +201,7 @@ pub fn install(
     settings: &Settings,
     dirs: &AppDirs,
     verbs: &[String],
+    retry_failed: bool,
 ) -> WinetricksReport {
     let mut report = WinetricksReport::default();
     if game.launch_mode != LaunchMode::Umu || !game.is_windows() {
@@ -134,10 +214,12 @@ pub fn install(
     let prefix = launch::prefix_for(game, settings, dirs);
     let wine_prefix = wine_prefix(&prefix);
     let marker = wine_prefix.join(MARKER);
+    let failed_marker = wine_prefix.join(FAILED);
     let installed = read_marker(&marker);
+    let mut failed_set = read_marker(&failed_marker);
     let pending: Vec<String> = verbs
         .iter()
-        .filter(|verb| !installed.contains(*verb))
+        .filter(|verb| !installed.contains(*verb) && (retry_failed || !failed_set.contains(*verb)))
         .cloned()
         .collect();
     report.skipped = verbs.len() - pending.len();
@@ -183,7 +265,7 @@ pub fn install(
     let _ = fs::create_dir_all(dirs.logs_dir());
 
     let mut done = installed;
-    let mut failed = Vec::new();
+    let mut failed_verbs = Vec::new();
     for verb in pending {
         match run_verb(
             &script,
@@ -196,6 +278,11 @@ pub fn install(
         ) {
             Ok(()) => {
                 report.ran = true;
+                if failed_set.remove(&verb)
+                    && let Err(error) = write_marker(&failed_marker, &failed_set)
+                {
+                    tracing::warn!("could not write the winetricks failure marker: {error}");
+                }
                 done.insert(verb.clone());
                 if let Err(error) = write_marker(&marker, &done) {
                     tracing::warn!("could not write the winetricks marker: {error}");
@@ -204,14 +291,18 @@ pub fn install(
             }
             Err(error) => {
                 tracing::warn!("winetricks {verb} for {}: {error}", game.name);
-                failed.push(verb);
+                failed_set.insert(verb.clone());
+                if let Err(error) = write_marker(&failed_marker, &failed_set) {
+                    tracing::warn!("could not write the winetricks failure marker: {error}");
+                }
+                failed_verbs.push(verb);
             }
         }
     }
-    if !failed.is_empty() {
-        report.error = Some(format!("failed: {}", failed.join(", ")));
+    if !failed_verbs.is_empty() {
+        report.error = Some(format!("failed: {}", failed_verbs.join(", ")));
     }
-    report.failed = failed;
+    report.failed = failed_verbs;
     report
 }
 
@@ -433,6 +524,71 @@ mod tests {
         assert!(needs_cabextract(&["vcrun2022".to_string()]));
         assert!(needs_cabextract(&["d3dx9".to_string()]));
         assert!(!needs_cabextract(&["corefonts".to_string()]));
+    }
+
+    #[test]
+    fn effective_verbs_follow_game_then_global_then_defaults() {
+        assert_eq!(
+            effective_verbs_text(Some("dotnet48"), "vcrun2022"),
+            vec!["dotnet48".to_string()]
+        );
+        assert_eq!(
+            effective_verbs_text(None, "vcrun2010"),
+            vec!["vcrun2010".to_string()]
+        );
+        assert_eq!(effective_verbs_text(None, ""), parse_verbs(DEFAULT_VERBS));
+        assert_eq!(
+            effective_verbs_text(Some("  "), "vcrun2010"),
+            vec!["vcrun2010".to_string()]
+        );
+    }
+
+    #[test]
+    fn presets_are_recognized_by_their_verb_list() {
+        assert_eq!(
+            preset_for_text(Preset::Common.verbs()),
+            Some(Preset::Common)
+        );
+        assert_eq!(
+            preset_for_text(Preset::Aggressive.verbs()),
+            Some(Preset::Aggressive)
+        );
+        assert_eq!(preset_for_text("dotnet48"), None);
+    }
+
+    #[test]
+    fn failed_verbs_are_skipped_automatically_but_retried_manually() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::from_root(&dir.path().join("data"));
+        let prefix = dir.path().join("prefix");
+        fs::create_dir_all(prefix.join("pfx")).unwrap();
+        let mut game = Game::new(
+            "local:test",
+            "Test",
+            crate::model::Source::Local,
+            LaunchMode::Umu,
+        );
+        game.prefix = Some(prefix.clone());
+        let verbs = vec![
+            "vcrun2022".to_string(),
+            "dotnet40".to_string(),
+            "d3dx9".to_string(),
+        ];
+        let mut installed = BTreeSet::new();
+        installed.insert("vcrun2022".to_string());
+        write_marker(&prefix.join("pfx").join(MARKER), &installed).unwrap();
+        let mut failed = BTreeSet::new();
+        failed.insert("dotnet40".to_string());
+        write_marker(&prefix.join("pfx").join(FAILED), &failed).unwrap();
+        let settings = Settings::default();
+        assert_eq!(
+            pending_verbs(&game, &settings, &dirs, &verbs, false),
+            vec!["d3dx9".to_string()]
+        );
+        assert_eq!(
+            pending_verbs(&game, &settings, &dirs, &verbs, true),
+            vec!["dotnet40".to_string(), "d3dx9".to_string()]
+        );
     }
 
     #[test]
