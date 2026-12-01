@@ -16,7 +16,9 @@ fi
 
 version=$(awk -F'"' '/^version = / {print $2; exit}' "$repo/Cargo.toml")
 commit=$(git -C "$repo" rev-parse HEAD)
-url="https://github.com/xBh4ne/rogue-launcher/archive/$commit.tar.gz"
+# codeload serves the archive immediately after a push; the github.com/archive
+# redirect can answer 404 for a while.
+url="https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/$commit"
 
 if ! curl -fsSL "$url" -o /tmp/rogue-launcher-aur-update.tar.gz; then
   echo "Could not download $url. Is the commit pushed to GitHub?" >&2

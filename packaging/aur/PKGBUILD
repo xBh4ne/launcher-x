@@ -25,7 +25,7 @@ optdepends=(
   'ffmpeg: extract icons from Windows executables'
   'icoextract: extract icons from Windows executables'
 )
-source=("$pkgname-$pkgver.tar.gz::https://github.com/xBh4ne/rogue-launcher/archive/$_commit.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/$_commit")
 sha256sums=('470ebfba95681cc6b5f6e45c17d78922664a97490f867e72f4ec7717286d39c8')
 
 build() {
