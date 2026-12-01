@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::ImportReport;
 use crate::fixes;
 use crate::model::{Game, LaunchMode, Source, meta};
-use crate::settings::{EpicLaunchMode, Settings};
+use crate::settings::Settings;
 
 #[derive(Debug, Clone, Default)]
 struct Installation {
@@ -85,10 +85,9 @@ pub fn import(settings: &Settings) -> Result<ImportReport, String> {
             .or_else(|| non_empty(installation.artifact_id.as_deref()))
             .unwrap_or_else(|| crate::util::prettify_name(&crate::util::slugify(&item_id)));
 
-        let launch_mode = match settings.epic_launch_mode {
-            EpicLaunchMode::Launcher => LaunchMode::Epic,
-            EpicLaunchMode::Direct => LaunchMode::Umu,
-        };
+        // Epic games always go through the official launcher: the direct
+        // Proton mode is no longer offered.
+        let launch_mode = LaunchMode::Epic;
         let mut game = Game::new(id, name, Source::Epic, launch_mode);
         game.app_id = Some(item_id.clone());
         game.working_dir = Some(dir.clone());

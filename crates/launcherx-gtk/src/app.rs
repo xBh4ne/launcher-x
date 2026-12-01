@@ -60,6 +60,27 @@ pub enum GameStatus {
 }
 
 impl Filter {
+    fn name(self) -> &'static str {
+        match self {
+            Filter::All => "all",
+            Filter::Steam => "steam",
+            Filter::Epic => "epic",
+            Filter::Local => "local",
+            Filter::Fixed => "fixed",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Filter::All),
+            "steam" => Some(Filter::Steam),
+            "epic" => Some(Filter::Epic),
+            "local" => Some(Filter::Local),
+            "fixed" => Some(Filter::Fixed),
+            _ => None,
+        }
+    }
+
     fn title(self, lang: Lang) -> &'static str {
         match self {
             Filter::All => i18n::tr(lang, "all_games"),
@@ -392,29 +413,7 @@ pub fn activate(
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
-    let epic_icon = icon_name("epic-symbolic", "applications-games-symbolic");
-    let online_icon = "web-browser-symbolic".to_string();
-    // Never fall back to a gamepad: a missing Steam icon must be visible as a
-    // broken icon (and logged), not silently replaced by another symbol.
-    let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
-    for (label, icon) in [
-        (
-            i18n::tr(lang, "all_games"),
-            "input-gaming-symbolic".to_string(),
-        ),
-        (i18n::tr(lang, "steam"), steam_icon),
-        (i18n::tr(lang, "epic"), epic_icon),
-        (i18n::tr(lang, "local"), "folder-symbolic".to_string()),
-        (i18n::tr(lang, "online_fix"), online_icon),
-    ] {
-        let row = adw::ActionRow::builder().title(label).build();
-        let image = gtk::Image::builder()
-            .icon_name(&icon)
-            .pixel_size(20)
-            .build();
-        row.add_prefix(&image);
-        category_list.append(&row);
-    }
+    fill_category_list(&category_list, lang, &state.settings);
     if let Some(row) = category_list.row_at_index(0) {
         category_list.select_row(Some(&row));
     }
@@ -1047,15 +1046,9 @@ impl Ui {
         let ui = self.clone();
         self.category_list.connect_row_selected(move |_, row| {
             let Some(row) = row else { return };
-            let filters = [
-                Filter::All,
-                Filter::Steam,
-                Filter::Epic,
-                Filter::Local,
-                Filter::Fixed,
-            ];
-            let index = row.index().clamp(0, filters.len() as i32 - 1) as usize;
-            let filter = filters[index];
+            let Some(filter) = Filter::from_name(&row.widget_name()) else {
+                return;
+            };
             ui.state.borrow_mut().filter = filter;
             ui.filter_label.set_label(filter.title(ui.lang()));
             ui.rebuild();
@@ -1223,6 +1216,30 @@ impl Ui {
             }
         }
         *self.view.borrow_mut() = view;
+    }
+
+    /// Rebuilds the sidebar from the enabled sources: a disabled origin
+    /// disappears from the categories and comes back when re-enabled.
+    pub fn refresh_categories(self: &Rc<Self>) {
+        let lang = self.lang();
+        let settings = self.state.borrow().settings.clone();
+        fill_category_list(&self.category_list, lang, &settings);
+        let current = self.state.borrow().filter;
+        let mut selected = false;
+        let mut child = self.category_list.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = widget.downcast_ref::<adw::ActionRow>()
+                && Filter::from_name(&row.widget_name()) == Some(current)
+            {
+                self.category_list.select_row(Some(row));
+                selected = true;
+                break;
+            }
+            child = widget.next_sibling();
+        }
+        if !selected && let Some(row) = self.category_list.row_at_index(0) {
+            self.category_list.select_row(Some(&row));
+        }
     }
 
     /// Applies the desktop cover preset. The grid lays itself out again in the
@@ -3259,6 +3276,38 @@ fn install_css() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+    }
+}
+
+/// Fills the category sidebar with the origins that are enabled in Settings.
+fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    let epic_icon = icon_name("epic-symbolic", "applications-games-symbolic");
+    // Never fall back to a gamepad: a missing Steam icon must be visible as a
+    // broken icon (and logged), not silently replaced by another symbol.
+    let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
+    let mut entries = vec![(Filter::All, "input-gaming-symbolic".to_string())];
+    if settings.scan_steam {
+        entries.push((Filter::Steam, steam_icon));
+    }
+    if settings.scan_epic {
+        entries.push((Filter::Epic, epic_icon));
+    }
+    if settings.scan_local {
+        entries.push((Filter::Local, "folder-symbolic".to_string()));
+    }
+    entries.push((Filter::Fixed, "web-browser-symbolic".to_string()));
+    for (filter, icon) in entries {
+        let row = adw::ActionRow::builder().title(filter.title(lang)).build();
+        row.set_widget_name(filter.name());
+        let image = gtk::Image::builder()
+            .icon_name(&icon)
+            .pixel_size(20)
+            .build();
+        row.add_prefix(&image);
+        list.append(&row);
     }
 }
 

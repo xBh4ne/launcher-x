@@ -194,7 +194,10 @@ accounts, no logins, no game installation/update management.
   missing on machines without Epic installed).
   Left click launches, right click opens the editor. The desktop header keeps
   only the sidebar toggle and reload (Ctrl+R) on the left, with search,
-  Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
+  Big Picture and the menu on the right; Ctrl+B toggles the sidebar. The
+  categories follow the enabled import sources: turning Steam, Epic or local
+  folders off in Preferences removes that category from the sidebar until it is
+  turned back on.
   Adding folders and refreshing covers live in Preferences, and the empty state
   offers the folder picker while no local games exist.
 - Two cover actions exist in desktop Preferences and Big Picture settings,
@@ -249,6 +252,12 @@ accounts, no logins, no game installation/update management.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
 - Steam import skips Proton builds, runtimes and redistributables.
+- Preferences stay short: Proton choice and global environment, local folders
+  with the WINEPREFIX parent in one group, Windows components, import source
+  switches, one Covers group (animated, size preset, refresh, providers) and
+  the language. Executable paths, the Epic launch mode, the online-fix
+  switches and the winetricks location are not exposed; Epic games always go
+  through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
   are no manual Save or Play buttons inside it.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,

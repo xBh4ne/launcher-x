@@ -33,26 +33,6 @@ impl CoverType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum EpicLaunchMode {
-    /// Ask the official Epic Games Launcher to start the game (recommended).
-    #[default]
-    Launcher,
-    /// Run the game executable directly through umu. Works around a broken
-    /// URI handler, but games that need Epic authentication may not start.
-    Direct,
-}
-
-impl EpicLaunchMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            EpicLaunchMode::Launcher => "Epic Games Launcher (recommended)",
-            EpicLaunchMode::Direct => "Direct executable (Proton/umu)",
-        }
-    }
-}
-
 /// Base cover width for the three desktop presets.
 pub const COVER_SIZE_SMALL: i32 = 150;
 pub const COVER_SIZE_MEDIUM: i32 = 180;
@@ -106,7 +86,6 @@ pub struct Settings {
     pub umu_run: Option<PathBuf>,
     /// Empty means "find `steam` in PATH".
     pub steam_binary: Option<PathBuf>,
-    pub epic_launch_mode: EpicLaunchMode,
     /// Override for `~/.local/share/com.epicgames.eglv2`.
     pub epic_data_dir: Option<PathBuf>,
     /// Extra legacy `*.item` manifest directories (Wine-based Epic installs).
@@ -179,7 +158,6 @@ impl Default for Settings {
             proton_path: None,
             umu_run: None,
             steam_binary: None,
-            epic_launch_mode: EpicLaunchMode::Launcher,
             epic_data_dir: None,
             epic_extra_manifest_dirs: Vec::new(),
             local_library_dirs: Vec::new(),

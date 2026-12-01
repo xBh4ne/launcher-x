@@ -20,7 +20,7 @@ use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::ProtonInstallation;
 use launcherx_core::providers::{self, CoverCandidate, ProviderConfig, ProviderKind};
-use launcherx_core::settings::{self, CoverType, EpicLaunchMode};
+use launcherx_core::settings::{self, CoverType};
 use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
 use launcherx_core::util;
 use launcherx_core::winetricks;
@@ -1865,7 +1865,6 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     let engine = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "engine"))
-        .description(i18n::tr(lang, "engine_desc"))
         .build();
     let mut options = vec![i18n::tr(lang, "auto_detect")];
     let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
@@ -1878,7 +1877,6 @@ pub fn open_settings(ui: Rc<Ui>) {
         .map(|index| index as u32 + 1)
         .unwrap_or(0);
     let proton_combo = combo_row(i18n::tr(lang, "global_proton"), &options, selected);
-    proton_combo.set_subtitle(i18n::tr(lang, "global_proton_desc"));
     proton_combo.connect_selected_notify({
         let ui = ui.clone();
         move |row| {
@@ -1891,52 +1889,6 @@ pub fn open_settings(ui: Rc<Ui>) {
         }
     });
     engine.add(&proton_combo);
-
-    let (umu_row, umu_entry) = described_entry(
-        i18n::tr(lang, "umu_run_path"),
-        i18n::tr(lang, "umu_run_path_desc"),
-        settings
-            .umu_run
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .as_deref()
-            .unwrap_or(""),
-    );
-    {
-        let ui = ui.clone();
-        umu_entry.connect_changed(move |entry| {
-            let text = entry.text().to_string();
-            ui.state.borrow_mut().settings.umu_run = if text.trim().is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(text))
-            };
-        });
-    }
-    engine.add(&umu_row);
-
-    let (steam_row, steam_entry) = described_entry(
-        i18n::tr(lang, "steam_path"),
-        i18n::tr(lang, "steam_path_desc"),
-        settings
-            .steam_binary
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .as_deref()
-            .unwrap_or(""),
-    );
-    {
-        let ui = ui.clone();
-        steam_entry.connect_changed(move |entry| {
-            let text = entry.text().to_string();
-            ui.state.borrow_mut().settings.steam_binary = if text.trim().is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(text))
-            };
-        });
-    }
-    engine.add(&steam_row);
 
     let (env_row, env_entry) = described_entry(
         i18n::tr(lang, "global_env"),
@@ -1957,7 +1909,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&engine);
 
     let library_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "game_folders"))
+        .title(i18n::tr(lang, "local_games"))
         .description(i18n::tr(lang, "game_folders_desc"))
         .build();
     let add_folder = gtk::Button::builder()
@@ -1997,12 +1949,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     });
     let folders = settings.local_library_dirs.clone();
     rebuild_folder_rows(&library_group, &folders, ui.clone());
-    page.add(&library_group);
 
-    let local_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "local_games"))
-        .description(i18n::tr(lang, "local_games_desc"))
-        .build();
     let prefix_row = action_row(
         i18n::tr(lang, "prefix_folder"),
         settings
@@ -2048,8 +1995,8 @@ pub fn open_settings(ui: Rc<Ui>) {
     });
     prefix_row.add_suffix(&prefix_pick);
     prefix_row.add_suffix(&prefix_reset);
-    local_group.add(&prefix_row);
-    page.add(&local_group);
+    library_group.add(&prefix_row);
+    page.add(&library_group);
 
     let components_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "windows_components"))
@@ -2083,35 +2030,15 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     components_group.add(&verbs_row);
 
-    let winetricks_status = adw::ActionRow::builder()
-        .title(i18n::tr(lang, "winetricks_status"))
-        .subtitle(match winetricks::find() {
-            Some(path) => path.display().to_string(),
-            None => i18n::tr(lang, "winetricks_not_found").to_string(),
-        })
-        .build();
-    components_group.add(&winetricks_status);
     page.add(&components_group);
 
     let sources = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "sources"))
         .build();
-    for (title, subtitle, key) in [
-        (
-            i18n::tr(lang, "scan_steam"),
-            i18n::tr(lang, "scan_steam_desc"),
-            0,
-        ),
-        (
-            i18n::tr(lang, "scan_epic"),
-            i18n::tr(lang, "scan_epic_desc"),
-            1,
-        ),
-        (
-            i18n::tr(lang, "scan_folders"),
-            i18n::tr(lang, "scan_folders_desc"),
-            2,
-        ),
+    for (title, key) in [
+        (i18n::tr(lang, "scan_steam"), 0),
+        (i18n::tr(lang, "scan_epic"), 1),
+        (i18n::tr(lang, "scan_folders"), 2),
     ] {
         let active = match key {
             0 => settings.scan_steam,
@@ -2120,96 +2047,31 @@ pub fn open_settings(ui: Rc<Ui>) {
         };
         let switch = adw::SwitchRow::builder()
             .title(title)
-            .subtitle(subtitle)
             .active(active)
             .build();
         let ui = ui.clone();
         switch.connect_active_notify(move |row| {
-            let mut state = ui.state.borrow_mut();
-            match key {
-                0 => state.settings.scan_steam = row.is_active(),
-                1 => state.settings.scan_epic = row.is_active(),
-                _ => state.settings.scan_local = row.is_active(),
+            {
+                let mut state = ui.state.borrow_mut();
+                match key {
+                    0 => state.settings.scan_steam = row.is_active(),
+                    1 => state.settings.scan_epic = row.is_active(),
+                    _ => state.settings.scan_local = row.is_active(),
+                }
             }
-            drop(state);
             persist(&ui);
+            // Selecting the row rebuilds the grid with the surviving filter.
+            ui.refresh_categories();
         });
         sources.add(&switch);
     }
-    let epic_modes = [EpicLaunchMode::Launcher, EpicLaunchMode::Direct];
-    let epic_labels: Vec<&str> = epic_modes.iter().map(|mode| mode.label()).collect();
-    let epic_combo = combo_row(
-        i18n::tr(lang, "epic_games"),
-        &epic_labels,
-        epic_modes
-            .iter()
-            .position(|mode| *mode == settings.epic_launch_mode)
-            .unwrap_or(0) as u32,
-    );
-    epic_combo.set_subtitle(i18n::tr(lang, "epic_games_desc"));
-    {
-        let ui = ui.clone();
-        epic_combo.connect_selected_notify(move |row| {
-            ui.state.borrow_mut().settings.epic_launch_mode = epic_modes[row.selected() as usize];
-            persist(&ui);
-        });
-    }
-    sources.add(&epic_combo);
     page.add(&sources);
-
-    let fix_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "online_fix"))
-        .description(i18n::tr(lang, "online_fix_group_desc"))
-        .build();
-    let ensure_switch = adw::SwitchRow::builder()
-        .title(i18n::tr(lang, "start_steam_for_fix"))
-        .subtitle(i18n::tr(lang, "start_steam_for_fix_sub"))
-        .active(settings.ensure_steam_for_onlinefix)
-        .build();
-
-    {
-        let ui = ui.clone();
-        ensure_switch.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.ensure_steam_for_onlinefix = row.is_active();
-            persist(&ui);
-        });
-    }
-    fix_group.add(&ensure_switch);
-    let overlay_switch = adw::SwitchRow::builder()
-        .title(i18n::tr(lang, "steam_overlay"))
-        .subtitle(i18n::tr(lang, "steam_overlay_sub"))
-        .active(settings.use_steam_overlay)
-        .build();
-    {
-        let ui = ui.clone();
-        overlay_switch.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.use_steam_overlay = row.is_active();
-            persist(&ui);
-        });
-    }
-    fix_group.add(&overlay_switch);
-    let runtime_switch = adw::SwitchRow::builder()
-        .title(i18n::tr(lang, "steam_runtime"))
-        .subtitle(i18n::tr(lang, "steam_runtime_sub"))
-        .active(settings.use_steam_runtime)
-        .build();
-    {
-        let ui = ui.clone();
-        runtime_switch.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.use_steam_runtime = row.is_active();
-            persist(&ui);
-        });
-    }
-    fix_group.add(&runtime_switch);
-    page.add(&fix_group);
 
     let cover_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "covers_group"))
-        .description(i18n::tr(lang, "covers_group_desc"))
         .build();
     let animated_switch = adw::SwitchRow::builder()
         .title(i18n::tr(lang, "animated_covers"))
-        .subtitle(i18n::tr(lang, "animated_covers_sub"))
         .active(settings.cover_type == CoverType::Animated)
         .build();
     {
@@ -2242,7 +2104,6 @@ pub fn open_settings(ui: Rc<Ui>) {
     let size_model = gtk::StringList::new(&size_labels);
     let size_row = adw::ComboRow::builder()
         .title(i18n::tr(lang, "cover_size"))
-        .subtitle(i18n::tr(lang, "cover_size_sub"))
         .model(&size_model)
         .selected(match settings.cover_size {
             launcherx_core::settings::CoverSize::Small => 0,
@@ -2271,7 +2132,6 @@ pub fn open_settings(ui: Rc<Ui>) {
     // more, which is how a disabled provider leaves the cache.
     let refresh_row = adw::ActionRow::builder()
         .title(i18n::tr(lang, "cover_refresh_title"))
-        .subtitle(i18n::tr(lang, "cover_refresh_sub"))
         .build();
     let refresh_actions = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -2326,16 +2186,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     refresh_actions.append(&all_button);
     refresh_row.add_suffix(&refresh_actions);
     cover_group.add(&refresh_row);
-    page.add(&cover_group);
 
-    // Image sources / fallback chain.
-    let sources_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "image_sources"))
-        .description(i18n::tr(lang, "image_sources_desc"))
-        .build();
     let fallback_row = adw::SwitchRow::builder()
         .title(i18n::tr(lang, "automatic_fallback"))
-        .subtitle(i18n::tr(lang, "automatic_fallback_desc"))
         .active(settings.cover_fallback)
         .build();
     {
@@ -2345,15 +2198,13 @@ pub fn open_settings(ui: Rc<Ui>) {
             persist(&ui);
         });
     }
-    sources_group.add(&fallback_row);
-
-    rebuild_provider_rows(&sources_group, &ui);
-    page.add(&sources_group);
+    cover_group.add(&fallback_row);
+    rebuild_provider_rows(&cover_group, &ui);
+    page.add(&cover_group);
 
     // Interface: language selector.
     let interface_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "language"))
-        .description(i18n::tr(lang, "language_sub"))
         .build();
     let lang_list = gtk::StringList::new(&[
         i18n::tr(lang, "system_default"),
