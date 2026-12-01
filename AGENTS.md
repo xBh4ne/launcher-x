@@ -185,11 +185,9 @@ accounts, no logins, no game installation/update management.
   that order, so switching sections never destroys widgets or re-decodes
   covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
-  during startup. Categories live in a collapsible sidebar with a draggable
-  edge: both its open/closed state and its width (clamped to 160-340 px) are
-  stored in settings and restored on the next run. The drag applies the target
-  width once per frame (a tick callback), never per pointer event, so the whole
-  window re-lays out at most 60 times a second and the split stays smooth. The sidebar holds the theme's
+  during startup. Categories live in a collapsible sidebar with a fixed width
+  (`SIDEBAR_WIDTH`, 190 px): it cannot be resized, only shown or hidden, and
+  that state is stored in settings. The sidebar holds the theme's
   globe icon for Online-fix, a symbolic white Steam icon and the bundled Epic
   Games mark (`epic-symbolic.svg`, the official shield from Simple Icons CC0;
   never rely on the `EpicGamesLauncher` icon from the system theme, it is
@@ -254,10 +252,11 @@ accounts, no logins, no game installation/update management.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
 - Steam import skips Proton builds, runtimes and redistributables.
-- Preferences stay short: Proton choice and global environment, local folders
-  with the WINEPREFIX parent in one group, Windows components, import source
-  switches, one Covers group (animated, size preset, refresh, providers) and
-  the language. Executable paths, the Epic launch mode, the online-fix
+- Preferences stay short: Proton choice, the desktop-only "close the launcher
+  when a game starts" switch and global environment, local folders with the
+  WINEPREFIX parent in one group, Windows components, import source switches,
+  one Covers group (animated, size preset, refresh, providers) and the
+  language. Executable paths, the Epic launch mode, the online-fix
   switches and the winetricks location are not exposed; Epic games always go
   through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
@@ -265,7 +264,8 @@ accounts, no logins, no game installation/update management.
   arguments, launch mode, Proton (Global or a specific install), WINEPREFIX and
   cover. The cover search title, working directory, command preview, per-game
   environment and extra DLL overrides are not exposed; the working directory is
-  derived from the executable when missing.
+  derived from the executable when missing. Rows whose title is enough carry no
+  description.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
   created if missing and removed when the game leaves the library. The entry
   icon is the executable icon when `icoextract` and `ffmpeg` are available,

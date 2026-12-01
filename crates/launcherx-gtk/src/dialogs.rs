@@ -55,6 +55,20 @@ fn described_entry(title: &str, description: &str, text: &str) -> (adw::ActionRo
     (row, entry)
 }
 
+/// A preferences row with an editable value and no description: used where the
+/// title already says everything.
+fn plain_entry(title: &str, text: &str) -> (adw::ActionRow, gtk::Entry) {
+    let entry = gtk::Entry::builder()
+        .text(text)
+        .hexpand(true)
+        .width_request(260)
+        .valign(gtk::Align::Center)
+        .build();
+    let row = adw::ActionRow::builder().title(title).build();
+    row.add_suffix(&entry);
+    (row, entry)
+}
+
 fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
     adw::ActionRow::builder()
         .title(title)
@@ -346,11 +360,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
         .build();
-    let (name_row, name_entry) = described_entry(
-        i18n::tr(lang, "name"),
-        i18n::tr(lang, "name_desc"),
-        &game.name,
-    );
+    let (name_row, name_entry) = plain_entry(i18n::tr(lang, "name"), &game.name);
     general.add(&name_row);
 
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
@@ -388,11 +398,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     general.add(&exe_row);
 
-    let (args_row, args_entry) = described_entry(
-        i18n::tr(lang, "arguments"),
-        i18n::tr(lang, "arguments_desc"),
-        &game.arguments,
-    );
+    let (args_row, args_entry) = plain_entry(i18n::tr(lang, "arguments"), &game.arguments);
     general.add(&args_row);
 
     let modes = [
@@ -536,7 +542,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     if game.is_windows() && game.launch_mode == LaunchMode::Umu {
         let components_group = adw::PreferencesGroup::builder()
             .title(i18n::tr(lang, "windows_components"))
-            .description(i18n::tr(lang, "windows_components_hint"))
             .build();
 
         let preset_labels = [
@@ -550,13 +555,11 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let preset_list = gtk::StringList::new(&preset_labels);
         let preset_row = adw::ComboRow::builder()
             .title(i18n::tr(lang, "winetricks_preset"))
-            .subtitle(i18n::tr(lang, "winetricks_preset_sub"))
             .model(&preset_list)
             .selected(winetricks_preset_index(game.winetricks_verbs.as_deref()))
             .build();
-        let (game_verbs_row, game_verbs_entry) = described_entry(
+        let (game_verbs_row, game_verbs_entry) = plain_entry(
             i18n::tr(lang, "winetricks_game_verbs"),
-            i18n::tr(lang, "winetricks_game_verbs_sub"),
             game.winetricks_verbs.as_deref().unwrap_or(""),
         );
         let preset_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> =
@@ -1795,6 +1798,19 @@ pub fn open_settings(ui: Rc<Ui>) {
     });
     engine.add(&proton_combo);
 
+    let close_row = adw::SwitchRow::builder()
+        .title(i18n::tr(lang, "close_on_launch"))
+        .active(settings.close_on_launch)
+        .build();
+    {
+        let ui = ui.clone();
+        close_row.connect_active_notify(move |row| {
+            ui.state.borrow_mut().settings.close_on_launch = row.is_active();
+            persist(&ui);
+        });
+    }
+    engine.add(&close_row);
+
     let (env_row, env_entry) = described_entry(
         i18n::tr(lang, "global_env"),
         i18n::tr(lang, "global_env_desc"),
@@ -1905,11 +1921,9 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     let components_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "windows_components"))
-        .description(i18n::tr(lang, "windows_components_desc"))
         .build();
     let auto_winetricks = adw::SwitchRow::builder()
         .title(i18n::tr(lang, "install_winetricks"))
-        .subtitle(i18n::tr(lang, "install_winetricks_sub"))
         .active(settings.install_winetricks)
         .build();
     {
@@ -1941,9 +1955,9 @@ pub fn open_settings(ui: Rc<Ui>) {
         .title(i18n::tr(lang, "sources"))
         .build();
     for (title, key) in [
-        (i18n::tr(lang, "scan_steam"), 0),
-        (i18n::tr(lang, "scan_epic"), 1),
-        (i18n::tr(lang, "scan_folders"), 2),
+        (i18n::tr(lang, "steam"), 0),
+        (i18n::tr(lang, "epic"), 1),
+        (i18n::tr(lang, "local"), 2),
     ] {
         let active = match key {
             0 => settings.scan_steam,

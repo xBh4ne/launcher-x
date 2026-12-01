@@ -208,8 +208,6 @@ pub struct Ui {
     pub empty_add: gtk::Button,
     pub search: gtk::SearchEntry,
     pub sidebar_toggle: gtk::ToggleButton,
-    pub sidebar_box: gtk::Box,
-    pub sidebar_handle: gtk::Box,
     pub sidebar_revealer: gtk::Revealer,
     pub filter_label: gtk::Label,
     pub category_list: gtk::ListBox,
@@ -419,7 +417,7 @@ pub fn activate(
     }
     let sidebar_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .width_request(settings::clamp_sidebar_width(state.settings.sidebar_width))
+        .width_request(settings::SIDEBAR_WIDTH)
         .vexpand(true)
         .build();
     let sidebar_title = gtk::Label::builder()
@@ -438,17 +436,6 @@ pub fn activate(
         .reveal_child(state.settings.sidebar_visible)
         .child(&sidebar_box)
         .build();
-    // Drag handle: the sidebar width is stored, so the split the user picks
-    // survives a restart like the open/closed state does.
-    let sidebar_handle = gtk::Box::builder()
-        .width_request(6)
-        .vexpand(true)
-        .halign(gtk::Align::Center)
-        .visible(state.settings.sidebar_visible)
-        .css_classes(["sidebar-handle"])
-        .build();
-    sidebar_handle.set_cursor_from_name(Some("col-resize"));
-
     // A real layout manager instead of a FlowBox: fixed gap, cards that
     // stretch, and no timer to follow the window size.
     let grid = card_grid::CardGrid::new();
@@ -559,7 +546,6 @@ pub fn activate(
         .vexpand(true)
         .build();
     content.append(&sidebar_revealer);
-    content.append(&sidebar_handle);
     content.append(&main_box);
 
     let toolbar = adw::ToolbarView::builder().build();
@@ -595,8 +581,6 @@ pub fn activate(
         empty_add,
         search,
         sidebar_toggle,
-        sidebar_box,
-        sidebar_handle,
         sidebar_revealer,
         filter_label,
         category_list,
@@ -1001,74 +985,12 @@ impl Ui {
         self.sidebar_toggle.connect_toggled(move |button| {
             let visible = button.is_active();
             ui.sidebar_revealer.set_reveal_child(visible);
-            ui.sidebar_handle.set_visible(visible);
             {
                 let mut state = ui.state.borrow_mut();
                 state.settings.sidebar_visible = visible;
             }
             ui.schedule_save_settings();
         });
-
-        // Drag the sidebar edge to resize it. Pointer motion can arrive much
-        // faster than the screen refreshes; moving the split on every event
-        // made the whole window re-layout dozens of times per frame and looked
-        // jittery. Store the target and apply it once per frame instead.
-        let drag_start = Rc::new(Cell::new(0));
-        let drag_target = Rc::new(Cell::new(0));
-        let drag_tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
-        let gesture = gtk::GestureDrag::new();
-        {
-            let box_widget = self.sidebar_box.clone();
-            let start = drag_start.clone();
-            let target = drag_target.clone();
-            let tick = drag_tick.clone();
-            let handle = self.sidebar_handle.clone();
-            gesture.connect_drag_begin(move |_, _, _| {
-                let width = box_widget.width_request();
-                start.set(width);
-                target.set(width);
-                if tick.borrow().is_some() {
-                    return;
-                }
-                let box_widget = box_widget.clone();
-                let target = target.clone();
-                let id = handle.add_tick_callback(move |_, _| {
-                    let width = target.get();
-                    if width > 0 && box_widget.width_request() != width {
-                        box_widget.set_width_request(width);
-                    }
-                    glib::ControlFlow::Continue
-                });
-                *tick.borrow_mut() = Some(id);
-            });
-        }
-        {
-            let start = drag_start.clone();
-            let target = drag_target.clone();
-            gesture.connect_drag_update(move |_, offset_x, _| {
-                target.set(settings::clamp_sidebar_width(
-                    start.get() + offset_x.round() as i32,
-                ));
-            });
-        }
-        {
-            let ui = self.clone();
-            let target = drag_target.clone();
-            let tick = drag_tick.clone();
-            gesture.connect_drag_end(move |_, _, _| {
-                if let Some(id) = tick.borrow_mut().take() {
-                    id.remove();
-                }
-                let width = settings::clamp_sidebar_width(target.get());
-                ui.sidebar_box.set_width_request(width);
-                {
-                    let mut state = ui.state.borrow_mut();
-                    state.settings.sidebar_width = width;
-                }
-                ui.schedule_save_settings();
-            });
-        }
-        self.sidebar_handle.add_controller(gesture);
 
         let ui = self.clone();
         self.category_list.connect_row_selected(move |_, row| {
@@ -2715,6 +2637,14 @@ impl Ui {
                     self.toast(&message);
                 }
                 self.rebuild();
+                // Desktop only: Big Picture has its own hide/restore flow and
+                // must never quit the launcher.
+                if self.state.borrow().settings.close_on_launch && !self.defer_desktop.get() {
+                    let window = self.window.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(350), move || {
+                        window.close();
+                    });
+                }
             }
             Job::GameSession(event) => self.handle_session_event(event),
         }

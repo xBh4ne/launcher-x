@@ -67,15 +67,8 @@ impl CoverSize {
     }
 }
 
-/// Sidebar width limits, shared by the desktop layout and the drag handle.
-pub const SIDEBAR_MIN_WIDTH: i32 = 160;
-pub const SIDEBAR_MAX_WIDTH: i32 = 340;
-pub const SIDEBAR_DEFAULT_WIDTH: i32 = 190;
-
-/// Clamps a stored or dragged sidebar width to the allowed range.
-pub fn clamp_sidebar_width(width: i32) -> i32 {
-    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-}
+/// Fixed width of the desktop category sidebar.
+pub const SIDEBAR_WIDTH: i32 = 190;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -114,9 +107,9 @@ pub struct Settings {
     /// The desktop category sidebar is visible.
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
-    /// Desktop category sidebar width in pixels, clamped on use.
-    #[serde(default = "default_sidebar_width")]
-    pub sidebar_width: i32,
+    /// Close the desktop launcher once a game starts. Big Picture ignores it.
+    #[serde(default)]
+    pub close_on_launch: bool,
     /// UI language ("en"/"it"). `None` follows the system locale.
     pub language: Option<String>,
     /// SteamGridDB API key. Kept only in the local config file.
@@ -144,10 +137,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_sidebar_width() -> i32 {
-    SIDEBAR_DEFAULT_WIDTH
-}
-
 fn default_winetricks_verbs() -> String {
     "vcrun2022 d3dx9 d3dcompiler_47".to_string()
 }
@@ -170,7 +159,7 @@ impl Default for Settings {
             cover_type: CoverType::Static,
             cover_size: CoverSize::Medium,
             sidebar_visible: true,
-            sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            close_on_launch: false,
             language: None,
             sgdb_api_key: String::new(),
             scan_steam: true,
@@ -470,22 +459,16 @@ mod tests {
         let path = dir.path().join("config.json");
         let mut settings = Settings::default();
         assert!(settings.sidebar_visible);
-        assert_eq!(settings.sidebar_width, SIDEBAR_DEFAULT_WIDTH);
         settings.sidebar_visible = false;
-        settings.sidebar_width = SIDEBAR_MAX_WIDTH + 200;
         save_settings(&path, &settings).unwrap();
         let loaded = load_settings(&path).settings;
         assert!(!loaded.sidebar_visible);
-        assert_eq!(clamp_sidebar_width(loaded.sidebar_width), SIDEBAR_MAX_WIDTH);
-        assert_eq!(clamp_sidebar_width(10), SIDEBAR_MIN_WIDTH);
-        assert_eq!(clamp_sidebar_width(200), 200);
 
-        // Old configurations without the fields keep the defaults.
+        // Old configurations without the field keep the default.
         let legacy = dir.path().join("legacy.json");
         fs::write(&legacy, r#"{"language":"en"}"#).unwrap();
         let loaded = load_settings(&legacy).settings;
         assert!(loaded.sidebar_visible);
-        assert_eq!(loaded.sidebar_width, SIDEBAR_DEFAULT_WIDTH);
     }
 
     #[test]

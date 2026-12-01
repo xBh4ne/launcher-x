@@ -264,6 +264,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Global",
             It => "Globale",
         },
+        "close_on_launch" => match lang {
+            En => "Close the launcher when a game starts",
+            It => "Chiudi il launcher quando avvii un gioco",
+        },
         "wineprefix" => match lang {
             En => "WINEPREFIX",
             It => "WINEPREFIX",
