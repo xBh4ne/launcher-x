@@ -48,9 +48,27 @@ done
 
 cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
+# GTK 4 and Libadwaita are not bundled: they must come from the system. This
+# wrapper still runs when they are missing, so report the exact packages
+# instead of letting the dynamic loader print a bare "error while loading
+# shared libraries" line.
 HERE="$(dirname "$(readlink -f "$0")")"
 export APPDIR="$HERE"
-exec "$HERE/usr/bin/rogue-launcher" "$@"
+bin="$HERE/usr/bin/rogue-launcher"
+
+missing="$(ldd "$bin" 2>/dev/null | sed -n 's/^[[:space:]]*\([^ ]*\) => not found$/\1/p')"
+if [ -n "$missing" ]; then
+  echo "Rogue Launcher cannot start: required system libraries are missing." >&2
+  echo "  $missing" >&2
+  echo "" >&2
+  echo "Install the runtime dependencies, then run the AppImage again:" >&2
+  echo "  Arch/CachyOS: sudo pacman -S --needed gtk4 libadwaita umu-launcher cabextract curl xdg-utils" >&2
+  echo "  Debian/Ubuntu: sudo apt install libgtk-4-1 libadwaita-1-0 umu-launcher cabextract curl xdg-utils" >&2
+  echo "  Fedora: sudo dnf install gtk4 libadwaita umu-launcher cabextract curl xdg-utils" >&2
+  exit 1
+fi
+
+exec "$bin" "$@"
 EOF
 chmod +x "$appdir/AppRun"
 
