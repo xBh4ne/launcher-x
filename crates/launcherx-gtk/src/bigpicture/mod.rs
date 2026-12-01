@@ -113,7 +113,7 @@ pub(crate) struct BpSize {
 }
 
 impl BpSize {
-    fn compute(window_width: i32, window_height: i32, columns: u32) -> Self {
+    fn compute(window_width: i32, window_height: i32) -> Self {
         let width = if window_width > 0 { window_width } else { 1920 };
         let height = if window_height > 0 {
             window_height
@@ -121,12 +121,9 @@ impl BpSize {
             1080
         };
         let scale = (width as f64 / 1920.0).clamp(0.85, 2.0);
-        // The column count is the preference. `grid_w` is the cover width it
-        // implies on this screen and is used as a relayout guard; the browser
-        // derives the exact size from the content axis.
-        let columns = crate::app::shared_columns(columns) as f64;
-        let content = (width as f64 * 0.84).max(320.0);
-        let grid_w = (content / columns).round() as i32;
+        // A normal, readable cover on a 1080p screen; the browser derives the
+        // exact size from the content axis so every row ends flush.
+        let grid_w = (198.0 * scale).round() as i32;
         let home_scale = scale.min(2.0);
         let home_w = (225.0 * home_scale).round() as i32;
         // The rail and the hero column share the viewport height with the top
@@ -373,11 +370,7 @@ pub(crate) fn apply_thumbnail(
 impl BigPicture {
     fn new(ui: Rc<Ui>) -> Rc<Self> {
         let width = ui.window.width();
-        let size = BpSize::compute(
-            width,
-            ui.window.height(),
-            ui.state.borrow().settings.columns,
-        );
+        let size = BpSize::compute(width, ui.window.height());
         let lang = ui.lang();
 
         let bg_base = gtk::Box::builder()
@@ -1844,18 +1837,6 @@ impl BigPicture {
         self.ui.state.borrow().settings.big_picture_reduce_motion
     }
 
-    pub(crate) fn schedule_relayout(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(260), move || {
-            if let Some(bp) = weak.upgrade()
-                && bp.active.get()
-            {
-                bp.last_width.set(0);
-                bp.update_size(bp.ui.window.width());
-            }
-        });
-    }
-
     /// While global search is open the rest of Big Picture is inert: no
     /// pointer target, no focus, no hover-triggered artwork work.
     pub(crate) fn set_search_background_interactive(&self, interactive: bool) {
@@ -2044,8 +2025,7 @@ impl BigPicture {
         // The Detail cover is capped by the viewport height, which can change
         // independently of the width-based metrics below.
         self.detail.layout_changed(self);
-        let columns = self.ui.state.borrow().settings.columns;
-        let size = BpSize::compute(width, self.ui.window.height(), columns);
+        let size = BpSize::compute(width, self.ui.window.height());
         self.last_width.set(width);
         // One content axis for the top bar, Home, Library, Detail and Settings.
         // It follows the window width even when the card metrics do not change.

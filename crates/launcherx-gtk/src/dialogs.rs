@@ -2233,56 +2233,6 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&animated_switch);
 
-    // Column slider on its own full-width row: the cover size follows the
-    // column count and the window width, in both the desktop and Big Picture.
-    let size_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(10)
-        .margin_bottom(10)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    let size_title = gtk::Label::builder()
-        .label(i18n::tr(lang, "cover_columns"))
-        .xalign(0.0)
-        .build();
-    let size_subtitle = gtk::Label::builder()
-        .label(i18n::tr(lang, "cover_columns_sub"))
-        .xalign(0.0)
-        .wrap(true)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    let size_scale = gtk::Scale::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .adjustment(&gtk::Adjustment::new(
-            f64::from(settings::clamp_columns(settings.columns)),
-            f64::from(settings::MIN_COLUMNS),
-            f64::from(settings::MAX_COLUMNS),
-            1.0,
-            2.0,
-            0.0,
-        ))
-        .draw_value(true)
-        .value_pos(gtk::PositionType::Right)
-        .round_digits(0)
-        .hexpand(true)
-        .width_request(320)
-        .build();
-    {
-        let ui = ui.clone();
-        size_scale.connect_value_changed(move |scale| {
-            let columns = settings::clamp_columns(scale.value().round() as u32);
-            ui.state.borrow_mut().settings.columns = columns;
-            persist(&ui);
-            ui.apply_columns();
-        });
-    }
-    size_box.append(&size_title);
-    size_box.append(&size_subtitle);
-    size_box.append(&size_scale);
-    cover_group.add(&size_box);
-
     // Two adjacent actions with different reach. "Missing" is the safe one;
     // "all" re-searches everything and removes covers no source can find any
     // more, which is how a disabled provider leaves the cache.

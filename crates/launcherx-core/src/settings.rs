@@ -58,16 +58,6 @@ pub const SIDEBAR_MIN_WIDTH: i32 = 160;
 pub const SIDEBAR_MAX_WIDTH: i32 = 340;
 pub const SIDEBAR_DEFAULT_WIDTH: i32 = 190;
 
-/// Column limits for the shared cover grid.
-pub const MIN_COLUMNS: u32 = 2;
-pub const MAX_COLUMNS: u32 = 10;
-pub const DEFAULT_COLUMNS: u32 = 5;
-
-/// Clamps a stored or dragged column count to the allowed range.
-pub fn clamp_columns(columns: u32) -> u32 {
-    columns.clamp(MIN_COLUMNS, MAX_COLUMNS)
-}
-
 /// Clamps a stored or dragged sidebar width to the allowed range.
 pub fn clamp_sidebar_width(width: i32) -> i32 {
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
@@ -105,10 +95,6 @@ pub struct Settings {
     /// Use the Steam runtime wrapper for online-fix games when available.
     pub use_steam_runtime: bool,
     pub cover_type: CoverType,
-    /// Columns in the desktop grid and in the Big Picture library. Covers are
-    /// sized from it so a row always fills the content width.
-    #[serde(default = "default_columns")]
-    pub columns: u32,
     /// The desktop category sidebar is visible.
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
@@ -146,10 +132,6 @@ fn default_sidebar_width() -> i32 {
     SIDEBAR_DEFAULT_WIDTH
 }
 
-fn default_columns() -> u32 {
-    DEFAULT_COLUMNS
-}
-
 fn default_winetricks_verbs() -> String {
     "vcrun2022 d3dx9 d3dcompiler_47".to_string()
 }
@@ -171,7 +153,6 @@ impl Default for Settings {
             use_steam_overlay: true,
             use_steam_runtime: true,
             cover_type: CoverType::Static,
-            columns: DEFAULT_COLUMNS,
             sidebar_visible: true,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             language: None,
@@ -436,7 +417,7 @@ mod tests {
         assert!(loaded.settings.big_picture_dynamic_background);
         assert!(!loaded.settings.big_picture_auto_start);
         assert!(!loaded.settings.big_picture_reduce_motion);
-        assert_eq!(loaded.settings.columns, DEFAULT_COLUMNS);
+        // An old `cover_scale` field is simply ignored now.
         assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
     }
 

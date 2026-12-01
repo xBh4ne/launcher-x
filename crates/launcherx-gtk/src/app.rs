@@ -452,13 +452,12 @@ pub fn activate(
         .build();
     sidebar_handle.set_cursor_from_name(Some("col-resize"));
 
-    let columns = settings::clamp_columns(state.settings.columns);
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
         .hexpand(true)
         .homogeneous(true)
-        .min_children_per_line(columns)
-        .max_children_per_line(columns)
+        .min_children_per_line(1)
+        .max_children_per_line(20)
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["no-hover"])
         .column_spacing(14)
@@ -928,14 +927,31 @@ impl Ui {
     /// Tiles are resized in place, never recreated, so covers keep playing.
     fn compute_tile_dims(&self) -> (i32, i32) {
         const GAP: f64 = 14.0;
-        let columns = settings::clamp_columns(self.state.borrow().settings.columns).max(1) as f64;
+        // The cover size is ours to decide: a normal, readable tile. The
+        // column count follows from the space left by the first row, and the
+        // tiles stretch to the row edge. Never pin the column count on the
+        // FlowBox: its minimum width would then prevent the window from
+        // shrinking.
+        const NOMINAL: f64 = 180.0;
         let allocated = self.flow.width();
         let available = if allocated > 0 {
             allocated as f64
         } else {
-            (self.window.width().max(640) - 200) as f64
+            // Before the first allocation, estimate from the window so tiles
+            // are created at the right size and do not reload on the first
+            // relayout.
+            let state = self.state.borrow();
+            let sidebar = if state.settings.sidebar_visible {
+                settings::clamp_sidebar_width(state.settings.sidebar_width) + 6
+            } else {
+                0
+            };
+            (self.window.width() - sidebar).max(640) as f64
         };
-        let width = ((available - (columns - 1.0) * GAP) / columns).max(90.0);
+        let columns = ((available + GAP) / (NOMINAL + GAP))
+            .floor()
+            .clamp(1.0, 20.0);
+        let width = ((available - (columns - 1.0) * GAP) / columns).max(120.0);
         (width.round() as i32, (width * 1.5).round() as i32)
     }
 
@@ -960,13 +976,6 @@ impl Ui {
             return;
         }
         self.tile_size.set(dims);
-        let columns = settings::clamp_columns(self.state.borrow().settings.columns);
-        if self.flow.min_children_per_line() != columns
-            || self.flow.max_children_per_line() != columns
-        {
-            self.flow.set_min_children_per_line(columns);
-            self.flow.set_max_children_per_line(columns);
-        }
         let (width, height) = dims;
         let ids: Vec<String> = self.tiles.borrow().keys().cloned().collect();
         {
@@ -981,12 +990,6 @@ impl Ui {
         for id in ids {
             self.reload_cover_tile(&id);
         }
-    }
-
-    /// Applies a new column count from Preferences immediately.
-    pub fn apply_columns(self: &Rc<Self>) {
-        self.tile_size.set((0, 0));
-        self.relayout_tiles(true);
     }
 
     /// One-way sync of `launcher-x-*.desktop` entries for local games.
@@ -1236,6 +1239,9 @@ impl Ui {
         // Tiles are created once and then reused: switching category or
         // searching only re-filters and re-sorts them, so no cover is decoded
         // again and scrolling position survives.
+        if self.tile_size.get().0 == 0 {
+            self.tile_size.set(self.compute_tile_dims());
+        }
         self.sync_tiles();
         self.rebuild_view();
         self.flow.invalidate_filter();
@@ -3327,11 +3333,6 @@ fn install_css() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
-}
-
-/// Column count shared by the desktop grid and the Big Picture library.
-pub(crate) fn shared_columns(columns: u32) -> u32 {
-    settings::clamp_columns(columns)
 }
 
 /// Makes icons shipped inside the AppImage (or the source checkout) discoverable

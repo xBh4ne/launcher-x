@@ -840,18 +840,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Test",
             It => "Prova",
         },
-        "cover_columns" => match lang {
-            En => "Columns",
-            It => "Colonne",
-        },
-        "cover_columns_sub" => match lang {
-            En => {
-                "Number of covers per row. Covers grow or shrink to fill the width, on the desktop and in Big Picture."
-            }
-            It => {
-                "Numero di copertine per riga. Si adattano in larghezza per riempire lo spazio, su desktop e in Big Picture."
-            }
-        },
         "language" => match lang {
             En => "Language",
             It => "Lingua",

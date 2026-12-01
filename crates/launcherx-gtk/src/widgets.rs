@@ -285,17 +285,14 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     child
 }
 
-/// Cover dimensions in the grid. The column count and the window width decide
-/// them; before the first allocation a sensible fallback keeps startup cheap.
+/// Cover dimensions in the grid. `Ui` recomputes them from the available width
+/// after the first allocation; this fallback keeps startup cheap.
 pub(crate) fn cover_dims(ui: &Ui) -> (i32, i32) {
     let current = ui.tile_size.get();
     if current.0 > 0 {
         return current;
     }
-    let columns = crate::app::shared_columns(ui.state.borrow().settings.columns).max(1) as f64;
-    let available = (ui.window.width().max(640) - 200) as f64;
-    let width = ((available - (columns - 1.0) * 14.0) / columns).max(90.0);
-    (width.round() as i32, (width * 1.5).round() as i32)
+    (180, 270)
 }
 
 /// Picks an icon name, falling back when it is missing from the icon theme.

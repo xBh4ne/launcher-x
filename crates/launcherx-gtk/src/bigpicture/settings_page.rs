@@ -62,7 +62,6 @@ enum RowKey {
     OpenPreferences,
     Dynamic,
     Dim,
-    CoverScale,
     RefreshMissing,
     RefreshAll,
     Reduce,
@@ -322,7 +321,7 @@ impl SettingsPage {
                         page.update_dependencies(&bp);
                     });
                 }
-                RowKey::Dim | RowKey::CoverScale => {
+                RowKey::Dim => {
                     let Some(scale) = row.scale.as_ref() else {
                         continue;
                     };
@@ -336,25 +335,13 @@ impl SettingsPage {
                             return;
                         }
                         let Some(bp) = weak_bp.upgrade() else { return };
-                        {
-                            let mut state = bp.ui.state.borrow_mut();
-                            if key == RowKey::Dim {
-                                state.settings.big_picture_background_dim = scale.value();
-                            } else {
-                                state.settings.columns = launcherx_core::settings::clamp_columns(
-                                    scale.value().round() as u32,
-                                );
-                            }
-                        }
+                        bp.ui.state.borrow_mut().settings.big_picture_background_dim =
+                            scale.value();
                         bp.ui.schedule_save_settings();
                         if let Some(label) = value_label.as_ref() {
                             label.set_label(&scale_label(key, scale.value(), lang));
                         }
-                        if key == RowKey::Dim {
-                            bp.apply_visual_settings();
-                        } else {
-                            bp.schedule_relayout();
-                        }
+                        bp.apply_visual_settings();
                     });
                 }
                 _ => {}
@@ -399,13 +386,6 @@ impl SettingsPage {
                         i18n::tr(lang, "bp_background_dim_sub"),
                         0.2,
                         0.95,
-                    ),
-                    scale_row(
-                        RowKey::CoverScale,
-                        i18n::tr(lang, "cover_columns"),
-                        i18n::tr(lang, "cover_columns_sub"),
-                        f64::from(launcherx_core::settings::MIN_COLUMNS),
-                        f64::from(launcherx_core::settings::MAX_COLUMNS),
                     ),
                     action_row(
                         RowKey::RefreshMissing,
@@ -507,7 +487,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn refresh(&self, bp: &Rc<BigPicture>) {
-        let (auto_start, dynamic, reduce, dim, columns) = {
+        let (auto_start, dynamic, reduce, dim) = {
             let state = bp.ui.state.borrow();
             let s = &state.settings;
             (
@@ -515,7 +495,6 @@ impl SettingsPage {
                 s.big_picture_dynamic_background,
                 s.big_picture_reduce_motion,
                 s.big_picture_background_dim,
-                f64::from(s.columns),
             )
         };
         self.loading.set(true);
@@ -523,7 +502,6 @@ impl SettingsPage {
         self.set_switch(RowKey::Dynamic, dynamic);
         self.set_switch(RowKey::Reduce, reduce);
         self.set_scale(RowKey::Dim, dim);
-        self.set_scale(RowKey::CoverScale, columns);
         self.loading.set(false);
         self.set_controller_status(&bp.controller_status());
         self.update_dependencies(bp);
@@ -685,7 +663,7 @@ impl SettingsPage {
                     Direction::Up => self.focus_row(index.saturating_sub(1)),
                     Direction::Down => self.focus_row((index + 1).min(rows.len() - 1)),
                     Direction::Left => {
-                        if matches!(rows[index].key, RowKey::Dim | RowKey::CoverScale) {
+                        if matches!(rows[index].key, RowKey::Dim) {
                             self.adjust_scale(rows[index].key, -1);
                         } else {
                             self.focus_category();
@@ -694,7 +672,7 @@ impl SettingsPage {
                     Direction::Right => {
                         // Sliders use the horizontal axis for their value; the
                         // other rows have nothing to the right of them.
-                        if matches!(rows[index].key, RowKey::Dim | RowKey::CoverScale) {
+                        if matches!(rows[index].key, RowKey::Dim) {
                             self.adjust_scale(rows[index].key, 1);
                         }
                     }
@@ -1037,17 +1015,8 @@ fn status_row(key: RowKey, title: &str, subtitle: &str) -> SettingRow {
     }
 }
 
-fn scale_label(key: RowKey, value: f64, lang: Lang) -> String {
-    if key == RowKey::Dim {
-        format!("{}%", (value * 100.0).round() as i32)
-    } else {
-        let columns = value.round() as i32;
-        if lang == Lang::It {
-            format!("{columns} per riga")
-        } else {
-            format!("{columns} per row")
-        }
-    }
+fn scale_label(_key: RowKey, value: f64, _lang: Lang) -> String {
+    format!("{}%", (value * 100.0).round() as i32)
 }
 
 fn controller_legend(lang: Lang) -> gtk::Widget {
@@ -1102,6 +1071,6 @@ mod tests {
     #[test]
     fn scale_labels_are_localised_without_new_settings() {
         assert_eq!(scale_label(RowKey::Dim, 0.7, Lang::En), "70%");
-        assert!(scale_label(RowKey::CoverScale, 5.0, Lang::It).contains("5 per riga"));
+        assert_eq!(scale_label(RowKey::Dim, 0.5, Lang::It), "50%");
     }
 }

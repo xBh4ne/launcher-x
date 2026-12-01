@@ -164,11 +164,13 @@ accounts, no logins, no game installation/update management.
   file reached the library card. Settings and library writes
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
-- The desktop has a single Cartridges-style grid view: no list mode and no
-  view switch. The column count is the only size preference and is shared with
-  Big Picture; the desktop FlowBox keeps exactly that many columns and each
-  tile is sized from the live grid width, so covers fill the row while keeping
-  2:3. Window resizes are debounced and only resize tiles in place. Saving a game or
+- The desktop has a single Cartridges-style grid view: no list mode, no view
+  switch and no size slider. The cover size is a fixed developer choice
+  (180x270 at 1x) and the FlowBox wraps as many as fit; tiles are then sized
+  from the live width so each row ends flush while keeping 2:3. Never pin
+  `min_children_per_line` to the visible column count: the FlowBox minimum
+  width would stop the window from shrinking. Window resizes are debounced and
+  only resize tiles in place. Saving a game or
   downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use the FlowBox filter/sort on persistent widgets
@@ -302,8 +304,8 @@ accounts, no logins, no game installation/update management.
   Home-only and Detail uses the hero. Buttons, chips, the search field, the nav pill and the
   Play pill are flat, fully rounded pills tinted by those roles (no glass
   gradients or inset highlights). Library/Search covers are sized to
-  fill the content axis exactly (column count from the shared setting, then the
-  covers stretch to both edges; the leftover pixels go after the
+  fill the content axis exactly (column count from the fixed preferred cover
+  width, then the covers stretch to both edges; the leftover pixels go after the
   last card of each row so the grid always ends flush right), and a selected
   grid card never resizes, so the surrounding covers cannot move; only its ring
   and title panel change. The grid keeps a `GRID_BLEED` gutter for that ring
