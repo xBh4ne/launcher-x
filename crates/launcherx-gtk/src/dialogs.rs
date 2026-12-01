@@ -2233,6 +2233,39 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&animated_switch);
 
+    // Base cover width for the desktop grid. Big Picture keeps its own sizing.
+    let size_labels = [
+        i18n::tr(lang, "size_small"),
+        i18n::tr(lang, "size_medium"),
+        i18n::tr(lang, "size_large"),
+    ];
+    let size_model = gtk::StringList::new(&size_labels);
+    let size_row = adw::ComboRow::builder()
+        .title(i18n::tr(lang, "cover_size"))
+        .subtitle(i18n::tr(lang, "cover_size_sub"))
+        .model(&size_model)
+        .selected(match settings.cover_size {
+            launcherx_core::settings::CoverSize::Small => 0,
+            launcherx_core::settings::CoverSize::Medium => 1,
+            launcherx_core::settings::CoverSize::Large => 2,
+        })
+        .build();
+    {
+        let ui = ui.clone();
+        size_row.connect_selected_notify(move |row| {
+            use launcherx_core::settings::CoverSize;
+            let size = match row.selected() {
+                0 => CoverSize::Small,
+                2 => CoverSize::Large,
+                _ => CoverSize::Medium,
+            };
+            ui.state.borrow_mut().settings.cover_size = size;
+            persist(&ui);
+            ui.apply_cover_size();
+        });
+    }
+    cover_group.add(&size_row);
+
     // Two adjacent actions with different reach. "Missing" is the safe one;
     // "all" re-searches everything and removes covers no source can find any
     // more, which is how a disabled provider leaves the cache.

@@ -53,6 +53,40 @@ impl EpicLaunchMode {
     }
 }
 
+/// Base cover width for the three desktop presets.
+pub const COVER_SIZE_SMALL: i32 = 150;
+pub const COVER_SIZE_MEDIUM: i32 = 180;
+pub const COVER_SIZE_LARGE: i32 = 220;
+
+/// Base cover width chosen in Preferences. Only the desktop grid reads it; the
+/// size a row fills it with is still computed by the layout manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl CoverSize {
+    pub fn width(self) -> i32 {
+        match self {
+            CoverSize::Small => COVER_SIZE_SMALL,
+            CoverSize::Medium => COVER_SIZE_MEDIUM,
+            CoverSize::Large => COVER_SIZE_LARGE,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CoverSize::Small => "small",
+            CoverSize::Medium => "medium",
+            CoverSize::Large => "large",
+        }
+    }
+}
+
 /// Sidebar width limits, shared by the desktop layout and the drag handle.
 pub const SIDEBAR_MIN_WIDTH: i32 = 160;
 pub const SIDEBAR_MAX_WIDTH: i32 = 340;
@@ -95,6 +129,9 @@ pub struct Settings {
     /// Use the Steam runtime wrapper for online-fix games when available.
     pub use_steam_runtime: bool,
     pub cover_type: CoverType,
+    /// Base cover width preset for the desktop grid.
+    #[serde(default)]
+    pub cover_size: CoverSize,
     /// The desktop category sidebar is visible.
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
@@ -153,6 +190,7 @@ impl Default for Settings {
             use_steam_overlay: true,
             use_steam_runtime: true,
             cover_type: CoverType::Static,
+            cover_size: CoverSize::Medium,
             sidebar_visible: true,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             language: None,
@@ -419,6 +457,33 @@ mod tests {
         assert!(!loaded.settings.big_picture_reduce_motion);
         // An old `cover_scale` field is simply ignored now.
         assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn cover_size_presets_roundtrip() {
+        assert_eq!(CoverSize::default(), CoverSize::Medium);
+        assert_eq!(CoverSize::Small.width(), COVER_SIZE_SMALL);
+        assert_eq!(CoverSize::Medium.width(), COVER_SIZE_MEDIUM);
+        assert_eq!(CoverSize::Large.width(), COVER_SIZE_LARGE);
+        assert!(CoverSize::Small.width() < CoverSize::Medium.width());
+        assert!(CoverSize::Medium.width() < CoverSize::Large.width());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let settings = Settings {
+            cover_size: CoverSize::Large,
+            ..Default::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        assert_eq!(load_settings(&path).settings.cover_size, CoverSize::Large);
+
+        // Old configurations without the field fall back to Medium.
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, r#"{"language":"en"}"#).unwrap();
+        assert_eq!(
+            load_settings(&legacy).settings.cover_size,
+            CoverSize::Medium
+        );
     }
 
     #[test]

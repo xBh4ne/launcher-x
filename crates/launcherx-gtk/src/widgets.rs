@@ -282,9 +282,10 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
 /// Thumbnail size requested for grid covers.
 ///
 /// Cards are never wider than the minimum plus one gap, so a single size covers
-/// every resize: GTK scales the texture down and the worker is never asked for
-/// a new decode while the window moves.
-pub(crate) const COVER_THUMB: (i32, i32) = (200, 300);
+/// every resize, and also the largest desktop preset (220 px plus its gap):
+/// GTK scales the texture down and the worker is never asked for a new decode
+/// while the window moves.
+pub(crate) const COVER_THUMB: (i32, i32) = (240, 360);
 
 pub(crate) fn cover_dims(_ui: &Ui) -> (i32, i32) {
     COVER_THUMB

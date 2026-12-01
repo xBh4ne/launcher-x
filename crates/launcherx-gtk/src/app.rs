@@ -461,6 +461,7 @@ pub fn activate(
     grid.set_margin_start(16);
     grid.set_margin_end(16);
     grid.add_css_class("card-grid");
+    grid.set_min_width(state.settings.cover_size.width());
     let scrolled = gtk::ScrolledWindow::builder()
         .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1224,6 +1225,13 @@ impl Ui {
             }
         }
         *self.view.borrow_mut() = view;
+    }
+
+    /// Applies the desktop cover preset. The grid lays itself out again in the
+    /// same allocation pass, so the gap rule never changes.
+    pub fn apply_cover_size(self: &Rc<Self>) {
+        let width = self.state.borrow().settings.cover_size.width();
+        self.grid.set_min_width(width);
     }
 
     /// Visible game ids in display order, computed once per rebuild.

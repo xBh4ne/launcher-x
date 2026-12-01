@@ -223,6 +223,20 @@ impl CardGrid {
         child.as_ref().unparent();
     }
 
+    /// Base card width, from the desktop preset. The layout recalculates at
+    /// the next allocation; no timer involved.
+    pub(crate) fn set_min_width(&self, width: i32) {
+        let width = width.clamp(120, 320);
+        if let Some(layout) = self.layout_manager().and_downcast::<GridLayoutObj>() {
+            let imp = layout.imp();
+            if imp.min_width.get() != width {
+                imp.min_width.set(width);
+                // The minimum changes the measure, not just the placement.
+                self.queue_resize();
+            }
+        }
+    }
+
     /// Columns at the current allocation. Index based navigation uses it
     /// instead of widget coordinates.
     #[allow(dead_code)]

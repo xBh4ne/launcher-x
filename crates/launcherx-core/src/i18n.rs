@@ -418,6 +418,28 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Close",
             It => "Chiudi",
         },
+        "cover_size" => match lang {
+            En => "Cover size",
+            It => "Dimensione copertina",
+        },
+        "cover_size_sub" => match lang {
+            En => "Base width of the desktop grid. Cards still stretch to fill each row.",
+            It => {
+                "Larghezza base della griglia desktop. Le card si adattano comunque a riempire la riga."
+            }
+        },
+        "size_small" => match lang {
+            En => "Small",
+            It => "Piccolo",
+        },
+        "size_medium" => match lang {
+            En => "Medium",
+            It => "Medio",
+        },
+        "size_large" => match lang {
+            En => "Large",
+            It => "Grande",
+        },
         "cover_refresh_title" => match lang {
             En => "Cover refresh",
             It => "Aggiornamento copertine",
