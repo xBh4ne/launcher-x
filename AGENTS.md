@@ -79,8 +79,8 @@ accounts, no logins, no game installation/update management.
   - `crates/launcherx-core`: no GTK dependency. Handles VDF parsing, Steam/Epic/
     local discovery, executable detection, online-fix detection and overrides,
     Proton discovery, launch planning, settings/library persistence, cover
-    providers (SteamGridDB, IGDB, RAWG, LaunchBox, TheGamesDB, ScreenScraper,
-    MobyGames), the cover source cache and winetricks component installation.
+    providers (SteamGridDB, Steam and the internal others), the cover source
+    cache and winetricks component installation.
   - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
@@ -165,7 +165,10 @@ accounts, no logins, no game installation/update management.
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
 - The desktop has a single Cartridges-style grid view: no list mode and no
-  view switch. A Preferences slider scales the covers. Saving a game or
+  view switch. The column count is the only size preference and is shared with
+  Big Picture; the desktop FlowBox keeps exactly that many columns and each
+  tile is sized from the live grid width, so covers fill the row while keeping
+  2:3. Window resizes are debounced and only resize tiles in place. Saving a game or
   downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
   Category/search changes use the FlowBox filter/sort on persistent widgets
@@ -191,9 +194,9 @@ accounts, no logins, no game installation/update management.
   stored static and animated files and clears `game.cover`. That is how a
   disabled provider leaves the cache; a network error or a failed download
   must never delete working art, and manual covers are always skipped.
-- Covers come from four configurable providers tried in priority order with
-  automatic fallback (SteamGridDB → IGDB → TheGamesDB → Steam). These are the
-  only sources exposed in Preferences; all provide portrait artwork suitable
+- Covers come from two configurable providers tried in priority order with
+  automatic fallback (SteamGridDB → Steam). These are the only sources exposed
+  in Preferences; all provide portrait artwork suitable
   for the 2:3 grid. Steam is keyless by design and sits last: it queries the
   public storefront search, matches local and Epic titles by name, uses the
   game's own app id for Steam imports, and validates each candidate with
@@ -202,8 +205,9 @@ accounts, no logins, no game installation/update management.
   and other recent apps only publish the latter, which made them look absent. It is
   what makes covers work for a user who configured nothing, so never make it
   require credentials. HTTP uses process-wide `ureq` agents so connections are
-  reused across provider queries and downloads. RAWG, LaunchBox, ScreenScraper
-  and MobyGames are no longer selectable and are stripped from saved settings.
+  reused across provider queries and downloads. RAWG, LaunchBox, ScreenScraper,
+  MobyGames, IGDB and TheGamesDB are no longer selectable and are stripped from
+  saved settings.
   Credentials stay in the private config; the source of each cover is recorded
   in `cover_sources.json` along with the last outcome (kept in memory with a
   hash index during an update and reloaded only when another writer changes
@@ -218,7 +222,7 @@ accounts, no logins, no game installation/update management.
   are refreshed after every scan and folder change.
   Queries progress from the exact title to normalized, subtitle/edition-trimmed,
   franchise-prefix and Roman/Arabic variants; every result is validated with a
-  similarity score so a sequel or remaster cannot be picked by mistake. IGDB caches its Twitch token in memory.
+  similarity score so a sequel or remaster cannot be picked by mistake.
   Missing results use a short negative cache that explicit refresh/retry always
   bypasses; errors are never cached as "not found". The GTK update runs on a
   worker thread and reports processed/found/not-found/error counters, the
@@ -298,8 +302,8 @@ accounts, no logins, no game installation/update management.
   Home-only and Detail uses the hero. Buttons, chips, the search field, the nav pill and the
   Play pill are flat, fully rounded pills tinted by those roles (no glass
   gradients or inset highlights). Library/Search covers are sized to
-  fill the content axis exactly (column count from the preferred cover size,
-  then the covers stretch to both edges; the leftover pixels go after the
+  fill the content axis exactly (column count from the shared setting, then the
+  covers stretch to both edges; the leftover pixels go after the
   last card of each row so the grid always ends flush right), and a selected
   grid card never resizes, so the surrounding covers cannot move; only its ring
   and title panel change. The grid keeps a `GRID_BLEED` gutter for that ring
@@ -451,6 +455,12 @@ accounts, no logins, no game installation/update management.
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.
+- The Big Picture exit confirmation is a small modal `adw::Window` with two
+  ordinary buttons, not an `adw::AlertDialog`: pad input drives its focus and
+  activation directly (`bigpicture/exit_confirm.rs`). Leaving Big Picture
+  restores the exact desktop geometry and maximized state once the fullscreen
+  transition settles, because `unfullscreen()` alone leaves the window at the
+  monitor size on some compositors.
 - Big Picture launches are console-style: a full-page overlay (themed scrim,
   cover, title logo or name, localized "Launching <game>…", spinner and a
   Cancel action) fades in, then the window is unmapped once the game is

@@ -15,6 +15,7 @@
 mod browser;
 mod cards;
 mod detail;
+mod exit_confirm;
 mod home;
 mod launch;
 mod layers;
@@ -112,17 +113,20 @@ pub(crate) struct BpSize {
 }
 
 impl BpSize {
-    fn compute(window_width: i32, window_height: i32, cover_scale: f64) -> Self {
+    fn compute(window_width: i32, window_height: i32, columns: u32) -> Self {
         let width = if window_width > 0 { window_width } else { 1920 };
         let height = if window_height > 0 {
             window_height
         } else {
             1080
         };
-        let scale = (width as f64 / 1920.0).clamp(0.85, 2.0) * cover_scale.clamp(0.7, 1.5);
-        // Only the width is a preference: heights follow the 2:3 cover ratio
-        // after the grid has fitted itself to the content axis.
-        let grid_w = (198.0 * scale).round() as i32;
+        let scale = (width as f64 / 1920.0).clamp(0.85, 2.0);
+        // The column count is the preference. `grid_w` is the cover width it
+        // implies on this screen and is used as a relayout guard; the browser
+        // derives the exact size from the content axis.
+        let columns = crate::app::shared_columns(columns) as f64;
+        let content = (width as f64 * 0.84).max(320.0);
+        let grid_w = (content / columns).round() as i32;
         let home_scale = scale.min(2.0);
         let home_w = (225.0 * home_scale).round() as i32;
         // The rail and the hero column share the viewport height with the top
@@ -260,6 +264,7 @@ pub(crate) struct BigPicture {
     pub(crate) detail: Detail,
     pub(crate) settings: Rc<SettingsPage>,
 
+    exit_confirm: exit_confirm::ExitConfirm,
     launch_overlay: LaunchOverlay,
     search: Rc<SearchOverlay>,
     search_open: Cell<bool>,
@@ -311,6 +316,8 @@ pub(crate) struct BigPicture {
     guard_tick: RefCell<Option<glib::SourceId>>,
     last_width: Cell<i32>,
     was_fullscreen: Cell<bool>,
+    was_maximized: Cell<bool>,
+    restore_size: Cell<(i32, i32)>,
     color_scheme_before: Cell<adw::ColorScheme>,
 }
 
@@ -369,7 +376,7 @@ impl BigPicture {
         let size = BpSize::compute(
             width,
             ui.window.height(),
-            ui.state.borrow().settings.big_picture_cover_scale,
+            ui.state.borrow().settings.columns,
         );
         let lang = ui.lang();
 
@@ -456,6 +463,7 @@ impl BigPicture {
         let browser = Browser::new(lang);
         let detail = Detail::new(lang);
         let settings = Rc::new(SettingsPage::new(lang));
+        let exit_confirm = exit_confirm::ExitConfirm::new(lang, &ui.window);
         let launch_overlay = LaunchOverlay::new(lang);
         let search = Rc::new(SearchOverlay::new(lang));
 
@@ -595,6 +603,7 @@ impl BigPicture {
             browser,
             detail,
             settings,
+            exit_confirm,
             launch_overlay,
             search,
             search_open: Cell::new(false),
@@ -631,6 +640,8 @@ impl BigPicture {
             guard_tick: RefCell::new(None),
             last_width: Cell::new(width),
             was_fullscreen: Cell::new(false),
+            was_maximized: Cell::new(false),
+            restore_size: Cell::new((1120, 780)),
             color_scheme_before: Cell::new(adw::ColorScheme::Default),
         });
         crate::cursors::apply_tree(&bp.root);
@@ -683,6 +694,20 @@ impl BigPicture {
                 }
             });
         }
+
+        let weak = Rc::downgrade(self);
+        self.exit_confirm.cancel_button().connect_clicked(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.exit_confirm.hide();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.exit_confirm.exit_button().connect_clicked(move |_| {
+            if let Some(bp) = weak.upgrade() {
+                bp.exit_confirm.hide();
+                bp.deactivate();
+            }
+        });
 
         let weak = Rc::downgrade(self);
         self.launch_overlay
@@ -1136,6 +1161,9 @@ impl BigPicture {
     fn activate(self: &Rc<Self>) {
         let ui = self.ui.clone();
         self.was_fullscreen.set(ui.window.is_fullscreen());
+        self.was_maximized.set(ui.window.is_maximized());
+        self.restore_size
+            .set((ui.window.width().max(1), ui.window.height().max(1)));
         let style = adw::StyleManager::default();
         self.color_scheme_before.set(style.color_scheme());
         style.set_color_scheme(adw::ColorScheme::ForceDark);
@@ -1192,9 +1220,25 @@ impl BigPicture {
         *self.bg_game.borrow_mut() = None;
         *self.hero_game.borrow_mut() = None;
         *self.home_blur_game.borrow_mut() = None;
+        self.exit_confirm.hide();
         self.ui.app_stack.set_visible_child_name("desktop");
         if !self.was_fullscreen.get() {
+            // `unfullscreen()` alone leaves the window at the monitor size on
+            // some compositors and the desktop comes back enlarged and
+            // impossible to restore. Put back the exact previous state once
+            // the fullscreen transition has settled.
             self.ui.window.unfullscreen();
+            let window = self.ui.window.clone();
+            let maximized = self.was_maximized.get();
+            let (width, height) = self.restore_size.get();
+            glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                if maximized {
+                    window.maximize();
+                } else {
+                    window.unmaximize();
+                    window.set_default_size(width, height);
+                }
+            });
         }
         adw::StyleManager::default().set_color_scheme(self.color_scheme_before.get());
         // The desktop was intentionally left unbuilt while Big Picture was
@@ -1356,6 +1400,21 @@ impl BigPicture {
             return;
         }
         self.root.add_css_class("bp-controller-input");
+        if self.exit_confirm.is_visible() {
+            match event {
+                PadEvent::Direction { pressed: true, .. } => self.exit_confirm.navigate(),
+                PadEvent::Button {
+                    button: Button::South,
+                    pressed: true,
+                } => self.exit_confirm.activate(),
+                PadEvent::Button {
+                    button: Button::East | Button::Back,
+                    pressed: true,
+                } => self.exit_confirm.back(),
+                _ => {}
+            }
+            return;
+        }
         if self.search_open.get() {
             match event {
                 PadEvent::Direction {
@@ -1885,32 +1944,12 @@ impl BigPicture {
     fn show_exit_confirmation(self: &Rc<Self>) {
         tracing::debug!("Big Picture exit confirmation requested");
         let lang = self.lang();
-        let running = self.ui.has_running_game();
         let mut body = i18n::tr(lang, "bp_exit_confirm_body").to_string();
-        if running {
+        if self.ui.has_running_game() {
             body.push('\n');
             body.push_str(i18n::tr(lang, "bp_exit_running"));
         }
-        let dialog = adw::AlertDialog::builder()
-            .heading(i18n::tr(lang, "bp_exit_confirm_title"))
-            .body(&body)
-            .default_response("cancel")
-            .close_response("cancel")
-            .build();
-        dialog.add_response("cancel", i18n::tr(lang, "cancel"));
-        dialog.add_response("exit", i18n::tr(lang, "exit_big_picture"));
-        dialog.set_response_appearance("cancel", adw::ResponseAppearance::Suggested);
-        dialog.set_response_appearance("exit", adw::ResponseAppearance::Destructive);
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if response == "exit"
-                && let Some(bp) = weak.upgrade()
-            {
-                bp.deactivate();
-            }
-        });
-        crate::cursors::apply_on_map(&dialog);
-        dialog.present(Some(&self.ui.window));
+        self.exit_confirm.show(&body);
     }
 
     fn update_nav(self: &Rc<Self>) {
@@ -2005,8 +2044,8 @@ impl BigPicture {
         // The Detail cover is capped by the viewport height, which can change
         // independently of the width-based metrics below.
         self.detail.layout_changed(self);
-        let cover_scale = self.ui.state.borrow().settings.big_picture_cover_scale;
-        let size = BpSize::compute(width, self.ui.window.height(), cover_scale);
+        let columns = self.ui.state.borrow().settings.columns;
+        let size = BpSize::compute(width, self.ui.window.height(), columns);
         self.last_width.set(width);
         // One content axis for the top bar, Home, Library, Detail and Settings.
         // It follows the window width even when the card metrics do not change.

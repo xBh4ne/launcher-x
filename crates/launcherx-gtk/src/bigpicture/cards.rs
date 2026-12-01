@@ -99,6 +99,7 @@ pub(crate) struct Card {
     last_status: Cell<GameStatus>,
     status_fade: RefCell<Option<adw::TimedAnimation>>,
     bound_key: RefCell<Option<(String, i32, i32)>>,
+    placeholder_icon: gtk::Image,
 }
 
 impl Card {
@@ -139,6 +140,7 @@ impl Card {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
+        let placeholder_icon = placeholder_icon.clone();
 
         let status = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -232,6 +234,7 @@ impl Card {
             last_status: Cell::new(GameStatus::Idle),
             status_fade: RefCell::new(None),
             bound_key: RefCell::new(None),
+            placeholder_icon,
         });
         card.button.add_css_class("bp-grid-card");
         card.connect(bp);
@@ -565,6 +568,8 @@ impl Card {
         let full = (TITLE_HEIGHT * width as f64 / TITLE_REFERENCE_WIDTH)
             .round()
             .clamp(64.0, 320.0);
+        self.placeholder_icon
+            .set_pixel_size((width.min(height) / 4).clamp(24, 96));
         self.title_height.set(full);
         self.title_view.set_size_request(slot_w, full as i32);
         self.slot
@@ -621,6 +626,7 @@ pub(crate) struct IconCard {
     asset_icon: RefCell<Option<std::path::PathBuf>>,
     loaded: Cell<bool>,
     bound_key: RefCell<Option<(String, i32)>>,
+    placeholder_icon: gtk::Image,
 }
 
 impl IconCard {
@@ -660,6 +666,7 @@ impl IconCard {
             .vexpand(true)
             .build();
         placeholder.append(&placeholder_icon);
+        let placeholder_icon = placeholder_icon.clone();
         // The outline belongs to the cover itself, never to the slot/container:
         // any reserved title height or extra allocation must stay outside it.
         RingStyle::new(&picture);
@@ -686,6 +693,7 @@ impl IconCard {
             asset_icon: RefCell::new(None),
             loaded: Cell::new(false),
             bound_key: RefCell::new(None),
+            placeholder_icon,
         });
         card.connect(bp);
         card
@@ -966,6 +974,8 @@ impl IconCard {
         self.scale.set(scale);
         let size = (self.base_size.get() as f64 * scale).round().max(1.0) as i32;
         self.slot_size.set(size);
+        self.placeholder_icon
+            .set_pixel_size((size / 4).clamp(24, 96));
         // The card footprint follows the artwork exactly: unselected cards are
         // 1x, the selected one is 2x, and the Box reflows the row on every
         // animation frame instead of reserving 2x gaps for everyone.

@@ -48,6 +48,9 @@ struct Args {
     /// Print the Steam hero, logo and icon URLs for a title and exit.
     #[arg(long, value_name = "TITLE")]
     check_artwork: Option<String>,
+    /// Print whether the bundled icons resolve in the current theme and exit.
+    #[arg(long)]
+    check_icons: bool,
     /// Restrict --check-covers to one provider (igdb, rawg, steamgriddb, ...).
     #[arg(long, value_name = "PROVIDER")]
     provider: Option<String>,
@@ -78,6 +81,10 @@ fn main() {
     }
     if let Some(title) = &args.check_artwork {
         check_artwork(title);
+        return;
+    }
+    if args.check_icons {
+        check_icons();
         return;
     }
 
@@ -275,6 +282,40 @@ fn check_covers(title: &str, provider: Option<&str>) {
                 if result.has_errors() { "yes" } else { "no" }
             );
         }
+    }
+}
+
+fn check_icons() {
+    // The icon theme needs a display; an offscreen one is enough for lookup.
+    let _ = gtk::init();
+    app::register_icon_paths();
+    let Some(display) = gtk::gdk::Display::default() else {
+        println!("No display available");
+        return;
+    };
+    let theme = gtk::IconTheme::for_display(&display);
+    for name in [
+        "epic-symbolic",
+        "steam-symbolic",
+        "space-symbolic",
+        "applications-games-symbolic",
+        "input-gaming-symbolic",
+    ] {
+        let found = theme.has_icon(name);
+        let paintable = theme.lookup_icon(
+            name,
+            &[],
+            32,
+            1,
+            gtk::TextDirection::Ltr,
+            gtk::IconLookupFlags::empty(),
+        );
+        let file = paintable
+            .file()
+            .and_then(|file| file.path())
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "no file".to_string());
+        println!("{name}: found={found} file={file}");
     }
 }
 

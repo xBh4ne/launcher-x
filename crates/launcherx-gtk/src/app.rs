@@ -77,6 +77,7 @@ struct TrackedGame {
 pub(crate) struct TileHandle {
     pub(crate) child: gtk::FlowBoxChild,
     pub(crate) picture: gtk::Picture,
+    pub(crate) placeholder: gtk::Image,
     pub(crate) name: gtk::Label,
     pub(crate) status_overlay: gtk::Overlay,
     pub(crate) status_label: gtk::Label,
@@ -221,6 +222,9 @@ pub struct Ui {
     pub picker_previews: RefCell<std::collections::HashMap<String, PickerPreview>>,
     pub tx: jobs::Sender,
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
+    /// Current cover size in the desktop grid, derived from the column count.
+    pub(crate) tile_size: Cell<(i32, i32)>,
+    tile_relayout: RefCell<Option<glib::SourceId>>,
     rx: RefCell<Option<jobs::Receiver>>,
     /// Cancels the job-channel async watch when the UI is dropped.
     job_watch: RefCell<Option<crate::wakeup::Watch>>,
@@ -448,12 +452,13 @@ pub fn activate(
         .build();
     sidebar_handle.set_cursor_from_name(Some("col-resize"));
 
+    let columns = settings::clamp_columns(state.settings.columns);
     let flow = gtk::FlowBox::builder()
         .valign(gtk::Align::Start)
         .hexpand(true)
         .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(20)
+        .min_children_per_line(columns)
+        .max_children_per_line(columns)
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["no-hover"])
         .column_spacing(14)
@@ -626,6 +631,8 @@ pub fn activate(
         picker_previews: RefCell::new(std::collections::HashMap::new()),
         tx,
         tiles: RefCell::new(HashMap::new()),
+        tile_size: Cell::new((0, 0)),
+        tile_relayout: RefCell::new(None),
         rx: RefCell::new(Some(rx)),
         job_watch: RefCell::new(None),
         view: RefCell::new(HashMap::new()),
@@ -917,22 +924,69 @@ impl Ui {
     }
 
     /// Recreates every tile so size and layout changes take effect.
-    pub fn rebuild_tiles(self: &Rc<Self>) {
+    /// Recomputes the cover size from the column count and the grid width.
+    /// Tiles are resized in place, never recreated, so covers keep playing.
+    fn compute_tile_dims(&self) -> (i32, i32) {
+        const GAP: f64 = 14.0;
+        let columns = settings::clamp_columns(self.state.borrow().settings.columns).max(1) as f64;
+        let allocated = self.flow.width();
+        let available = if allocated > 0 {
+            allocated as f64
+        } else {
+            (self.window.width().max(640) - 200) as f64
+        };
+        let width = ((available - (columns - 1.0) * GAP) / columns).max(90.0);
+        (width.round() as i32, (width * 1.5).round() as i32)
+    }
+
+    fn schedule_tile_relayout(self: &Rc<Self>) {
+        if let Some(id) = self.tile_relayout.borrow_mut().take() {
+            id.remove();
+        }
+        let ui = self.clone();
+        let id = glib::timeout_add_local_once(Duration::from_millis(140), move || {
+            ui.tile_relayout.borrow_mut().take();
+            ui.relayout_tiles(true);
+        });
+        *self.tile_relayout.borrow_mut() = Some(id);
+    }
+
+    /// Resizes every tile and reloads its thumbnail at the new size.
+    /// `force` also applies when the dimensions did not change, which is what
+    /// a column change needs after the FlowBox was reconfigured.
+    pub fn relayout_tiles(self: &Rc<Self>, force: bool) {
+        let dims = self.compute_tile_dims();
+        if !force && dims == self.tile_size.get() {
+            return;
+        }
+        self.tile_size.set(dims);
+        let columns = settings::clamp_columns(self.state.borrow().settings.columns);
+        if self.flow.min_children_per_line() != columns
+            || self.flow.max_children_per_line() != columns
         {
-            // Tiles are recreated at a new size: the old animation frames are
-            // useless and would otherwise keep the useful cache from fitting.
-            let cache = self.anim_cache_dir.clone();
-            let (width, height) = cover_dims(self);
-            let scale = self.thumb_scale();
-            std::thread::spawn(move || {
-                animated::prune_animation_cache(&cache, Some((width * scale, height * scale)));
-            });
+            self.flow.set_min_children_per_line(columns);
+            self.flow.set_max_children_per_line(columns);
         }
-        for (_, tile) in self.tiles.borrow_mut().drain() {
-            tile.generation.fetch_add(1, Ordering::SeqCst);
-            self.flow.remove(&tile.child);
+        let (width, height) = dims;
+        let ids: Vec<String> = self.tiles.borrow().keys().cloned().collect();
+        {
+            let tiles = self.tiles.borrow();
+            for tile in tiles.values() {
+                tile.picture.set_size_request(width, height);
+                tile.placeholder.set_size_request(width, height);
+                tile.placeholder
+                    .set_pixel_size((width.min(height) / 3).clamp(28, 96));
+            }
         }
-        self.rebuild();
+        for id in ids {
+            self.reload_cover_tile(&id);
+        }
+    }
+
+    /// Applies a new column count from Preferences immediately.
+    pub fn apply_columns(self: &Rc<Self>) {
+        self.tile_size.set((0, 0));
+        self.relayout_tiles(true);
     }
 
     /// One-way sync of `launcher-x-*.desktop` entries for local games.
@@ -1006,6 +1060,15 @@ impl Ui {
                 *debounce.borrow_mut() = Some(id);
             })
         };
+        // The grid keeps an exact column count, so the cover size follows the
+        // width of the scroller. Debounced: dragging the window edge fires
+        // many allocations.
+        {
+            let ui = self.clone();
+            self.flow.connect_notify_local(Some("width"), move |_, _| {
+                ui.schedule_tile_relayout();
+            });
+        }
         {
             let schedule = schedule_retune.clone();
             self.grid_scroller
@@ -3266,9 +3329,14 @@ fn install_css() {
     }
 }
 
+/// Column count shared by the desktop grid and the Big Picture library.
+pub(crate) fn shared_columns(columns: u32) -> u32 {
+    settings::clamp_columns(columns)
+}
+
 /// Makes icons shipped inside the AppImage (or the source checkout) discoverable
 /// by the icon theme.
-fn register_icon_paths() {
+pub(crate) fn register_icon_paths() {
     let Some(display) = gtk::gdk::Display::default() else {
         return;
     };

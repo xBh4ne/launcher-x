@@ -89,13 +89,7 @@ impl ProviderConfig {
             // The portrait sources that give the best quality/coverage for a
             // 2:3 grid, plus keyless Steam. The others remain available but
             // disabled.
-            enabled: matches!(
-                kind,
-                ProviderKind::SteamGridDb
-                    | ProviderKind::Igdb
-                    | ProviderKind::TheGamesDb
-                    | ProviderKind::Steam
-            ),
+            enabled: matches!(kind, ProviderKind::SteamGridDb | ProviderKind::Steam),
             api_key: String::new(),
             client_id: String::new(),
             client_secret: String::new(),
@@ -134,12 +128,10 @@ impl Default for ProviderConfig {
 /// Providers exposed by the application. The other integrations remain in the
 /// codebase as optional internals, but are not selectable and are removed from
 /// saved settings.
-pub const SUPPORTED_PROVIDERS: [ProviderKind; 4] = [
+pub const SUPPORTED_PROVIDERS: [ProviderKind; 2] = [
     ProviderKind::SteamGridDb,
-    ProviderKind::Igdb,
-    ProviderKind::TheGamesDb,
-    // Last by design: it always works, so it is the safety net for users who
-    // configured nothing.
+    // Keyless by design: it always works, so it is the safety net for users
+    // who configured nothing.
     ProviderKind::Steam,
 ];
 
@@ -2124,14 +2116,12 @@ mod tests {
     #[test]
     fn default_order_ends_with_keyless_steam() {
         let configs = default_configs();
-        assert_eq!(configs.len(), 4);
+        assert_eq!(configs.len(), 2);
         assert_eq!(configs[0].kind, ProviderKind::SteamGridDb);
-        assert_eq!(configs[1].kind, ProviderKind::Igdb);
-        assert_eq!(configs[2].kind, ProviderKind::TheGamesDb);
-        assert_eq!(configs[3].kind, ProviderKind::Steam);
+        assert_eq!(configs[1].kind, ProviderKind::Steam);
         assert!(configs.iter().all(|config| config.enabled));
         // Steam must work for a user who configured nothing.
-        assert!(configs[3].has_credentials());
+        assert!(configs[1].has_credentials());
         assert!(!ProviderKind::Steam.needs_key());
         assert!(ProviderKind::SteamGridDb.needs_key());
     }
@@ -2248,39 +2238,38 @@ mod tests {
         let mut configs = default_configs();
         assert!(reorder_provider(
             &mut configs,
-            ProviderKind::Igdb,
-            ProviderKind::TheGamesDb
+            ProviderKind::Steam,
+            ProviderKind::SteamGridDb
         ));
-        assert_eq!(configs.len(), 4);
-        assert_eq!(configs[1].kind, ProviderKind::TheGamesDb);
-        assert_eq!(configs[2].kind, ProviderKind::Igdb);
-        assert_eq!(configs[3].kind, ProviderKind::Steam);
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0].kind, ProviderKind::Steam);
+        assert_eq!(configs[1].kind, ProviderKind::SteamGridDb);
 
         assert!(reorder_provider(
             &mut configs,
-            ProviderKind::Igdb,
+            ProviderKind::Steam,
             ProviderKind::SteamGridDb
         ));
-        assert_eq!(configs.len(), 4);
-        assert_eq!(configs.first().unwrap().kind, ProviderKind::Igdb);
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs.first().unwrap().kind, ProviderKind::SteamGridDb);
 
         for _ in 0..10 {
             assert!(reorder_provider(
                 &mut configs,
-                ProviderKind::TheGamesDb,
-                ProviderKind::Igdb
+                ProviderKind::Steam,
+                ProviderKind::SteamGridDb
             ));
             assert!(reorder_provider(
                 &mut configs,
-                ProviderKind::Igdb,
-                ProviderKind::TheGamesDb
+                ProviderKind::SteamGridDb,
+                ProviderKind::Steam
             ));
         }
         let mut kinds: Vec<_> = configs.iter().map(|config| config.kind).collect();
         kinds.sort_by_key(|kind| format!("{kind:?}"));
         kinds.dedup();
-        assert_eq!(kinds.len(), 4);
-        assert_eq!(configs.len(), 4);
+        assert_eq!(kinds.len(), 2);
+        assert_eq!(configs.len(), 2);
     }
 
     #[test]

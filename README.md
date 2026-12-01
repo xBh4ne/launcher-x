@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0-brightgreen?style=flat-square" alt="Download 1.0"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.1-brightgreen?style=flat-square" alt="Download 1.0.1"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -66,7 +66,7 @@ path.
 <p align="center">
   <img src="docs/screenshots/big-picture-settings.jpg" width="49%" alt="Big Picture Settings">
   <br>
-  <sub><b>Settings</b>: dynamic background, dimming, cover size and motion</sub>
+  <sub><b>Settings</b>: dynamic background, dimming, columns and motion</sub>
 </p>
 
 ## Features
@@ -105,8 +105,8 @@ path.
   launch. The Steam overlay is enabled with `LD_PRELOAD` +
   `SteamOverlayGameId`, the Steam Linux Runtime is used when available, and
   games without a fix keep their normal launch mode.
-- **Covers** from SteamGridDB, IGDB, TheGamesDB and Steam itself, tried in the
-  configured order with automatic fallback. Steam needs no account and no API
+- **Covers** from SteamGridDB and Steam itself, tried in the configured order
+  with automatic fallback. Steam needs no account and no API
   key: it uses the public storefront database and matches local and Epic games
   by title, so a fresh install gets covers for the whole library immediately. The manual picker queries all enabled sources
   in parallel and shows each result with its preview, source and resolution as
@@ -120,10 +120,11 @@ path.
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
-- **Desktop grid.** The number of columns follows the cover size and the
-  window width. Tiles show only the game name, scroll long titles on hover,
+- **Desktop grid.** The column count is a preference: covers grow or shrink to
+  fill the width while keeping the 2:3 ratio, and the same count drives the Big
+  Picture library. Tiles show only the game name, scroll long titles on hover,
   fade in a play icon and show a spinner while launching. Left-click a tile to
-  play, right-click it to edit. A Preferences slider scales the covers.
+  play, right-click it to edit.
 - **Big Picture.** A PS5-inspired, fullscreen, controller-first presentation of
   the same library. Home shows an unfiltered horizontal rail with every game
   (most recently played first), a full-bleed SteamGridDB hero, a transparent
@@ -159,7 +160,7 @@ path.
 
 ## Performance
 
-These numbers come from the 1.0 release build on a 1920x1080 Wayland session
+These numbers come from the 1.0.1 release build on a 1920x1080 Wayland session
 (GTK 4.22, Libadwaita 1.9), measured with `/proc` sampling over 20 seconds
 after 40 seconds of settling. The launcher is event driven: when nothing is
 happening it does not poll.
@@ -288,14 +289,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0-x86_64.AppImage`).
+(`RogueLauncher-1.0.1-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0-x86_64.AppImage
-./RogueLauncher-1.0-x86_64.AppImage
+chmod +x RogueLauncher-1.0.1-x86_64.AppImage
+./RogueLauncher-1.0.1-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -307,7 +308,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.1-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -356,12 +357,12 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    retried automatically on later launches, so use **Install now** to retry
    them. The first run needs network access and `cabextract`.
 6. **Covers.** **Preferences → Covers** switches between static and animated
-   covers, changes the grid cover size and offers **Missing** (only games
+   covers, sets the number of columns and offers **Missing** (only games
    without a cover) or **Re-download all** (searches everything again and
    removes covers no enabled source finds). The same two actions are in the
    Big Picture settings.
-   **Preferences → Cover sources** enables and orders SteamGridDB, IGDB,
-   TheGamesDB and Steam, stores their keys and tests each provider. Steam
+   **Preferences → Cover sources** enables and orders SteamGridDB and Steam,
+   stores the SteamGridDB key and tests each provider. Steam
    works without a key, so it also fills the covers of local and Epic games
    that it recognises by title. Right-click a game (or use
    `--pick-cover <game-id>`) to pick a cover manually.
@@ -441,9 +442,9 @@ locations can be overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` an
 
 - Epic games are launched through the official launcher by default; games that
   require Epic authentication may not work with **Direct executable** mode.
-- SteamGridDB, IGDB, TheGamesDB and the Steam storefront rate-limit their
-  public endpoints, so a large library is filled gradually. The update
-  progress panel shows the source currently being queried.
+- SteamGridDB and the Steam storefront rate-limit their public endpoints, so a
+  large library is filled gradually. The update progress panel shows the
+  source currently being queried.
 - RAWG, LaunchBox, ScreenScraper and MobyGames integrations are retained in the
   codebase but are no longer selectable in Preferences.
 - Steam library data must be generated by the real clients; the launcher cannot

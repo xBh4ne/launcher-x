@@ -840,13 +840,17 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Test",
             It => "Prova",
         },
-        "cover_size" => match lang {
-            En => "Cover size",
-            It => "Dimensione copertine",
+        "cover_columns" => match lang {
+            En => "Columns",
+            It => "Colonne",
         },
-        "cover_size_sub" => match lang {
-            En => "Changes the cover size in the grid.",
-            It => "Cambia la dimensione delle copertine nella griglia.",
+        "cover_columns_sub" => match lang {
+            En => {
+                "Number of covers per row. Covers grow or shrink to fill the width, on the desktop and in Big Picture."
+            }
+            It => {
+                "Numero di copertine per riga. Si adattano in larghezza per riempire lo spazio, su desktop e in Big Picture."
+            }
         },
         "language" => match lang {
             En => "Language",
@@ -1074,18 +1078,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Not connected",
             It => "Non collegato",
         },
-        "bp_cover_step_small" => match lang {
-            En => "Small",
-            It => "Piccole",
-        },
-        "bp_cover_step_medium" => match lang {
-            En => "Medium",
-            It => "Medie",
-        },
-        "bp_cover_step_large" => match lang {
-            En => "Large",
-            It => "Grandi",
-        },
         "bp_open_preferences_sub" => match lang {
             En => "Opens the desktop preferences window",
             It => "Apre le preferenze della modalità desktop",
@@ -1167,14 +1159,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_reduce_motion_sub" => match lang {
             En => "Shorter, calmer transitions",
             It => "Transizioni più brevi e discrete",
-        },
-        "bp_cover_scale" => match lang {
-            En => "Cover size",
-            It => "Dimensione copertine",
-        },
-        "bp_cover_scale_sub" => match lang {
-            En => "Scales the cards in Big Picture only",
-            It => "Ridimensiona le card solo in Big Picture",
         },
         "bp_open_preferences" => match lang {
             En => "Open full preferences",

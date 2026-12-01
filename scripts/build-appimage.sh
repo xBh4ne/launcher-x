@@ -72,7 +72,8 @@ exec "$bin" "$@"
 EOF
 chmod +x "$appdir/AppRun"
 
-output="$root/target/RogueLauncher-x86_64.AppImage"
+version="$(awk -F'"' '/^version = / {print $2; exit}' "$root/Cargo.toml")"
+output="$root/target/RogueLauncher-$version-x86_64.AppImage"
 rm -f "$output"
 echo "Creating $output..."
 ARCH=x86_64 "$appimagetool" "$appdir" "$output"

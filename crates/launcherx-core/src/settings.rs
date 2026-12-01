@@ -58,6 +58,16 @@ pub const SIDEBAR_MIN_WIDTH: i32 = 160;
 pub const SIDEBAR_MAX_WIDTH: i32 = 340;
 pub const SIDEBAR_DEFAULT_WIDTH: i32 = 190;
 
+/// Column limits for the shared cover grid.
+pub const MIN_COLUMNS: u32 = 2;
+pub const MAX_COLUMNS: u32 = 10;
+pub const DEFAULT_COLUMNS: u32 = 5;
+
+/// Clamps a stored or dragged column count to the allowed range.
+pub fn clamp_columns(columns: u32) -> u32 {
+    columns.clamp(MIN_COLUMNS, MAX_COLUMNS)
+}
+
 /// Clamps a stored or dragged sidebar width to the allowed range.
 pub fn clamp_sidebar_width(width: i32) -> i32 {
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
@@ -95,8 +105,10 @@ pub struct Settings {
     /// Use the Steam runtime wrapper for online-fix games when available.
     pub use_steam_runtime: bool,
     pub cover_type: CoverType,
-    /// Multiplier applied to the cover size in the grid.
-    pub cover_scale: f64,
+    /// Columns in the desktop grid and in the Big Picture library. Covers are
+    /// sized from it so a row always fills the content width.
+    #[serde(default = "default_columns")]
+    pub columns: u32,
     /// The desktop category sidebar is visible.
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
@@ -116,8 +128,6 @@ pub struct Settings {
     pub providers: Vec<crate::providers::ProviderConfig>,
     /// Try the next provider when one returns no cover.
     pub cover_fallback: bool,
-    /// Cover multiplier used only by the Big Picture interface.
-    pub big_picture_cover_scale: f64,
     /// Use the selected game's artwork as a contextual backdrop.
     pub big_picture_dynamic_background: bool,
     /// Strength of the dark scrim drawn over the dynamic backdrop (0.0-0.95).
@@ -134,6 +144,10 @@ fn default_true() -> bool {
 
 fn default_sidebar_width() -> i32 {
     SIDEBAR_DEFAULT_WIDTH
+}
+
+fn default_columns() -> u32 {
+    DEFAULT_COLUMNS
 }
 
 fn default_winetricks_verbs() -> String {
@@ -157,7 +171,7 @@ impl Default for Settings {
             use_steam_overlay: true,
             use_steam_runtime: true,
             cover_type: CoverType::Static,
-            cover_scale: 1.0,
+            columns: DEFAULT_COLUMNS,
             sidebar_visible: true,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             language: None,
@@ -168,7 +182,6 @@ impl Default for Settings {
             global_env: BTreeMap::new(),
             providers: crate::providers::default_configs(),
             cover_fallback: true,
-            big_picture_cover_scale: 1.0,
             big_picture_dynamic_background: true,
             big_picture_background_dim: 0.75,
             big_picture_reduce_motion: false,
@@ -423,7 +436,7 @@ mod tests {
         assert!(loaded.settings.big_picture_dynamic_background);
         assert!(!loaded.settings.big_picture_auto_start);
         assert!(!loaded.settings.big_picture_reduce_motion);
-        assert_eq!(loaded.settings.big_picture_cover_scale, 1.0);
+        assert_eq!(loaded.settings.columns, DEFAULT_COLUMNS);
         assert!((loaded.settings.big_picture_background_dim - 0.75).abs() < f64::EPSILON);
     }
 
@@ -458,19 +471,19 @@ mod tests {
         let mut settings = Settings::default();
         assert!(crate::providers::reorder_provider(
             &mut settings.providers,
-            crate::providers::ProviderKind::Igdb,
-            crate::providers::ProviderKind::TheGamesDb,
+            crate::providers::ProviderKind::Steam,
+            crate::providers::ProviderKind::SteamGridDb,
         ));
         save_settings(&path, &settings).unwrap();
         let loaded = load_settings(&path).settings;
-        assert_eq!(loaded.providers.len(), 4);
+        assert_eq!(loaded.providers.len(), 2);
         assert_eq!(
-            loaded.providers[2].kind,
-            crate::providers::ProviderKind::Igdb
+            loaded.providers[0].kind,
+            crate::providers::ProviderKind::Steam
         );
         assert_eq!(
             loaded.providers.last().unwrap().kind,
-            crate::providers::ProviderKind::Steam
+            crate::providers::ProviderKind::SteamGridDb
         );
     }
 }

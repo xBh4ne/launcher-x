@@ -2233,8 +2233,8 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     cover_group.add(&animated_switch);
 
-    // Cover size slider on its own full-width row: a suffix widget would be
-    // squeezed to its natural width by the action row.
+    // Column slider on its own full-width row: the cover size follows the
+    // column count and the window width, in both the desktop and Big Picture.
     let size_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
@@ -2244,11 +2244,11 @@ pub fn open_settings(ui: Rc<Ui>) {
         .margin_end(12)
         .build();
     let size_title = gtk::Label::builder()
-        .label(i18n::tr(lang, "cover_size"))
+        .label(i18n::tr(lang, "cover_columns"))
         .xalign(0.0)
         .build();
     let size_subtitle = gtk::Label::builder()
-        .label(i18n::tr(lang, "cover_size_sub"))
+        .label(i18n::tr(lang, "cover_columns_sub"))
         .xalign(0.0)
         .wrap(true)
         .css_classes(["caption", "dim-label"])
@@ -2256,38 +2256,26 @@ pub fn open_settings(ui: Rc<Ui>) {
     let size_scale = gtk::Scale::builder()
         .orientation(gtk::Orientation::Horizontal)
         .adjustment(&gtk::Adjustment::new(
-            settings.cover_scale.clamp(0.6, 1.6),
-            0.6,
-            1.6,
-            0.1,
-            0.2,
+            f64::from(settings::clamp_columns(settings.columns)),
+            f64::from(settings::MIN_COLUMNS),
+            f64::from(settings::MAX_COLUMNS),
+            1.0,
+            2.0,
             0.0,
         ))
         .draw_value(true)
         .value_pos(gtk::PositionType::Right)
-        .round_digits(1)
+        .round_digits(0)
         .hexpand(true)
         .width_request(320)
         .build();
     {
         let ui = ui.clone();
-        // Dragging the slider fires many events; rebuild the tiles only once
-        // the user stops moving it.
-        let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         size_scale.connect_value_changed(move |scale| {
-            ui.state.borrow_mut().settings.cover_scale = scale.value().clamp(0.6, 1.6);
+            let columns = settings::clamp_columns(scale.value().round() as u32);
+            ui.state.borrow_mut().settings.columns = columns;
             persist(&ui);
-            if let Some(id) = debounce.borrow_mut().take() {
-                id.remove();
-            }
-            let ui = ui.clone();
-            let debounce_inner = debounce.clone();
-            let id =
-                glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
-                    debounce_inner.borrow_mut().take();
-                    ui.rebuild_tiles();
-                });
-            *debounce.borrow_mut() = Some(id);
+            ui.apply_columns();
         });
     }
     size_box.append(&size_title);

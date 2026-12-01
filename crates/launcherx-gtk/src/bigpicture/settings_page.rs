@@ -341,7 +341,9 @@ impl SettingsPage {
                             if key == RowKey::Dim {
                                 state.settings.big_picture_background_dim = scale.value();
                             } else {
-                                state.settings.big_picture_cover_scale = scale.value();
+                                state.settings.columns = launcherx_core::settings::clamp_columns(
+                                    scale.value().round() as u32,
+                                );
                             }
                         }
                         bp.ui.schedule_save_settings();
@@ -400,10 +402,10 @@ impl SettingsPage {
                     ),
                     scale_row(
                         RowKey::CoverScale,
-                        i18n::tr(lang, "bp_cover_scale"),
-                        i18n::tr(lang, "bp_cover_scale_sub"),
-                        0.7,
-                        1.5,
+                        i18n::tr(lang, "cover_columns"),
+                        i18n::tr(lang, "cover_columns_sub"),
+                        f64::from(launcherx_core::settings::MIN_COLUMNS),
+                        f64::from(launcherx_core::settings::MAX_COLUMNS),
                     ),
                     action_row(
                         RowKey::RefreshMissing,
@@ -505,7 +507,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn refresh(&self, bp: &Rc<BigPicture>) {
-        let (auto_start, dynamic, reduce, dim, cover_scale) = {
+        let (auto_start, dynamic, reduce, dim, columns) = {
             let state = bp.ui.state.borrow();
             let s = &state.settings;
             (
@@ -513,7 +515,7 @@ impl SettingsPage {
                 s.big_picture_dynamic_background,
                 s.big_picture_reduce_motion,
                 s.big_picture_background_dim,
-                s.big_picture_cover_scale,
+                f64::from(s.columns),
             )
         };
         self.loading.set(true);
@@ -521,7 +523,7 @@ impl SettingsPage {
         self.set_switch(RowKey::Dynamic, dynamic);
         self.set_switch(RowKey::Reduce, reduce);
         self.set_scale(RowKey::Dim, dim);
-        self.set_scale(RowKey::CoverScale, cover_scale);
+        self.set_scale(RowKey::CoverScale, columns);
         self.loading.set(false);
         self.set_controller_status(&bp.controller_status());
         self.update_dependencies(bp);
@@ -1039,12 +1041,12 @@ fn scale_label(key: RowKey, value: f64, lang: Lang) -> String {
     if key == RowKey::Dim {
         format!("{}%", (value * 100.0).round() as i32)
     } else {
-        let name = match value {
-            value if value < 0.9 => i18n::tr(lang, "bp_cover_step_small"),
-            value if value < 1.3 => i18n::tr(lang, "bp_cover_step_medium"),
-            _ => i18n::tr(lang, "bp_cover_step_large"),
-        };
-        format!("{name} · {}%", (value * 100.0).round() as i32)
+        let columns = value.round() as i32;
+        if lang == Lang::It {
+            format!("{columns} per riga")
+        } else {
+            format!("{columns} per row")
+        }
     }
 }
 
@@ -1100,6 +1102,6 @@ mod tests {
     #[test]
     fn scale_labels_are_localised_without_new_settings() {
         assert_eq!(scale_label(RowKey::Dim, 0.7, Lang::En), "70%");
-        assert!(scale_label(RowKey::CoverScale, 1.5, Lang::It).contains("Grandi"));
+        assert!(scale_label(RowKey::CoverScale, 5.0, Lang::It).contains("5 per riga"));
     }
 }

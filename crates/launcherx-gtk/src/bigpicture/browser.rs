@@ -21,8 +21,8 @@ use launcherx_core::model::{Game, Source};
 use crate::app::Filter;
 use crate::gamepad::Direction;
 
+use super::BigPicture;
 use super::cards::Card;
-use super::{BigPicture, BpSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BrowserMode {
@@ -136,10 +136,12 @@ pub(crate) struct Browser {
 /// edge for every cover size, instead of rounding the gap and leaving a thin
 /// unused strip that changed whenever the cover-size slider picked a new
 /// column count.
-fn grid_fit(available: i32, target: i32) -> (i32, i32, i32, i32, i32) {
+/// Fits exactly `wanted` columns, shrinking the count only when the covers
+/// would go below the readable minimum on a narrow screen.
+fn grid_fit_columns(available: i32, wanted: i32) -> (i32, i32, i32, i32, i32) {
     let available = available.max(320);
-    let target = target.max(96);
-    let cols = ((available + CARD_GAP) / (target + CARD_GAP)).clamp(1, 12);
+    let max_cols = ((available + CARD_GAP) / (84 + CARD_GAP)).max(1);
+    let cols = wanted.clamp(1, max_cols);
     let gap_total = (cols - 1) * CARD_GAP;
     let slot_w = ((available - gap_total) / cols).max(84);
     let leftover = available - cols * slot_w;
@@ -566,8 +568,7 @@ impl Browser {
 
     fn rebuild_rows(&self, bp: &Rc<BigPicture>, total: usize) {
         self.unrender_all();
-        let size = bp.size.get();
-        let (cols, cover_w, cover_h, slot_w, slot_h, gap, gap_extra) = self.grid_metrics(bp, size);
+        let (cols, cover_w, cover_h, slot_w, slot_h, gap, gap_extra) = self.grid_metrics(bp);
         self.cols.set(cols);
         self.card_w.set(slot_w);
         self.card_h.set(slot_h);
@@ -611,11 +612,7 @@ impl Browser {
     /// preferred cover size, then the covers grow or shrink so the row touches
     /// both content edges.
     #[allow(clippy::type_complexity)]
-    fn grid_metrics(
-        &self,
-        bp: &Rc<BigPicture>,
-        size: BpSize,
-    ) -> (i32, i32, i32, i32, i32, i32, i32) {
+    fn grid_metrics(&self, bp: &Rc<BigPicture>) -> (i32, i32, i32, i32, i32, i32, i32) {
         let window_width = bp.ui.window.width();
         // Always derive the grid from the shared content axis. Using the
         // scroller width here creates a feedback loop: the row raises the
@@ -623,8 +620,8 @@ impl Browser {
         let available = (window_width as f64 - 2.0 * super::home::content_padding(window_width))
             .round()
             .max(320.0) as i32;
-        let target = (size.grid_w as f64).max(96.0).round() as i32;
-        let (cols, slot_w, gap, gap_extra, _) = grid_fit(available, target);
+        let wanted = crate::app::shared_columns(bp.ui.state.borrow().settings.columns) as i32;
+        let (cols, slot_w, gap, gap_extra, _) = grid_fit_columns(available, wanted);
         let cover_w = slot_w;
         let cover_h = (cover_w as f64 * 1.5).floor() as i32;
         let slot_h = cover_h;
@@ -632,8 +629,7 @@ impl Browser {
     }
 
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
-        let size = bp.size.get();
-        let (cols, cover_w, cover_h, slot_w, slot_h, _, gap_extra) = self.grid_metrics(bp, size);
+        let (cols, cover_w, cover_h, slot_w, slot_h, _, gap_extra) = self.grid_metrics(bp);
         if cols == self.cols.get()
             && cover_w == self.cover_w.get()
             && cover_h == self.cover_h.get()
@@ -1138,17 +1134,18 @@ mod tests {
     }
 
     #[test]
-    fn grid_rows_end_exactly_on_the_content_edge_at_every_cover_size() {
-        // 1920x1080 content axis is 1614 px; the slider moves the preferred
-        // cover width between 139 and 297 px, changing the column count.
+    fn grid_rows_end_exactly_on_the_content_edge_at_every_column_count() {
+        // 1920x1080 content axis is 1614 px; the column count comes from the
+        // shared setting and the covers stretch to both content edges.
         for available in [640, 1024, 1280, 1614, 1760] {
-            for target in [96, 139, 198, 240, 297, 594] {
-                let (cols, slot_w, gap, gap_extra, row_width) = grid_fit(available, target);
+            for wanted in 2..=10 {
+                let (cols, slot_w, gap, gap_extra, row_width) = grid_fit_columns(available, wanted);
                 assert_eq!(
                     row_width, available,
-                    "available={available} target={target}"
+                    "available={available} columns={wanted}"
                 );
                 assert!((1..=12).contains(&cols));
+                assert!(cols <= wanted);
                 assert!(slot_w >= 84);
                 assert!(gap >= CARD_GAP || cols == 1);
                 assert!(gap_extra < cols.saturating_sub(1).max(1));
