@@ -33,6 +33,10 @@ install -Dm755 third_party/winetricks/winetricks \
   "$appdir/usr/share/rogue-launcher/winetricks"
 install -Dm644 third_party/winetricks/COPYING \
   "$appdir/usr/share/rogue-launcher/winetricks-COPYING"
+install -Dm644 assets/fonts/Nunito-Variable.ttf \
+  "$appdir/usr/share/rogue-launcher/fonts/Nunito-Variable.ttf"
+install -Dm644 assets/fonts/OFL.txt \
+  "$appdir/usr/share/rogue-launcher/fonts/OFL.txt"
 install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
   "$appdir/io.github.xBh4ne.LauncherX.desktop"
 install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \

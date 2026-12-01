@@ -10,6 +10,7 @@ mod cover_index;
 mod cursors;
 mod dialogs;
 mod dynamic_theme;
+mod fonts;
 mod game_session;
 mod gamepad;
 mod jobs;
@@ -66,6 +67,8 @@ struct Args {
 
 fn main() {
     let args = Args::parse();
+    // Must happen before GTK creates any font map.
+    fonts::configure();
     filter_glib_logs();
     init_logging();
 

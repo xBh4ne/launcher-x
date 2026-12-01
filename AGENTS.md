@@ -516,10 +516,14 @@ accounts, no logins, no game installation/update management.
   the prefix stores installed verbs; failed verbs are recorded and skipped by
   the automatic path, and the editor's install action retries them. Failures
   are logged to `logs/winetricks.log` and never block the launch.
-- The desktop and Big Picture both use the system-installed Google Sans
-  (`window { font-family: "Google Sans", sans-serif; }` in `style.css`, plus
-  the `.bp-root` rule in `bigpicture.css`). Do not introduce per-widget fonts
-  that bypass it.
+- The desktop and Big Picture both use the bundled Nunito
+  (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
+  `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so
+  `fonts.rs` writes a small fontconfig config that includes the system one plus
+  the bundled folder and points `FONTCONFIG_FILE` at it before GTK starts. The
+  AppImage, install script and AUR package all ship the font under
+  `/usr/share/rogue-launcher/fonts`. Do not introduce per-widget fonts that
+  bypass it.
 - Keep repository text and this file in English.
 
 ## Verification
