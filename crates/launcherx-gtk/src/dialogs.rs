@@ -2710,6 +2710,14 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
 
         match cfg.kind {
             ProviderKind::LaunchBox => {}
+            ProviderKind::Steam => {
+                let note = adw::ActionRow::builder()
+                    .title(i18n::tr(lang, "steam_provider_note"))
+                    .subtitle(i18n::tr(lang, "steam_provider_note_desc"))
+                    .activatable(false)
+                    .build();
+                expander.add_row(&note);
+            }
             ProviderKind::Igdb => {
                 provider_entry(
                     &expander,

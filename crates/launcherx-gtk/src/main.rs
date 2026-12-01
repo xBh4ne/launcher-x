@@ -286,6 +286,7 @@ fn provider_kind(name: &str) -> Option<launcherx_core::providers::ProviderKind> 
         "thegamesdb" | "tgdb" => Some(ProviderKind::TheGamesDb),
         "screenscraper" | "ss" => Some(ProviderKind::ScreenScraper),
         "mobygames" | "moby" => Some(ProviderKind::MobyGames),
+        "steam" => Some(ProviderKind::Steam),
         _ => None,
     }
 }

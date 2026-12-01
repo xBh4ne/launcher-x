@@ -594,6 +594,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Reset",
             It => "Ripristina",
         },
+        "steam_provider_note" => match lang {
+            En => "No API key needed",
+            It => "Nessuna chiave API necessaria",
+        },
+        "steam_provider_note_desc" => match lang {
+            En => {
+                "Covers come from Steam's public storefront and also work for local and Epic games matched by title."
+            }
+            It => {
+                "Le copertine arrivano dallo store pubblico di Steam e funzionano anche per i giochi locali ed Epic riconosciuti dal titolo."
+            }
+        },
         "sources" => match lang {
             En => "Sources",
             It => "Origini",

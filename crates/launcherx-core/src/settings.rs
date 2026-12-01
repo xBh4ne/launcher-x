@@ -210,7 +210,7 @@ pub fn load_settings(path: &Path) -> LoadedSettings {
             Ok(mut settings) => {
                 // Only the supported portrait providers are exposed. Older
                 // configurations may still contain RAWG/LaunchBox/... entries;
-                // remove them and make sure the supported three exist.
+                // remove them and make sure every supported source exists.
                 settings
                     .providers
                     .retain(|config| crate::providers::is_supported(config.kind));
@@ -417,10 +417,14 @@ mod tests {
         ));
         save_settings(&path, &settings).unwrap();
         let loaded = load_settings(&path).settings;
-        assert_eq!(loaded.providers.len(), 3);
+        assert_eq!(loaded.providers.len(), 4);
+        assert_eq!(
+            loaded.providers[2].kind,
+            crate::providers::ProviderKind::Igdb
+        );
         assert_eq!(
             loaded.providers.last().unwrap().kind,
-            crate::providers::ProviderKind::Igdb
+            crate::providers::ProviderKind::Steam
         );
     }
 }

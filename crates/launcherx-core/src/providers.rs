@@ -35,6 +35,8 @@ pub enum ProviderKind {
     TheGamesDb,
     ScreenScraper,
     MobyGames,
+    /// Steam's public storefront database. No account and no API key.
+    Steam,
 }
 
 impl ProviderKind {
@@ -47,11 +49,12 @@ impl ProviderKind {
             ProviderKind::TheGamesDb => "TheGamesDB",
             ProviderKind::ScreenScraper => "ScreenScraper",
             ProviderKind::MobyGames => "MobyGames",
+            ProviderKind::Steam => "Steam",
         }
     }
 
     pub fn needs_key(self) -> bool {
-        !matches!(self, ProviderKind::LaunchBox)
+        !matches!(self, ProviderKind::LaunchBox | ProviderKind::Steam)
     }
 
     /// True when the images returned by this provider are usually landscape.
@@ -83,11 +86,15 @@ impl ProviderConfig {
     pub fn new(kind: ProviderKind) -> Self {
         Self {
             kind,
-            // The three portrait sources that give the best quality/coverage
-            // for a 2:3 grid. The others remain available but disabled.
+            // The portrait sources that give the best quality/coverage for a
+            // 2:3 grid, plus keyless Steam. The others remain available but
+            // disabled.
             enabled: matches!(
                 kind,
-                ProviderKind::SteamGridDb | ProviderKind::Igdb | ProviderKind::TheGamesDb
+                ProviderKind::SteamGridDb
+                    | ProviderKind::Igdb
+                    | ProviderKind::TheGamesDb
+                    | ProviderKind::Steam
             ),
             api_key: String::new(),
             client_id: String::new(),
@@ -112,7 +119,8 @@ impl ProviderConfig {
             ProviderKind::ScreenScraper => {
                 !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
             }
-            ProviderKind::LaunchBox => true,
+            // Steam needs no credentials at all.
+            ProviderKind::LaunchBox | ProviderKind::Steam => true,
         }
     }
 }
@@ -126,10 +134,13 @@ impl Default for ProviderConfig {
 /// Providers exposed by the application. The other integrations remain in the
 /// codebase as optional internals, but are not selectable and are removed from
 /// saved settings.
-pub const SUPPORTED_PROVIDERS: [ProviderKind; 3] = [
+pub const SUPPORTED_PROVIDERS: [ProviderKind; 4] = [
     ProviderKind::SteamGridDb,
     ProviderKind::Igdb,
     ProviderKind::TheGamesDb,
+    // Last by design: it always works, so it is the safety net for users who
+    // configured nothing.
+    ProviderKind::Steam,
 ];
 
 /// A provider that can appear in Preferences and in the fallback chain.
@@ -487,6 +498,7 @@ pub fn fetch_for_grid(
         ProviderKind::TheGamesDb => fetch_thegamesdb(game, cfg),
         ProviderKind::ScreenScraper => fetch_screenscraper(game, cfg),
         ProviderKind::MobyGames => fetch_mobygames(game, cfg),
+        ProviderKind::Steam => fetch_steam(game),
     };
     match &result {
         Ok(candidate) => tracing::info!(
@@ -1212,6 +1224,164 @@ fn fetch_thegamesdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate,
 }
 
 // ---------------------------------------------------------------------------
+// Steam
+// ---------------------------------------------------------------------------
+
+/// Steam storefront search. Public, no key, no account.
+const STEAM_STORE_SEARCH: &str = "https://store.steampowered.com/api/storesearch";
+/// The same public CDN the Steam client uses for its grid artwork.
+const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
+
+/// Steam app id when the game was imported from Steam.
+fn steam_known_app_id(game: &Game) -> Option<String> {
+    if game.source != crate::model::Source::Steam {
+        return None;
+    }
+    let id = game.app_id.as_deref().unwrap_or_default().trim();
+    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+/// Portrait capsule URLs for an app id, best (and smallest) first.
+fn steam_cover_urls(app_id: &str) -> [String; 2] {
+    [
+        format!("{STEAM_CDN}/{app_id}/library_600x900.jpg"),
+        format!("{STEAM_CDN}/{app_id}/library_600x900_2x.jpg"),
+    ]
+}
+
+/// Store results for a title, best first.
+///
+/// Store names often carry an edition word, a subtitle or a trademark symbol,
+/// so the score alone can tie ("Half-Life 2" and "Half-Life 2: Update"). An
+/// exact normalized match wins, then the shorter name, because the base game
+/// is the shorter entry.
+fn steam_matches(requested: &str, data: &Value) -> Vec<(String, String)> {
+    let requested_norm = normalize(requested);
+    let Some(items) = data["items"].as_array() else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(f64, bool, usize, String, String)> = Vec::new();
+    for item in items {
+        if item["type"].as_str().is_some_and(|kind| kind != "app") {
+            continue;
+        }
+        let (Some(name), Some(id)) = (item["name"].as_str(), item["id"].as_u64()) else {
+            continue;
+        };
+        let score = match_score(requested, name);
+        if score < MATCH_THRESHOLD {
+            continue;
+        }
+        scored.push((
+            score,
+            normalize(name) == requested_norm,
+            name.chars().count(),
+            id.to_string(),
+            name.to_string(),
+        ));
+    }
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    scored
+        .into_iter()
+        .map(|(_, _, _, id, name)| (id, name))
+        .collect()
+}
+
+fn steam_search(query: &str) -> Result<Vec<(String, String)>, ProviderError> {
+    let url = format!(
+        "{STEAM_STORE_SEARCH}/?term={}&l=english&cc=us",
+        url_escape(query)
+    );
+    let response = get(
+        ProviderKind::Steam,
+        "store.steampowered.com/api/storesearch",
+        &url,
+        &[],
+    )?;
+    response.ensure_success()?;
+    let data = response.json()?;
+    tracing::info!(
+        "Steam: search query={query:?} results={} status={} ms={}",
+        data["items"].as_array().map_or(0, |items| items.len()),
+        response.status,
+        response.elapsed.as_millis()
+    );
+    Ok(steam_matches(query, &data))
+}
+
+/// True when the CDN really serves an image at this URL. Some delisted apps
+/// answer 200 with an empty body, so the content type is checked too.
+fn steam_image_exists(url: &str) -> Result<bool, ProviderError> {
+    let response = agent()
+        .head(url)
+        .header("Accept", "image/*")
+        .call()
+        .map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Ok(false);
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Ok(content_type.starts_with("image/"))
+}
+
+/// Steam covers every game, not just the ones from the Steam library: a Steam
+/// import uses its app id directly, anything else is matched by title on the
+/// public store search. Several matches are tried because the closest one can
+/// have no portrait capsule (for example "Half-Life 2: Update").
+fn fetch_steam(game: &Game) -> Result<CoverCandidate, ProviderError> {
+    let mut matches: Vec<(String, String)> = Vec::new();
+    if let Some(app_id) = steam_known_app_id(game) {
+        matches.push((app_id, game.name.clone()));
+    } else {
+        for variant in search_variants(&game.name).into_iter().take(4) {
+            let found = steam_search(&variant)?;
+            if !found.is_empty() {
+                matches = found;
+                break;
+            }
+        }
+    }
+
+    for (app_id, title) in matches.into_iter().take(4) {
+        for url in steam_cover_urls(&app_id) {
+            if steam_image_exists(&url)? {
+                tracing::debug!("Steam: selected appid={app_id} title={title:?} image={url}");
+                return Ok(CoverCandidate {
+                    url,
+                    kind: GridType::Static,
+                    provider: ProviderKind::Steam,
+                    resource_id: app_id,
+                    title,
+                    width: 600,
+                    height: 900,
+                });
+            }
+        }
+    }
+    if steam_known_app_id(game).is_some() {
+        Err(ProviderError::NoCover)
+    } else {
+        Err(ProviderError::NotFound)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MobyGames
 // ---------------------------------------------------------------------------
 
@@ -1793,13 +1963,70 @@ mod tests {
     }
 
     #[test]
-    fn default_order_starts_with_sgdb() {
+    fn default_order_ends_with_keyless_steam() {
         let configs = default_configs();
-        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.len(), 4);
         assert_eq!(configs[0].kind, ProviderKind::SteamGridDb);
         assert_eq!(configs[1].kind, ProviderKind::Igdb);
         assert_eq!(configs[2].kind, ProviderKind::TheGamesDb);
+        assert_eq!(configs[3].kind, ProviderKind::Steam);
         assert!(configs.iter().all(|config| config.enabled));
+        // Steam must work for a user who configured nothing.
+        assert!(configs[3].has_credentials());
+        assert!(!ProviderKind::Steam.needs_key());
+        assert!(ProviderKind::SteamGridDb.needs_key());
+    }
+
+    #[test]
+    fn steam_urls_and_app_ids() {
+        assert_eq!(
+            steam_cover_urls("570"),
+            [
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/570/library_600x900.jpg"
+                    .to_string(),
+                "https://cdn.cloudflare.steamstatic.com/steam/apps/570/library_600x900_2x.jpg"
+                    .to_string(),
+            ]
+        );
+
+        let mut game = Game::new(
+            "steam:570",
+            "Dota 2",
+            crate::model::Source::Steam,
+            crate::model::LaunchMode::Steam,
+        );
+        game.app_id = Some("570".into());
+        assert_eq!(steam_known_app_id(&game).as_deref(), Some("570"));
+
+        // A local game has no app id: it must be searched by title.
+        let local = Game::new(
+            "local:1",
+            "Dota 2",
+            crate::model::Source::Local,
+            crate::model::LaunchMode::Native,
+        );
+        assert_eq!(steam_known_app_id(&local), None);
+
+        // Non-numeric ids from a broken manifest are ignored.
+        let mut broken = game.clone();
+        broken.app_id = Some("dota".into());
+        assert_eq!(steam_known_app_id(&broken), None);
+    }
+
+    #[test]
+    fn steam_search_prefers_the_exact_title() {
+        let data = serde_json::json!({
+            "items": [
+                {"type": "app", "name": "Balatro Soundtrack", "id": 2834460u64},
+                {"type": "app", "name": "Balatro", "id": 2379780u64}
+            ]
+        });
+        assert_eq!(
+            steam_matches("Balatro", &data).first().cloned(),
+            Some(("2379780".to_string(), "Balatro".to_string()))
+        );
+        // A completely different title is not accepted by mistake.
+        assert!(steam_matches("Doom Eternal", &data).is_empty());
     }
 
     #[test]
@@ -1827,15 +2054,17 @@ mod tests {
             ProviderKind::Igdb,
             ProviderKind::TheGamesDb
         ));
-        assert_eq!(configs.len(), 3);
-        assert_eq!(configs.last().unwrap().kind, ProviderKind::Igdb);
+        assert_eq!(configs.len(), 4);
+        assert_eq!(configs[1].kind, ProviderKind::TheGamesDb);
+        assert_eq!(configs[2].kind, ProviderKind::Igdb);
+        assert_eq!(configs[3].kind, ProviderKind::Steam);
 
         assert!(reorder_provider(
             &mut configs,
             ProviderKind::Igdb,
             ProviderKind::SteamGridDb
         ));
-        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.len(), 4);
         assert_eq!(configs.first().unwrap().kind, ProviderKind::Igdb);
 
         for _ in 0..10 {
@@ -1853,8 +2082,8 @@ mod tests {
         let mut kinds: Vec<_> = configs.iter().map(|config| config.kind).collect();
         kinds.sort_by_key(|kind| format!("{kind:?}"));
         kinds.dedup();
-        assert_eq!(kinds.len(), 3);
-        assert_eq!(configs.len(), 3);
+        assert_eq!(kinds.len(), 4);
+        assert_eq!(configs.len(), 4);
     }
 
     #[test]

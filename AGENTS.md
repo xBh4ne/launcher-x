@@ -182,12 +182,17 @@ accounts, no logins, no game installation/update management.
   Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
   Adding folders and refreshing covers live in Preferences, and the empty state
   offers the folder picker while no local games exist.
-- Covers come from three configurable providers tried in priority order with
-  automatic fallback (SteamGridDB → IGDB → TheGamesDB). These are the only
-  sources exposed in Preferences; all provide portrait artwork suitable for the
-  2:3 grid. HTTP uses process-wide `ureq` agents so connections are reused
-  across provider queries and downloads. RAWG, LaunchBox, ScreenScraper and
-  MobyGames are no longer selectable and are stripped from saved settings.
+- Covers come from four configurable providers tried in priority order with
+  automatic fallback (SteamGridDB → IGDB → TheGamesDB → Steam). These are the
+  only sources exposed in Preferences; all provide portrait artwork suitable
+  for the 2:3 grid. Steam is keyless by design and sits last: it queries the
+  public storefront search, matches local and Epic titles by name, uses the
+  game's own app id for Steam imports, and validates each candidate with
+  `match_score` before checking the CDN really serves a portrait capsule. It is
+  what makes covers work for a user who configured nothing, so never make it
+  require credentials. HTTP uses process-wide `ureq` agents so connections are
+  reused across provider queries and downloads. RAWG, LaunchBox, ScreenScraper
+  and MobyGames are no longer selectable and are stripped from saved settings.
   Credentials stay in the private config; the source of each cover is recorded
   in `cover_sources.json` along with the last outcome (kept in memory with a
   hash index during an update and reloaded only when another writer changes
