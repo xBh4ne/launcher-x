@@ -190,23 +190,58 @@ drivers and library size.
 ## Requirements
 
 - Linux with GTK 4.22+ and Libadwaita 1.9+ (GTK 4.24 / Libadwaita 1.10 also tested)
-- Rust 1.92+ (edition 2024) when building from source
 - `umu-launcher` for Windows games without online-fix
 - `cabextract` and `curl` or `wget` for the winetricks component path
-- Steam and/or the official Epic Games Launcher if you want to import them
-- `xdg-open` (or `gio`) for Epic URI launches
+- `xdg-utils` for Epic URI launches
+- `fuse2` to run the AppImage directly; not needed with `--appimage-extract-and-run`
+- Steam and a Proton build for Steam/Windows games; the launcher discovers Proton from Steam
+- The official Epic Games Launcher if you want to import Epic games
 - A [SteamGridDB API key](https://www.steamgriddb.com/api/v2) for online covers
+- Rust 1.92+ (edition 2024) when building from source
+- winetricks is bundled with the launcher; do not install it separately
 
-Build dependencies (Arch):
+### Runtime dependencies
+
+Arch/CachyOS:
 
 ```sh
-sudo pacman -S gtk4 libadwaita rust
+sudo pacman -S --needed gtk4 libadwaita umu-launcher cabextract curl xdg-utils fuse2
 ```
 
-Build dependencies (Debian/Ubuntu):
+Steam and Proton are separate, because the Steam package is large and is not
+needed for a local-only library:
 
 ```sh
-sudo apt install libgtk-4-dev libadwaita-1-dev cargo rustc
+sudo pacman -S --needed steam
+```
+
+On vanilla Arch, if `umu-launcher` is not in your repositories, install it from
+[its project page](https://github.com/Open-Wine-Components/umu-launcher).
+`ffmpeg` is optional and improves the icons extracted from Windows
+executables; without it the launcher uses the game cover. `icoextract` is an
+optional extra for executable icons.
+
+Debian/Ubuntu:
+
+```sh
+sudo apt install libgtk-4-1 libadwaita-1-0 cabextract curl xdg-utils libfuse2
+```
+
+Install `umu-launcher` from its project documentation (it is not always
+packaged), and Steam plus a Proton build for Windows games.
+
+### Build dependencies
+
+Arch:
+
+```sh
+sudo pacman -S --needed base-devel rust gtk4 libadwaita
+```
+
+Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev cargo rustc
 ```
 
 ## Install
@@ -222,10 +257,11 @@ chmod +x RogueLauncher-1.0-x86_64.AppImage
 ./RogueLauncher-1.0-x86_64.AppImage
 ```
 
-The AppImage does **not** bundle GTK 4 or Libadwaita: the system must provide
-`libgtk-4.so.1` and `libadwaita-1.so.0`. It does include winetricks; the
-Microsoft components it installs are downloaded at runtime. Running it directly
-requires FUSE; without FUSE use:
+The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
+dependencies above, then run it. The system must provide `libgtk-4.so.1` and
+`libadwaita-1.so.0`. The AppImage does include winetricks; the Microsoft
+components it installs are downloaded at runtime. Running it directly requires
+FUSE; without FUSE use:
 
 ```sh
 ./RogueLauncher-1.0-x86_64.AppImage --appimage-extract-and-run
