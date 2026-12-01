@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.5-brightgreen?style=flat-square" alt="Download 1.0.5"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.6-brightgreen?style=flat-square" alt="Download 1.0.6"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -161,7 +161,7 @@ path.
 
 ## Performance
 
-These numbers come from the 1.0.5 release build on a 1920x1080 Wayland session
+These numbers come from the 1.0.6 release build on a 1920x1080 Wayland session
 (GTK 4.22, Libadwaita 1.9), measured with `/proc` sampling over 20 seconds
 after 40 seconds of settling. The launcher is event driven: when nothing is
 happening it does not poll.
@@ -290,14 +290,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.5-x86_64.AppImage`).
+(`RogueLauncher-1.0.6-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.5-x86_64.AppImage
-./RogueLauncher-1.0.5-x86_64.AppImage
+chmod +x RogueLauncher-1.0.6-x86_64.AppImage
+./RogueLauncher-1.0.6-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -309,7 +309,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.5-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.6-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source

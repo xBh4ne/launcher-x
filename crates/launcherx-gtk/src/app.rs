@@ -646,8 +646,6 @@ pub fn activate(
 
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
-    cursors::apply_on_map(&ui.window);
-    ui.connect_signals();
     ui.setup_monitors();
     for warning in warnings {
         ui.toast(&warning);
