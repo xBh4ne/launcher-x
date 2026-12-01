@@ -396,6 +396,12 @@ fn tool_path(configured: Option<&Path>, binary: &str) -> Result<PathBuf, LaunchE
     Err(LaunchError::MissingTool(binary.to_string()))
 }
 
+/// Public entry point for diagnostics: which Steam client the launcher would
+/// use, and with which wrapper arguments.
+pub fn resolve_steam() -> Result<(PathBuf, Vec<String>), LaunchError> {
+    steam_command(&Settings::default())
+}
+
 /// Locates the Steam client and the arguments that must come before
 /// `-applaunch`.
 ///

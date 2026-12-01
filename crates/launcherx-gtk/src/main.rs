@@ -54,6 +54,9 @@ struct Args {
     /// Print whether the bundled icons resolve in the current theme and exit.
     #[arg(long)]
     check_icons: bool,
+    /// Print Steam, Proton and overlay detection details and exit.
+    #[arg(long)]
+    check_steam: bool,
     /// Restrict --check-covers to one provider (igdb, rawg, steamgriddb, ...).
     #[arg(long, value_name = "PROVIDER")]
     provider: Option<String>,
@@ -90,6 +93,10 @@ fn main() {
     }
     if args.check_icons {
         check_icons();
+        return;
+    }
+    if args.check_steam {
+        check_steam();
         return;
     }
 
@@ -286,6 +293,74 @@ fn check_covers(title: &str, provider: Option<&str>) {
                 "No cover found (errors: {})",
                 if result.has_errors() { "yes" } else { "no" }
             );
+        }
+    }
+}
+
+fn check_steam() {
+    use launcherx_core::import::steam;
+    use launcherx_core::launch;
+
+    println!(
+        "HOME={:?} XDG_DATA_HOME={:?}",
+        std::env::var_os("HOME"),
+        std::env::var_os("XDG_DATA_HOME")
+    );
+    println!("Steam roots:");
+    for root in steam::steam_roots() {
+        let steamapps = root.join("steamapps");
+        let vdf = steamapps.join("libraryfolders.vdf");
+        println!(
+            "  {} exists={} steamapps={} libraryfolders={}",
+            root.display(),
+            root.is_dir(),
+            steamapps.is_dir(),
+            vdf.is_file()
+        );
+    }
+    println!("steamapps directories:");
+    let dirs = steam::find_steamapps_dirs();
+    if dirs.is_empty() {
+        println!("  none");
+    }
+    for dir in dirs {
+        let manifests = std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("appmanifest_")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        println!("  {} manifests={manifests}", dir.display());
+    }
+    match launch::resolve_steam() {
+        Ok((program, args)) => println!(
+            "Steam client: {} {} (exists={})",
+            program.display(),
+            args.join(" "),
+            program.is_file()
+        ),
+        Err(error) => println!("Steam client: not found ({error})"),
+    }
+    println!("Proton installs:");
+    let proton = launcherx_core::proton::discover();
+    if proton.is_empty() {
+        println!("  none");
+    }
+    for install in proton {
+        println!("  {} -> {}", install.label(), install.path.display());
+    }
+    if let Some(home) = dirs::home_dir() {
+        let steam = home.join(".steam/steam");
+        for lib in ["ubuntu12_32", "ubuntu12_64"] {
+            let path = steam.join(lib).join("gameoverlayrenderer.so");
+            println!("Overlay {lib}: {}", path.is_file());
         }
     }
 }
