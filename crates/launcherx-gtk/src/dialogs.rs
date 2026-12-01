@@ -614,15 +614,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             i18n::tr(lang, "winetricks_game_verbs_sub"),
             game.winetricks_verbs.as_deref().unwrap_or(""),
         );
-        let updating_preset = Rc::new(Cell::new(false));
+        let preset_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> =
+            Rc::new(RefCell::new(None));
+        let entry_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
         {
             let redist_value = redist_value.clone();
             let game_verbs_entry = game_verbs_entry.clone();
-            let updating_preset = updating_preset.clone();
+            let entry_handler = entry_handler.clone();
             let holder = save_holder.clone();
-            preset_row.connect_selected_notify(move |row| {
-                if updating_preset.get() {
-                    return;
+            let id = preset_row.connect_selected_notify(move |row| {
+                let entry_id = entry_handler.borrow();
+                if let Some(id) = entry_id.as_ref() {
+                    game_verbs_entry.block_signal(id);
                 }
                 match row.selected() {
                     0 => {
@@ -639,34 +642,44 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                         }
                     }
                 }
+                if let Some(id) = entry_id.as_ref() {
+                    game_verbs_entry.unblock_signal(id);
+                }
                 if let Some(save) = holder.borrow().as_ref() {
                     save();
                 }
             });
+            *preset_handler.borrow_mut() = Some(id);
         }
         {
             let redist_value = redist_value.clone();
             let preset_row = preset_row.clone();
-            let updating_preset = updating_preset.clone();
+            let preset_handler = preset_handler.clone();
             let holder = save_holder.clone();
-            game_verbs_entry.connect_changed(move |entry| {
+            let id = game_verbs_entry.connect_changed(move |entry| {
                 let text = entry.text().trim().to_string();
                 *redist_value.borrow_mut() = if text.is_empty() {
                     None
                 } else {
                     Some(text.clone())
                 };
-                updating_preset.set(true);
+                let combo_id = preset_handler.borrow();
+                if let Some(id) = combo_id.as_ref() {
+                    preset_row.block_signal(id);
+                }
                 preset_row.set_selected(winetricks_preset_index(if text.is_empty() {
                     None
                 } else {
                     Some(&text)
                 }));
-                updating_preset.set(false);
+                if let Some(id) = combo_id.as_ref() {
+                    preset_row.unblock_signal(id);
+                }
                 if let Some(save) = holder.borrow().as_ref() {
                     save();
                 }
             });
+            *entry_handler.borrow_mut() = Some(id);
         }
         components_group.add(&preset_row);
         components_group.add(&game_verbs_row);
