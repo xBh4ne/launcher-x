@@ -13,6 +13,7 @@ mod dynamic_theme;
 mod game_session;
 mod gamepad;
 mod jobs;
+mod setup_guide;
 mod thumbs;
 mod wakeup;
 mod widgets;

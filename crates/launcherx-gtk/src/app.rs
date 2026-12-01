@@ -630,6 +630,13 @@ pub fn activate(
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
     ui.setup_monitors();
+    if !ui.state.borrow().settings.hide_setup_guide {
+        // Wait for the window to paint, then explain what the system needs.
+        let ui_guide = ui.clone();
+        glib::timeout_add_local_once(Duration::from_millis(450), move || {
+            crate::setup_guide::show(ui_guide.clone());
+        });
+    }
     for warning in warnings {
         ui.toast(&warning);
     }
@@ -1349,7 +1356,6 @@ impl Ui {
             match item.target {
                 CoverTarget::Grid(id) => self.load_cover(&id, item.path, item.animated),
                 CoverTarget::BigPicture(_) => {}
-                CoverTarget::Launch(_) => {}
             }
         }
         if more {
@@ -2734,11 +2740,6 @@ impl Ui {
             CoverTarget::BigPicture(id) => {
                 if let Some(bp) = self.big_picture() {
                     bigpicture::apply_thumbnail(&bp, &id, generation, path);
-                }
-            }
-            CoverTarget::Launch(id) => {
-                if let Some(bp) = self.big_picture() {
-                    bp.apply_launch_thumbnail(&id, generation, path.as_deref());
                 }
             }
         }

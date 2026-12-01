@@ -703,58 +703,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         page.add(&components_group);
     }
 
-    let fix_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "online_fix"))
-        .description(i18n::tr(lang, "online_fix_desc"))
-        .build();
-    let fix_switch = adw::SwitchRow::builder()
-        .title(i18n::tr(lang, "enable_online_fix"))
-        .subtitle(i18n::tr(lang, "enable_online_fix_sub"))
-        .active(game.online_fix)
-        .build();
-    fix_group.add(&fix_switch);
-
-    let dlls = game
-        .meta
-        .get(meta::FIX_DLLS)
-        .and_then(|value| value.as_array())
-        .map(|array| {
-            array
-                .iter()
-                .filter_map(|value| value.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
-    let fix_appid = game
-        .meta
-        .get("onlinefix_app_id")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let fix_info = action_row(
-        i18n::tr(lang, "detected_files"),
-        if dlls.is_empty() {
-            i18n::tr(lang, "no_fix_files")
-        } else {
-            &dlls
-        },
-    );
-    fix_info.set_subtitle(&format!(
-        "AppID: {}{}",
-        if fix_appid.is_empty() {
-            "unknown"
-        } else {
-            fix_appid
-        },
-        if dlls.is_empty() {
-            String::new()
-        } else {
-            format!(" · DLLs: {dlls}")
-        }
-    ));
-    fix_group.add(&fix_info);
-    page.add(&fix_group);
-
     let cover_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "cover"))
         .build();
@@ -933,7 +881,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let exe_value = exe_value.clone();
         let prefix_value = prefix_value.clone();
         let redist_value = redist_value.clone();
-        let fix_switch = fix_switch.clone();
         let last_name = last_name.clone();
         move || {
             let name = name_entry.text().trim().to_string();
@@ -966,9 +913,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 game.proton = proton_path;
                 game.prefix = prefix_value.borrow().clone();
                 game.winetricks_verbs = redist_value.borrow().clone();
-                game.online_fix = fix_switch.is_active();
-                game.meta
-                    .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
                 structure_changed = name_changed;
             }
             drop(state);
@@ -1015,10 +959,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     {
         let save = save.clone();
         proton_combo.connect_selected_notify(move |_| save());
-    }
-    {
-        let save = save.clone();
-        fix_switch.connect_active_notify(move |_| save());
     }
 
     cursors::apply_on_map(&dialog);

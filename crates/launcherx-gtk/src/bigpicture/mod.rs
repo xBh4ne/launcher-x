@@ -17,7 +17,6 @@ mod cards;
 mod detail;
 mod exit_confirm;
 mod home;
-mod launch;
 mod layers;
 mod logo;
 mod ring;
@@ -46,7 +45,6 @@ use launcherx_core::model::LaunchMode;
 use browser::{Browser, BrowserMode};
 use detail::Detail;
 use home::Home;
-use launch::LaunchOverlay;
 use layers::{Crossfade, OpacityFade, stop_animation};
 use search::{SearchOverlay, SearchSnapshot};
 use settings_page::SettingsPage;
@@ -262,7 +260,6 @@ pub(crate) struct BigPicture {
     pub(crate) settings: Rc<SettingsPage>,
 
     exit_confirm: exit_confirm::ExitConfirm,
-    launch_overlay: LaunchOverlay,
     search: Rc<SearchOverlay>,
     search_open: Cell<bool>,
     /// Saved result context when a game was opened from search.
@@ -457,7 +454,6 @@ impl BigPicture {
         let detail = Detail::new(lang);
         let settings = Rc::new(SettingsPage::new(lang));
         let exit_confirm = exit_confirm::ExitConfirm::new(lang, &ui.window);
-        let launch_overlay = LaunchOverlay::new(lang);
         let search = Rc::new(SearchOverlay::new(lang));
 
         let stack = gtk::Stack::builder()
@@ -483,7 +479,6 @@ impl BigPicture {
         root.add_overlay(&settings_veil);
         root.add_overlay(&detail_scrim);
         root.add_overlay(&content);
-        root.add_overlay(&launch_overlay.root);
         root.add_overlay(&search.root);
         root.add_css_class("bp-root");
         let page = adw::ToastOverlay::new();
@@ -597,7 +592,6 @@ impl BigPicture {
             detail,
             settings,
             exit_confirm,
-            launch_overlay,
             search,
             search_open: Cell::new(false),
             search_return: RefCell::new(None),
@@ -702,15 +696,6 @@ impl BigPicture {
             }
         });
 
-        let weak = Rc::downgrade(self);
-        self.launch_overlay
-            .cancel_button()
-            .connect_clicked(move |_| {
-                if let Some(bp) = weak.upgrade() {
-                    bp.cancel_launch();
-                }
-            });
-
         // Keyboard fallback: arrows, Enter, Escape and shortcuts. Events going
         // to a text field are left alone so typing never navigates.
         let key = gtk::EventControllerKey::new();
@@ -727,7 +712,7 @@ impl BigPicture {
             if bp.session_hidden.get() {
                 return glib::Propagation::Stop;
             }
-            if bp.launch_overlay.is_visible() || bp.session_game.borrow().is_some() {
+            if bp.session_game.borrow().is_some() {
                 if key == gtk::gdk::Key::Escape {
                     bp.cancel_launch();
                 }
@@ -862,20 +847,10 @@ impl BigPicture {
 
     /// Replaces the text under the launch overlay spinner, for long preparation
     /// steps such as installing winetricks components.
-    pub(crate) fn launch_status(&self, game_id: &str, message: &str) {
+    pub(crate) fn launch_status(self: &Rc<Self>, game_id: &str, message: &str) {
         if self.session_game.borrow().as_deref() == Some(game_id) {
-            self.launch_overlay.set_status(message);
+            self.set_play_label(message);
         }
-    }
-
-    pub(crate) fn apply_launch_thumbnail(
-        &self,
-        game_id: &str,
-        generation: u64,
-        path: Option<&std::path::Path>,
-    ) {
-        self.launch_overlay
-            .apply_thumbnail(game_id, generation, path);
     }
 
     pub(crate) fn launch_game(self: &Rc<Self>, game_id: &str) {
@@ -888,32 +863,7 @@ impl BigPicture {
         ) {
             return;
         }
-        let cover = self.ui.cover_path_for_game(&game, false);
-        let logo = self.asset_paths(game_id).logo;
-        let size = self.size.get();
-        let cover_w = ((size.home_w as f64 * 1.4).round() as i32).clamp(220, 420);
-        let cover_h = ((cover_w as f64 * 1.5).round() as i32).clamp(330, 630);
         let store = matches!(game.launch_mode, LaunchMode::Steam | LaunchMode::Epic);
-        let generation = self.launch_overlay.show(
-            &game,
-            cover.as_deref(),
-            logo.as_deref(),
-            (cover_w, cover_h),
-            self.lang.get(),
-            self.reduce_motion(),
-        );
-        if let Some(path) = cover.as_deref() {
-            let scale = self.ui.thumb_scale();
-            self.ui.request_cover_thumb(
-                crate::jobs::CoverTarget::Launch(game_id.to_string()),
-                generation,
-                path,
-                (cover_w * scale).max(1) as u32,
-                (cover_h * scale).max(1) as u32,
-            );
-        }
-        self.launch_overlay.set_cancel_visible(!store);
-        self.launch_overlay.set_cancel_sensitive(false);
         *self.session_game.borrow_mut() = Some(game_id.to_string());
         self.session_running.set(false);
         self.session_hidden.set(false);
@@ -924,6 +874,7 @@ impl BigPicture {
         self.session_token.set(token);
         self.start_session_tick();
         self.schedule_session_timeout(token);
+        self.set_play_label(i18n::tr(self.lang.get(), "bp_launching"));
         self.ui.launch_game(game_id);
     }
 
@@ -932,9 +883,6 @@ impl BigPicture {
             return;
         }
         self.session_pid.set(pid);
-        if !self.session_store.get() {
-            self.launch_overlay.set_cancel_sensitive(pid.is_some());
-        }
     }
 
     pub(crate) fn launch_failed(self: &Rc<Self>, game_id: &str) {
@@ -943,9 +891,31 @@ impl BigPicture {
         }
     }
 
+    /// Writes the launch state on the Play controls of the visible pages.
+    fn set_play_label(self: &Rc<Self>, text: &str) {
+        let Some(game_id) = self.session_game.borrow().clone() else {
+            return;
+        };
+        if self.detail.current_id().as_deref() == Some(game_id.as_str()) {
+            self.detail.set_play_status(text, false);
+        }
+        if self.home.showing(&game_id) {
+            self.home.set_play_status(text, false);
+        }
+    }
+
+    /// Restores the Play controls after the session ends.
+    fn reset_play_labels(self: &Rc<Self>) {
+        let lang = self.lang.get();
+        let play = i18n::tr(lang, "bp_play");
+        self.detail.set_play_status(play, true);
+        self.home.set_play_status(play, true);
+    }
+
     pub(crate) fn session_running(self: &Rc<Self>, game_id: &str) {
         if self.session_game.borrow().as_deref() == Some(game_id) {
             self.session_running.set(true);
+            self.set_play_label(i18n::tr(self.lang.get(), "bp_running"));
         }
     }
 
@@ -977,8 +947,8 @@ impl BigPicture {
             kill_process_group(pid);
             self.ui.cancel_game_session(&game_id);
         }
-        self.launch_overlay.hide(self.reduce_motion());
         self.clear_session();
+        self.reset_play_labels();
     }
 
     fn start_session_tick(self: &Rc<Self>) {
@@ -1000,12 +970,13 @@ impl BigPicture {
                 .get()
                 .map(|at| at.elapsed())
                 .unwrap_or_default();
-            if bp.session_running.get() && elapsed >= Duration::from_millis(1800) {
-                bp.hide_for_game();
-                return glib::ControlFlow::Break;
-            }
-            if elapsed >= Duration::from_secs(8) {
-                bp.hide_for_game();
+            // Give the game the screen shortly after it is detected, or after
+            // a couple of seconds anyway so a slow first window is not hidden
+            // behind the fullscreen launcher. The launcher itself stays open.
+            if elapsed >= Duration::from_millis(1800)
+                && (bp.session_running.get() || elapsed >= Duration::from_secs(8))
+            {
+                bp.game_took_over();
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
@@ -1037,7 +1008,11 @@ impl BigPicture {
         });
     }
 
-    fn hide_for_game(self: &Rc<Self>) {
+    /// The game is taking the screen: leave Big Picture fullscreen so the game
+    /// window can come to the front, but keep the launcher mapped. Input is
+    /// drained because the gamepad read is global and must not drive the
+    /// launcher behind the game.
+    fn game_took_over(self: &Rc<Self>) {
         if self.session_hidden.replace(true) {
             return;
         }
@@ -1048,16 +1023,15 @@ impl BigPicture {
         self.repeat.borrow_mut().clear();
         self.gamepads.drain();
         self.ui.pause_animations();
-        // Minimize is ignored for fullscreen surfaces by some Wayland
-        // compositors; unmapping the launcher is the reliable way to bring the
-        // game forward. The fullscreen request is re-issued on restore.
-        self.ui.window.set_visible(false);
+        // Leave fullscreen so the game window can take focus and cover the
+        // launcher. The launcher itself stays mapped and open. The fullscreen
+        // request is re-issued when the game ends.
+        self.ui.window.unfullscreen();
     }
 
+    /// The game ended: take the screen and the focus back. The launcher was
+    /// never closed, so this only restores fullscreen and raises the window.
     fn restore_window(self: &Rc<Self>) {
-        // Apply the fullscreen state while the surface is still unmapped: the
-        // compositor then maps it directly in fullscreen, which works on
-        // Wayland where a fullscreen request after mapping may be refused.
         if self.active.get() {
             self.ui.window.fullscreen();
         }
@@ -1107,7 +1081,7 @@ impl BigPicture {
         if hidden {
             self.restore_window();
         }
-        self.launch_overlay.hide(self.reduce_motion());
+        self.reset_play_labels();
         // Leave the user on the screen they launched from, with the same game
         // selected and focused, so retrying or browsing is immediate.
         self.home.set_selected_by_id(self, game_id);
@@ -1131,7 +1105,7 @@ impl BigPicture {
         if hidden {
             self.restore_window();
         }
-        self.launch_overlay.hide(self.reduce_motion());
+        self.reset_play_labels();
         self.toast(i18n::tr(self.lang.get(), "bp_launch_slow"));
         match self.screen.get() {
             Screen::Home => self.home.focus_selected(self),
@@ -1433,7 +1407,7 @@ impl BigPicture {
             }
             return;
         }
-        if self.launch_overlay.is_visible() || self.session_game.borrow().is_some() {
+        if self.session_game.borrow().is_some() {
             if let PadEvent::Button {
                 button: Button::East | Button::Back,
                 pressed: true,
@@ -2084,7 +2058,6 @@ impl BigPicture {
         self.home_scrim.set_size_request(width, height);
         self.settings_veil.set_size_request(width, height);
         self.detail_scrim.set_size_request(width, height);
-        self.launch_overlay.root.set_size_request(width, height);
     }
 
     fn apply_visual_settings(self: &Rc<Self>) {

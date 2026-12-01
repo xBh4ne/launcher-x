@@ -110,7 +110,10 @@ impl LaunchPlan {
             );
         }
 
-        if game.online_fix {
+        // A fix found on disk is always applied: the files are the source of
+        // truth, not a stored flag the user could turn off.
+        let online_fix = game.online_fix || fix_info.as_ref().is_some_and(|info| info.detected);
+        if online_fix {
             // Matches onlinefix-linux: disable Wine's DXVK builtins so the
             // fix's native DLLs are used, and keep Proton quiet.
             const DX_OVERRIDES: &str = "d3d11=n;d3d10=n;d3d10core=n;dxgi=n;openvr_api_dxvk=n;d3d12=n;d3d12core=n;d3d9=n;d3d8=n;";
@@ -208,7 +211,7 @@ impl LaunchPlan {
                 let installation = proton::resolve(settings, game)?;
                 let prefix = prefix_for(game, settings, dirs);
                 let mut args = Vec::new();
-                let program = if game.online_fix {
+                let program = if online_fix {
                     // Mirror onlinefix-linux: call Proton directly instead of
                     // going through umu, with the exact environment it uses.
                     let proton_exe = installation.path.join("proton");

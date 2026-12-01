@@ -486,16 +486,19 @@ accounts, no logins, no game installation/update management.
   restores the exact desktop geometry and maximized state once the fullscreen
   transition settles, because `unfullscreen()` alone leaves the window at the
   monitor size on some compositors.
-- Big Picture launches are console-style: a full-page overlay (themed scrim,
-  cover, title logo or name, localized "Launching <game>…", spinner and a
-  Cancel action) fades in, then the window is unmapped once the game is
-  confirmed running (1.8 s minimum, 8 s grace). When the session ends the
-  window is restored fullscreen with the same screen, game and focus selected.
-  A 30 s fallback restores the launcher with a localized slow toast.
-  Closing the launcher while a game runs never kills the game. Cancel (B/Esc)
-  only terminates direct launches (their own process group, SIGTERM); Steam
-  and Epic launches are left alone. Input is ignored while the launcher is
-  hidden and while the overlay is up.
+- Big Picture launches keep the launcher open. There is no cover/spinner
+  overlay: the Play pill of the selected game writes the state ("Avvio…" then
+  "IN GIOCO") and is insensitive while the session lasts. After 1.8 s, or 8 s
+  at the latest, the launcher leaves fullscreen so the game window can take
+  focus and cover it, while the process and the window stay alive. When the
+  session ends the window is presented and fullscreen again with the same
+  screen, game and focus selected, and the Play pill returns to "GIOCA". A 30 s
+  fallback restores the launcher with a localized slow toast. Closing the
+  launcher while a game runs never kills the game. Cancel (B/Esc) only
+  terminates direct launches (their own process group, SIGTERM); Steam and
+  Epic launches are left alone. Gamepad input is drained while a session is
+  active because the pad read is global and must not drive the launcher behind
+  the game. The desktop "close on launch" switch is ignored here.
 - Game sessions are tracked by a background monitor (`game_session.rs`) that
   owns the spawned `Child` and watches the install root or a command-line
   marker (`AppId=...` or the executable path). It reports

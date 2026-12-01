@@ -110,6 +110,9 @@ pub struct Settings {
     /// Close the desktop launcher once a game starts. Big Picture ignores it.
     #[serde(default)]
     pub close_on_launch: bool,
+    /// The first-run setup guide was dismissed with "do not show again".
+    #[serde(default)]
+    pub hide_setup_guide: bool,
     /// UI language ("en"/"it"). `None` follows the system locale.
     pub language: Option<String>,
     /// SteamGridDB API key. Kept only in the local config file.
@@ -158,6 +161,7 @@ impl Default for Settings {
             cover_size: CoverSize::Medium,
             sidebar_visible: true,
             close_on_launch: false,
+            hide_setup_guide: false,
             language: None,
             sgdb_api_key: String::new(),
             scan_steam: true,

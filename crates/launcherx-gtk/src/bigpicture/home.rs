@@ -421,6 +421,17 @@ impl Home {
         }
     }
 
+    /// Writes a launch state on the Play pill.
+    pub(crate) fn set_play_status(&self, text: &str, sensitive: bool) {
+        self.play.set_label(text);
+        self.play.set_sensitive(sensitive);
+    }
+
+    /// True while the info panel and the Play pill refer to this game.
+    pub(crate) fn showing(&self, game_id: &str) -> bool {
+        self.info_game.borrow().as_deref() == Some(game_id)
+    }
+
     pub(crate) fn rebuild(&self, bp: &Rc<BigPicture>) {
         let previous = self.selected_id();
         let ids = self.home_ids(bp);

@@ -264,6 +264,58 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Global",
             It => "Globale",
         },
+        "setup_title" => match lang {
+            En => "Before you start",
+            It => "Prima di iniziare",
+        },
+        "setup_intro" => match lang {
+            En => {
+                "Rogue Launcher uses system components for the interface, Windows games and covers. Install them once:"
+            }
+            It => {
+                "Rogue Launcher usa componenti di sistema per interfaccia, giochi Windows e copertine. Installali una volta:"
+            }
+        },
+        "setup_need_gui" => match lang {
+            En => "GTK 4 and Libadwaita for the interface (the AppImage does not bundle them)",
+            It => "GTK 4 e Libadwaita per l'interfaccia (l'AppImage non li include)",
+        },
+        "setup_need_umu" => match lang {
+            En => "umu-launcher to run Windows games",
+            It => "umu-launcher per avviare i giochi Windows",
+        },
+        "setup_need_tools" => match lang {
+            En => "cabextract and curl for the Windows components (winetricks is bundled)",
+            It => "cabextract e curl per i componenti Windows (winetricks è incluso)",
+        },
+        "setup_need_steam" => match lang {
+            En => "Steam with a Proton build for Steam and Windows games",
+            It => "Steam con una build di Proton per giochi Steam e Windows",
+        },
+        "setup_copy" => match lang {
+            En => "Copy command",
+            It => "Copia comando",
+        },
+        "setup_copied" => match lang {
+            En => "Command copied",
+            It => "Comando copiato",
+        },
+        "setup_dont_show" => match lang {
+            En => "Do not show again",
+            It => "Non mostrare più",
+        },
+        "setup_umu_note" => match lang {
+            En => {
+                "umu-launcher is not always in the distribution repositories: install it from its project page."
+            }
+            It => {
+                "umu-launcher non è sempre nei repository della distribuzione: installalo dalla pagina del progetto."
+            }
+        },
+        "done" => match lang {
+            En => "Done",
+            It => "Fatto",
+        },
         "close_on_launch" => match lang {
             En => "Close the launcher when a game starts",
             It => "Chiudi il launcher quando avvii un gioco",
@@ -1211,8 +1263,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "IN GIOCO",
         },
         "bp_launching" => match lang {
-            En => "LAUNCHING",
-            It => "AVVIO IN CORSO",
+            En => "Launching…",
+            It => "Avvio…",
         },
         "bp_launching_game" => match lang {
             En => "Launching",

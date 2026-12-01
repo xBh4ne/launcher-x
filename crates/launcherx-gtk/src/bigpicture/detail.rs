@@ -595,6 +595,12 @@ impl Detail {
     }
 
     /// Focus the first action when returning from the top bar.
+    /// Writes a launch state on the Play pill without touching the page.
+    pub(crate) fn set_play_status(&self, text: &str, sensitive: bool) {
+        self.play.set_label(text);
+        self.play.set_sensitive(sensitive);
+    }
+
     pub(crate) fn focus_play(&self) {
         self.action_index.set(0);
         self.play.grab_focus();
