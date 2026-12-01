@@ -1423,15 +1423,20 @@ fn steam_browse_item(app_id: &str) -> Result<Value, ProviderError> {
     response.json()
 }
 
-/// Artwork for one game, resolved through the Steam store search when needed.
-pub fn steam_assets(game: &Game) -> Result<SteamAssets, ProviderError> {
-    let app_id = steam_app_id(game)?.ok_or(ProviderError::NotFound)?;
-    let data = steam_browse_item(&app_id)?;
+/// Store metadata and asset names for one app id.
+fn steam_browse_assets(app_id: &str) -> Result<SteamAssets, ProviderError> {
+    let data = steam_browse_item(app_id)?;
     let item = &data["response"]["store_items"][0];
     if item.is_null() {
         return Err(ProviderError::NotFound);
     }
-    Ok(parse_steam_assets(&app_id, item))
+    Ok(parse_steam_assets(app_id, item))
+}
+
+/// Artwork for one game, resolved through the Steam store search when needed.
+pub fn steam_assets(game: &Game) -> Result<SteamAssets, ProviderError> {
+    let app_id = steam_app_id(game)?.ok_or(ProviderError::NotFound)?;
+    steam_browse_assets(&app_id)
 }
 
 /// Downloads an image returned by a provider. Shared with the artwork and
@@ -1487,7 +1492,7 @@ fn fetch_steam(game: &Game) -> Result<CoverCandidate, ProviderError> {
         }
     }
 
-    for (app_id, title) in matches.into_iter().take(4) {
+    for (app_id, mut title) in matches.into_iter().take(4) {
         for url in steam_cover_urls(&app_id) {
             if steam_image_exists(&url)? {
                 tracing::debug!("Steam: selected appid={app_id} title={title:?} image={url}");
@@ -1501,6 +1506,31 @@ fn fetch_steam(game: &Game) -> Result<CoverCandidate, ProviderError> {
                     height: 900,
                 });
             }
+        }
+        // Newer apps only publish their assets under a hashed store path, so
+        // the predictable CDN names above answer 404. The store entry knows
+        // the real file name, which is what PEAK and other recent releases
+        // need.
+        if let Some((name, url)) = steam_browse_assets(&app_id)
+            .ok()
+            .and_then(|assets| assets.cover.map(|cover| (assets.name, cover)))
+            && steam_image_exists(&url)?
+        {
+            if !name.is_empty() {
+                title = name;
+            }
+            tracing::debug!(
+                "Steam: selected appid={app_id} title={title:?} image={url} (store asset)"
+            );
+            return Ok(CoverCandidate {
+                url,
+                kind: GridType::Static,
+                provider: ProviderKind::Steam,
+                resource_id: app_id,
+                title,
+                width: 600,
+                height: 900,
+            });
         }
     }
     if steam_known_app_id(game).is_some() {

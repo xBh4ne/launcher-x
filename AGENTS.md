@@ -197,7 +197,9 @@ accounts, no logins, no game installation/update management.
   for the 2:3 grid. Steam is keyless by design and sits last: it queries the
   public storefront search, matches local and Epic titles by name, uses the
   game's own app id for Steam imports, and validates each candidate with
-  `match_score` before checking the CDN really serves a portrait capsule. It is
+  `match_score` before checking the CDN really serves a portrait capsule. Try
+  the short CDN path first and fall back to the hashed store asset path: PEAK
+  and other recent apps only publish the latter, which made them look absent. It is
   what makes covers work for a user who configured nothing, so never make it
   require credentials. HTTP uses process-wide `ureq` agents so connections are
   reused across provider queries and downloads. RAWG, LaunchBox, ScreenScraper
