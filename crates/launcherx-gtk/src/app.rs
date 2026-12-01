@@ -2056,12 +2056,11 @@ impl Ui {
             }
             return;
         }
-        let (dirs, configs, fallback, grid) = {
+        let (dirs, configs, grid) = {
             let state = self.state.borrow();
             (
                 state.dirs.clone(),
                 state.settings.providers.clone(),
-                state.settings.cover_fallback,
                 state.settings.cover_type.grid_type(),
             )
         };
@@ -2115,11 +2114,7 @@ impl Ui {
                 games,
                 dirs,
                 configs,
-                CoverOptions {
-                    fallback,
-                    grid,
-                    prune,
-                },
+                CoverOptions { grid, prune },
                 cancel,
                 tx,
             );
@@ -2963,7 +2958,6 @@ fn games_added_by<'a>(
 /// from a fill-the-gaps run.
 #[derive(Debug, Clone, Copy)]
 struct CoverOptions {
-    fallback: bool,
     grid: launcherx_core::sgdb::GridType,
     prune: bool,
 }
@@ -2976,11 +2970,7 @@ fn run_cover_update(
     cancel: Arc<AtomicBool>,
     tx: jobs::Sender,
 ) {
-    let CoverOptions {
-        fallback,
-        grid,
-        prune,
-    } = options;
+    let CoverOptions { grid, prune } = options;
     use launcherx_core::cover_sources::{self, CoverOutcome};
     use launcherx_core::providers::{self, ProviderEvent};
 
@@ -3030,7 +3020,9 @@ fn run_cover_update(
         let result = providers::fetch_with_fallback_for_grid(
             &search_game,
             &configs,
-            fallback,
+            // Providers are always tried in order: a missing cover in the
+            // first source must never stop the next one.
+            true,
             &cancel,
             grid,
             |event| {

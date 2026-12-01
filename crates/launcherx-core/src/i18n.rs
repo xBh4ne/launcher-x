@@ -838,14 +838,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
                 "Trascina la maniglia per cambiare priorità. Sono disponibili solo SteamGridDB, IGDB e TheGamesDB."
             }
         },
-        "automatic_fallback" => match lang {
-            En => "Automatic fallback",
-            It => "Fallback automatico",
-        },
-        "automatic_fallback_desc" => match lang {
-            En => "Try the next source when one has no cover or fails.",
-            It => "Passa alla fonte successiva quando una non ha la copertina o fallisce.",
-        },
         "provider_enabled" => match lang {
             En => "Enabled",
             It => "Abilitata",

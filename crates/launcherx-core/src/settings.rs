@@ -121,8 +121,6 @@ pub struct Settings {
     pub global_env: BTreeMap<String, String>,
     /// Cover providers, in fallback priority order.
     pub providers: Vec<crate::providers::ProviderConfig>,
-    /// Try the next provider when one returns no cover.
-    pub cover_fallback: bool,
     /// Use the selected game's artwork as a contextual backdrop.
     pub big_picture_dynamic_background: bool,
     /// Strength of the dark scrim drawn over the dynamic backdrop (0.0-0.95).
@@ -167,7 +165,6 @@ impl Default for Settings {
             scan_local: true,
             global_env: BTreeMap::new(),
             providers: crate::providers::default_configs(),
-            cover_fallback: true,
             big_picture_dynamic_background: true,
             big_picture_background_dim: 0.75,
             big_picture_reduce_motion: false,

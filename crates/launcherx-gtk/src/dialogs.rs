@@ -2106,18 +2106,6 @@ pub fn open_settings(ui: Rc<Ui>) {
     refresh_row.add_suffix(&refresh_actions);
     cover_group.add(&refresh_row);
 
-    let fallback_row = adw::SwitchRow::builder()
-        .title(i18n::tr(lang, "automatic_fallback"))
-        .active(settings.cover_fallback)
-        .build();
-    {
-        let ui = ui.clone();
-        fallback_row.connect_active_notify(move |row| {
-            ui.state.borrow_mut().settings.cover_fallback = row.is_active();
-            persist(&ui);
-        });
-    }
-    cover_group.add(&fallback_row);
     rebuild_provider_rows(&cover_group, &ui);
     page.add(&cover_group);
 
