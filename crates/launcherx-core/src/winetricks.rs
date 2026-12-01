@@ -37,6 +37,8 @@ pub struct WinetricksReport {
     pub ran: bool,
     /// Verbs that were attempted and succeeded.
     pub verbs: Vec<String>,
+    /// Verbs that failed; the others were still attempted.
+    pub failed: Vec<String>,
     /// Verbs already present in the prefix.
     pub skipped: usize,
     pub error: Option<String>,
@@ -78,12 +80,16 @@ pub fn find() -> Option<PathBuf> {
 /// Splits a space separated verb list, dropping duplicates and anything that
 /// is not a plausible verb name.
 pub fn parse_verbs(text: &str) -> Vec<String> {
+    const RESERVED: &[&str] = &["winetricks", "wine", "proton", "-q", "-f", "--force"];
     let mut verbs = Vec::new();
     for verb in text.split_whitespace() {
         if !verb
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '.'))
         {
+            continue;
+        }
+        if RESERVED.contains(&verb.to_ascii_lowercase().as_str()) {
             continue;
         }
         if !verbs.iter().any(|existing| existing == verb) {
@@ -176,36 +182,76 @@ pub fn install(
     }
     let _ = fs::create_dir_all(dirs.logs_dir());
 
-    let Ok(mut log) = OpenOptions::new()
+    let mut done = installed;
+    let mut failed = Vec::new();
+    for verb in pending {
+        match run_verb(
+            &script,
+            &verb,
+            &prefix,
+            &wine_prefix,
+            &installation,
+            dirs,
+            game,
+        ) {
+            Ok(()) => {
+                report.ran = true;
+                done.insert(verb.clone());
+                if let Err(error) = write_marker(&marker, &done) {
+                    tracing::warn!("could not write the winetricks marker: {error}");
+                }
+                report.verbs.push(verb);
+            }
+            Err(error) => {
+                tracing::warn!("winetricks {verb} for {}: {error}", game.name);
+                failed.push(verb);
+            }
+        }
+    }
+    if !failed.is_empty() {
+        report.error = Some(format!("failed: {}", failed.join(", ")));
+    }
+    report.failed = failed;
+    report
+}
+
+fn run_verb(
+    script: &Path,
+    verb: &str,
+    prefix: &Path,
+    wine_prefix: &Path,
+    installation: &proton::ProtonInstallation,
+    dirs: &AppDirs,
+    game: &Game,
+) -> Result<(), String> {
+    let wine_bin = installation.path.join("files/bin");
+    let wine = wine_bin.join("wine");
+    let mut log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(dirs.logs_dir().join("winetricks.log"))
-    else {
-        report.error = Some("could not open logs/winetricks.log".to_string());
-        return report;
-    };
-    let _ = writeln!(
+        .map_err(|error| format!("could not open logs/winetricks.log: {error}"))?;
+    writeln!(
         log,
-        "\n== winetricks {} for {} in {}",
-        pending.join(" "),
+        "\n== winetricks {verb} for {} in {}",
         game.name,
         wine_prefix.display()
-    );
-    let Ok(log_err) = log.try_clone() else {
-        report.error = Some("could not open logs/winetricks.log".to_string());
-        return report;
-    };
+    )
+    .map_err(|error| format!("could not write logs/winetricks.log: {error}"))?;
+    let log_err = log
+        .try_clone()
+        .map_err(|error| format!("could not open logs/winetricks.log: {error}"))?;
 
-    let mut command = Command::new(&script);
+    let mut command = Command::new(script);
     command
         .arg("-q")
-        .args(&pending)
-        .env("WINEPREFIX", &wine_prefix)
+        .arg(verb)
+        .env("WINEPREFIX", wine_prefix)
         .env("WINE", &wine)
         .env("WINESERVER", wine_bin.join("wineserver"))
         .env("WINELOADER", &wine)
         .env("WINEDEBUG", "-all")
-        .env("STEAM_COMPAT_DATA_PATH", &prefix)
+        .env("STEAM_COMPAT_DATA_PATH", prefix)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
@@ -227,13 +273,9 @@ pub fn install(
     }
     command.process_group(0);
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            report.error = Some(format!("could not start winetricks: {error}"));
-            return report;
-        }
-    };
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start winetricks: {error}"))?;
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -245,36 +287,19 @@ pub fn install(
             }
             Err(error) => {
                 terminate(&mut child);
-                report.error = Some(format!("could not wait for winetricks: {error}"));
-                return report;
+                return Err(format!("could not wait for winetricks: {error}"));
             }
         }
     };
 
     match status {
-        Some(status) if status.success() => {
-            let mut done = installed;
-            done.extend(pending.iter().cloned());
-            if let Err(error) = write_marker(&marker, &done) {
-                tracing::warn!("could not write the winetricks marker: {error}");
-            }
-            report.ran = true;
-            report.verbs = pending;
-        }
-        Some(status) => {
-            report.error = Some(format!(
-                "winetricks exited with status {}",
-                status.code().unwrap_or(-1)
-            ));
-        }
-        None => {
-            report.error = Some(format!(
-                "winetricks timed out after {} minutes",
-                TIMEOUT.as_secs() / 60
-            ));
-        }
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(format!("exit status {}", status.code().unwrap_or(-1))),
+        None => Err(format!(
+            "timed out after {} minutes",
+            TIMEOUT.as_secs() / 60
+        )),
     }
-    report
 }
 
 fn wine_prefix(root: &Path) -> PathBuf {
@@ -383,7 +408,7 @@ mod tests {
     #[test]
     fn verb_list_is_cleaned_and_deduplicated() {
         assert_eq!(
-            parse_verbs("vcrun2022  d3dx9\tvcrun2022 bad;verb dotnet48"),
+            parse_verbs("winetricks -q vcrun2022  d3dx9\tvcrun2022 bad;verb dotnet48"),
             vec![
                 "vcrun2022".to_string(),
                 "d3dx9".to_string(),

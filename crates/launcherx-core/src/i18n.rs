@@ -527,8 +527,12 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Verbi winetricks",
         },
         "winetricks_verbs_sub" => match lang {
-            En => "Space separated, for example vcrun2022 d3dx9 d3dcompiler_47",
-            It => "Separati da spazio, per esempio vcrun2022 d3dx9 d3dcompiler_47",
+            En => {
+                "Space separated, without the winetricks command, for example vcrun2022 d3dx9 d3dcompiler_47"
+            }
+            It => {
+                "Separati da spazio, senza il comando winetricks, per esempio vcrun2022 d3dx9 d3dcompiler_47"
+            }
         },
         "winetricks_status" => match lang {
             En => "winetricks",
