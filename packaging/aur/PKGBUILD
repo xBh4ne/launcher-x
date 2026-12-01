@@ -10,6 +10,7 @@ license=('GPL-3.0-or-later')
 # ring compiles C/assembly objects; makepkg's global LTO flags break its final
 # link with lld. The Rust release profile already uses thin LTO.
 options=('!lto')
+conflicts=('rogue-launcher-git')
 depends=(
   'gtk4'
   'libadwaita'

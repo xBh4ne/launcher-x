@@ -1,0 +1,25 @@
+pkgbase = rogue-launcher-git
+	pkgdesc = A minimal Linux game launcher for Steam, Epic and DRM-free games (development)
+	pkgver = 1.0.r2.ge6a632b
+	pkgrel = 1
+	url = https://github.com/xBh4ne/rogue-launcher
+	arch = x86_64
+	license = GPL-3.0-or-later
+	makedepends = git
+	makedepends = rust
+	depends = gtk4
+	depends = libadwaita
+	depends = umu-launcher
+	depends = cabextract
+	depends = curl
+	depends = xdg-utils
+	optdepends = steam: import Steam games and provide Proton
+	optdepends = ffmpeg: extract icons from Windows executables
+	optdepends = icoextract: extract icons from Windows executables
+	provides = rogue-launcher
+	conflicts = rogue-launcher
+	options = !lto
+	source = git+https://github.com/xBh4ne/rogue-launcher.git
+	sha256sums = SKIP
+
+pkgname = rogue-launcher-git

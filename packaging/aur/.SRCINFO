@@ -15,6 +15,7 @@ pkgbase = rogue-launcher
 	optdepends = steam: import Steam games and provide Proton
 	optdepends = ffmpeg: extract icons from Windows executables
 	optdepends = icoextract: extract icons from Windows executables
+	conflicts = rogue-launcher-git
 	options = !lto
 	source = rogue-launcher-1.0.0.tar.gz::https://github.com/xBh4ne/rogue-launcher/archive/5ce42829cf13b0a5bc6b7c63af628a5b9c9b5846.tar.gz
 	sha256sums = 470ebfba95681cc6b5f6e45c17d78922664a97490f867e72f4ec7717286d39c8

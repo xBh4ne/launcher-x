@@ -1,4 +1,4 @@
-# AUR package
+togli# AUR package
 
 This directory contains the AUR package for Rogue Launcher. The package
 installs the release tag `v1.0` and lets pacman install the runtime
@@ -61,8 +61,19 @@ The package name `rogue-launcher` is currently free on the AUR.
 After that, `yay -S rogue-launcher` or `paru -S rogue-launcher` installs the
 application with its dependencies.
 
-When a new release is published, update `pkgver`, `_commit` and `sha256sums`,
-then regenerate `.SRCINFO`.
+`rogue-launcher-git` builds the current `master`, so it is the easiest package
+to use while developing. Install it with `yay -S rogue-launcher-git` and update
+it with `yay -Syu --devel` (or the paru equivalent).
+
+The stable package can be updated with:
+
+```sh
+./packaging/aur/update.sh
+```
+
+The script requires a clean tree and a commit already pushed to GitHub. It
+updates `pkgver`, `_commit`, `sha256sums` and `.SRCINFO`. Copy the two files to
+the AUR clone, commit and push.
 
 ## Notes
 

@@ -1,0 +1,64 @@
+# Maintainer: Rogue Launcher maintainers
+pkgname=rogue-launcher-git
+pkgver=1.0.r2.ge6a632b
+pkgrel=1
+pkgdesc="A minimal Linux game launcher for Steam, Epic and DRM-free games (development)"
+arch=('x86_64')
+url="https://github.com/xBh4ne/rogue-launcher"
+license=('GPL-3.0-or-later')
+options=('!lto')
+depends=(
+  'gtk4'
+  'libadwaita'
+  'umu-launcher'
+  'cabextract'
+  'curl'
+  'xdg-utils'
+)
+makedepends=('git' 'rust')
+optdepends=(
+  'steam: import Steam games and provide Proton'
+  'ffmpeg: extract icons from Windows executables'
+  'icoextract: extract icons from Windows executables'
+)
+provides=('rogue-launcher')
+conflicts=('rogue-launcher')
+source=('git+https://github.com/xBh4ne/rogue-launcher.git')
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/rogue-launcher"
+  local description
+  description=$(git describe --long --tags --abbrev=7 2>/dev/null || true)
+  if [[ -n $description ]]; then
+    printf '%s' "$description" | sed 's/^v//; s/-\([0-9]*\)-g/\.r\1.g/'
+  else
+    printf 'r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  fi
+}
+
+build() {
+  cd "$srcdir/rogue-launcher"
+  cargo build --release --locked --workspace
+}
+
+package() {
+  cd "$srcdir/rogue-launcher"
+
+  install -Dm755 target/release/rogue-launcher \
+    "$pkgdir/usr/bin/rogue-launcher"
+  install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
+    "$pkgdir/usr/share/applications/io.github.xBh4ne.LauncherX.desktop"
+  install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
+  for icon in assets/icons/hicolor/symbolic/apps/*.svg; do
+    install -Dm644 "$icon" \
+      "$pkgdir/usr/share/icons/hicolor/symbolic/apps/$(basename "$icon")"
+  done
+  install -Dm755 third_party/winetricks/winetricks \
+    "$pkgdir/usr/share/rogue-launcher/winetricks"
+  install -Dm644 third_party/winetricks/COPYING \
+    "$pkgdir/usr/share/rogue-launcher/winetricks-COPYING"
+  install -Dm644 LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
