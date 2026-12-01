@@ -1,0 +1,54 @@
+# Maintainer: Rogue Launcher maintainers
+pkgname=rogue-launcher
+pkgver=1.0.0
+pkgrel=1
+_commit=5ce42829cf13b0a5bc6b7c63af628a5b9c9b5846
+pkgdesc="A minimal Linux game launcher for Steam, Epic and DRM-free games"
+arch=('x86_64')
+url="https://github.com/xBh4ne/rogue-launcher"
+license=('GPL-3.0-or-later')
+# ring compiles C/assembly objects; makepkg's global LTO flags break its final
+# link with lld. The Rust release profile already uses thin LTO.
+options=('!lto')
+depends=(
+  'gtk4'
+  'libadwaita'
+  'umu-launcher'
+  'cabextract'
+  'curl'
+  'xdg-utils'
+)
+makedepends=('rust')
+optdepends=(
+  'steam: import Steam games and provide Proton'
+  'ffmpeg: extract icons from Windows executables'
+  'icoextract: extract icons from Windows executables'
+)
+source=("$pkgname-$pkgver.tar.gz::https://github.com/xBh4ne/rogue-launcher/archive/$_commit.tar.gz")
+sha256sums=('470ebfba95681cc6b5f6e45c17d78922664a97490f867e72f4ec7717286d39c8')
+
+build() {
+  cd "$srcdir/rogue-launcher-$_commit"
+  cargo build --release --locked --workspace
+}
+
+package() {
+  cd "$srcdir/rogue-launcher-$_commit"
+
+  install -Dm755 target/release/rogue-launcher \
+    "$pkgdir/usr/bin/rogue-launcher"
+  install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
+    "$pkgdir/usr/share/applications/io.github.xBh4ne.LauncherX.desktop"
+  install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
+  for icon in assets/icons/hicolor/symbolic/apps/*.svg; do
+    install -Dm644 "$icon" \
+      "$pkgdir/usr/share/icons/hicolor/symbolic/apps/$(basename "$icon")"
+  done
+  install -Dm755 third_party/winetricks/winetricks \
+    "$pkgdir/usr/share/rogue-launcher/winetricks"
+  install -Dm644 third_party/winetricks/COPYING \
+    "$pkgdir/usr/share/rogue-launcher/winetricks-COPYING"
+  install -Dm644 LICENSE \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

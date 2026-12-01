@@ -246,11 +246,34 @@ sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev cargo 
 
 ## Install
 
+### Arch/CachyOS (AUR)
+
+An AUR package is prepared in [`packaging/aur`](packaging/aur). Once it is
+published, pacman installs the runtime dependencies automatically:
+
+```sh
+yay -S rogue-launcher
+```
+
+or:
+
+```sh
+paru -S rogue-launcher
+```
+
+The package depends on GTK 4, Libadwaita, umu-launcher, cabextract, curl and
+xdg-utils. Steam, `ffmpeg` and `icoextract` are optional. Publishing
+instructions are in [`packaging/aur/README.md`](packaging/aur/README.md).
+Until the package is published, use the AppImage or build from source.
+
 ### AppImage
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
 (`RogueLauncher-1.0-x86_64.AppImage`).
+
+An AppImage cannot install system packages. Install the runtime dependencies
+above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
 chmod +x RogueLauncher-1.0-x86_64.AppImage
