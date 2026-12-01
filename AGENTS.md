@@ -227,7 +227,10 @@ accounts, no logins, no game installation/update management.
 - The game editor autosaves on field focus-out and switch/combo changes; there
   are no manual Save or Play buttons inside it.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
-  created if missing and removed when the game leaves the library.
+  created if missing and removed when the game leaves the library. The entry
+  icon is the executable icon when `icoextract` and `ffmpeg` are available,
+  then the game's own Steam client icon (cached in `icons/`, with a few day
+  negative marker), then the cover, then the launcher icon.
 - UI language (English/Italian) is auto-detected from the system locale and can
   be changed in Preferences (applies after restart).
 - Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
@@ -429,9 +432,11 @@ accounts, no logins, no game installation/update management.
   card/status/cover changes update only the affected game. Home backdrops are
   generated at 480×270 by a worker and cached in `cache/backdrops`; Library
   and Search extract the cover's Material You palette in a coalescing worker;
-  heroes, logos and square icons come from SteamGridDB,
-  are fetched by a dedicated worker, and are stored under `data/artwork` with
-  an `index.json` negative cache. Big Picture cards use the shared thumbnail
+  heroes and logos come from Steam first (keyless, so Big
+  Picture works without any API key) and SteamGridDB fills whatever Steam does
+  not publish; square icons stay SteamGridDB-only and fall back to the cover.
+  A dedicated worker fetches them and stores them under `data/artwork` with an
+  `index.json` negative cache. Big Picture cards use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.

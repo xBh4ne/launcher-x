@@ -1231,6 +1231,25 @@ fn fetch_thegamesdb(game: &Game, cfg: &ProviderConfig) -> Result<CoverCandidate,
 const STEAM_STORE_SEARCH: &str = "https://store.steampowered.com/api/storesearch";
 /// The same public CDN the Steam client uses for its grid artwork.
 const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
+/// Store metadata used by the Steam client itself, including every asset name.
+const STEAM_STORE_ITEMS: &str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1";
+const STEAM_ASSET_BASE: &str = "https://shared.steamstatic.com/store_item_assets/";
+const STEAM_COMMUNITY_BASE: &str = "https://shared.steamstatic.com/community_assets/images/apps";
+
+/// Every piece of artwork Steam publishes for one app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SteamAssets {
+    pub app_id: String,
+    pub name: String,
+    /// 600x900 portrait capsule.
+    pub cover: Option<String>,
+    /// Wide library hero (1920x620 or larger).
+    pub hero: Option<String>,
+    /// Transparent title logo.
+    pub logo: Option<String>,
+    /// Square client icon (32x32), the one Steam uses for shortcuts.
+    pub icon: Option<String>,
+}
 
 /// Steam app id when the game was imported from Steam.
 fn steam_known_app_id(game: &Game) -> Option<String> {
@@ -1338,6 +1357,116 @@ fn steam_image_exists(url: &str) -> Result<bool, ProviderError> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     Ok(content_type.starts_with("image/"))
+}
+
+/// Resolves the Steam app id for a game: directly for Steam imports, by title
+/// on the public store search otherwise.
+pub fn steam_app_id(game: &Game) -> Result<Option<String>, ProviderError> {
+    if let Some(app_id) = steam_known_app_id(game) {
+        return Ok(Some(app_id));
+    }
+    for variant in search_variants(&game.name).into_iter().take(4) {
+        if let Some((app_id, _)) = steam_search(&variant)?.into_iter().next() {
+            return Ok(Some(app_id));
+        }
+    }
+    Ok(None)
+}
+
+fn steam_store_url(format: &str, filename: &str) -> String {
+    format!(
+        "{STEAM_ASSET_BASE}{}",
+        format.replace("${FILENAME}", filename)
+    )
+}
+
+/// Parses the `GetItems` store entry into public URLs.
+fn parse_steam_assets(app_id: &str, item: &Value) -> SteamAssets {
+    let format = item["assets"]["asset_url_format"]
+        .as_str()
+        .unwrap_or_default();
+    let asset = |key: &str| {
+        item["assets"][key]
+            .as_str()
+            .filter(|filename| !filename.is_empty() && !format.is_empty())
+            .map(|filename| steam_store_url(format, filename))
+    };
+    let icon = item["assets"]["community_icon"]
+        .as_str()
+        .filter(|hash| !hash.is_empty())
+        .map(|hash| format!("{STEAM_COMMUNITY_BASE}/{app_id}/{hash}.jpg"));
+    SteamAssets {
+        app_id: app_id.to_string(),
+        name: item["name"].as_str().unwrap_or_default().to_string(),
+        cover: asset("library_capsule"),
+        hero: asset("library_hero"),
+        logo: asset("logo").or_else(|| {
+            // Older entries do not list the logo; the client CDN still has it.
+            Some(format!("{STEAM_CDN}/{app_id}/logo.png"))
+        }),
+        icon,
+    }
+}
+
+fn steam_browse_item(app_id: &str) -> Result<Value, ProviderError> {
+    let input = format!(
+        r#"{{"ids":[{{"appid":{app_id}}}],"context":{{"language":"english","country_code":"US"}},"data_request":{{"include_assets":true}}}}"#
+    );
+    let url = format!("{STEAM_STORE_ITEMS}?input_json={}", url_escape(&input));
+    let response = get(
+        ProviderKind::Steam,
+        "api.steampowered.com/IStoreBrowseService/GetItems",
+        &url,
+        &[],
+    )?;
+    response.ensure_success()?;
+    response.json()
+}
+
+/// Artwork for one game, resolved through the Steam store search when needed.
+pub fn steam_assets(game: &Game) -> Result<SteamAssets, ProviderError> {
+    let app_id = steam_app_id(game)?.ok_or(ProviderError::NotFound)?;
+    let data = steam_browse_item(&app_id)?;
+    let item = &data["response"]["store_items"][0];
+    if item.is_null() {
+        return Err(ProviderError::NotFound);
+    }
+    Ok(parse_steam_assets(&app_id, item))
+}
+
+/// Downloads an image returned by a provider. Shared with the artwork and
+/// desktop icon code so limits and error mapping stay identical.
+pub fn fetch_image(url: &str) -> Result<Vec<u8>, ProviderError> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(ProviderError::ImageUrl(url.to_string()));
+    }
+    let mut response = agent()
+        .get(url)
+        .header("Accept", "image/*")
+        .call()
+        .map_err(classify_ureq)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(http_error(status, ""));
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(32 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|error| ProviderError::Network(error.to_string()))?;
+    if content_type.starts_with("text/") {
+        return Err(ProviderError::Download(format!(
+            "unexpected content type {content_type}"
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Steam covers every game, not just the ones from the Steam library: a Steam
@@ -2011,6 +2140,44 @@ mod tests {
         let mut broken = game.clone();
         broken.app_id = Some("dota".into());
         assert_eq!(steam_known_app_id(&broken), None);
+    }
+
+    #[test]
+    fn parses_steam_store_assets() {
+        let item = serde_json::json!({
+            "name": "Hades",
+            "assets": {
+                "asset_url_format": "steam/apps/1145360/${FILENAME}?t=1",
+                "library_capsule": "library_600x900.jpg",
+                "library_hero": "library_hero.jpg",
+                "community_icon": "8a3fca36a00883e8066263ad35dd15d77a1f9abc"
+            }
+        });
+        let assets = parse_steam_assets("1145360", &item);
+        assert_eq!(assets.name, "Hades");
+        assert_eq!(
+            assets.cover.as_deref(),
+            Some(
+                "https://shared.steamstatic.com/store_item_assets/steam/apps/1145360/library_600x900.jpg?t=1"
+            )
+        );
+        assert_eq!(
+            assets.hero.as_deref(),
+            Some(
+                "https://shared.steamstatic.com/store_item_assets/steam/apps/1145360/library_hero.jpg?t=1"
+            )
+        );
+        assert_eq!(
+            assets.icon.as_deref(),
+            Some(
+                "https://shared.steamstatic.com/community_assets/images/apps/1145360/8a3fca36a00883e8066263ad35dd15d77a1f9abc.jpg"
+            )
+        );
+        // The logo is not part of the asset map, so the client CDN is used.
+        assert_eq!(
+            assets.logo.as_deref(),
+            Some("https://cdn.cloudflare.steamstatic.com/steam/apps/1145360/logo.png")
+        );
     }
 
     #[test]

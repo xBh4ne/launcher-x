@@ -95,7 +95,8 @@ path.
   executable name for generic folders (`Game`, `bin`, `Win64`, ...). Folder,
   display name, independent cover-search title and executable stay separate;
   ids are stable across rescans. Local games also get a one-way `.desktop`
-  entry in the application menu.
+  entry in the application menu, which uses the game's own Steam client icon
+  when one is available.
 - **Online-fix support** based on
   [onlinefix-linux](https://github.com/ZzEdovec/onlinefix-linux): markers such as
   `OnlineFix*.dll`, `steamfix.ini`, `winmm.txt`, `dlllist.txt`,

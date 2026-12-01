@@ -8,8 +8,8 @@
 //! launcher never reads back manual edits from the applications folder.
 //!
 //! The entry icon is the game's own executable icon when it can be extracted
-//! (via `icoextract`/`ffmpeg`), falling back to the SteamGridDB cover and then
-//! to the Rogue Launcher icon.
+//! (via `icoextract`/`ffmpeg`), then the Steam client icon, then the cover and
+//! finally the Rogue Launcher icon.
 
 use std::collections::HashSet;
 use std::fs;
@@ -19,6 +19,9 @@ use std::process::Command;
 use crate::fsutil::write_atomic;
 use crate::model::{Game, Source};
 use crate::util::slugify;
+
+/// A missing Steam icon is retried after this delay, not on every rescan.
+const STEAM_ICON_RETRY_SECS: u64 = 3 * 24 * 60 * 60;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DesktopSync {
@@ -55,6 +58,11 @@ fn resolve_icon(game: &Game, icons_dir: &Path, fallback: &str) -> String {
             return png.display().to_string();
         }
     }
+    // Steam ships a client icon for every game it knows. It is the icon Steam
+    // itself puts on its shortcuts, unlike a squashed cover.
+    if let Some(icon) = steam_icon(game, icons_dir) {
+        return icon;
+    }
     if let Some(cover) = game.cover.as_ref().filter(|path| path.is_file()) {
         let extension = cover
             .extension()
@@ -79,6 +87,66 @@ fn resolve_icon(game: &Game, icons_dir: &Path, fallback: &str) -> String {
         }
     }
     fallback.to_string()
+}
+
+/// The game's own Steam client icon, cached as a PNG in the icons directory.
+///
+/// Lookups are keyed by the display name, so renaming a game asks Steam again.
+/// A miss is remembered for a few days to keep rescans off the network.
+fn steam_icon(game: &Game, icons_dir: &Path) -> Option<String> {
+    // Tests must never touch the network.
+    if cfg!(test) {
+        return None;
+    }
+    let key = format!(
+        "{}-{}",
+        slugify(&game.id),
+        crate::util::fnv1a_hex(&game.name)
+    );
+    for extension in ["png", "jpg", "webp"] {
+        let cached = icons_dir.join(format!("steam-{key}.{extension}"));
+        if cached.is_file() {
+            return Some(cached.display().to_string());
+        }
+    }
+    let marker = icons_dir.join(format!("steam-{key}.missing"));
+    if let Ok(metadata) = fs::metadata(&marker)
+        && let Ok(modified) = metadata.modified()
+        && modified
+            .elapsed()
+            .map(|age| age.as_secs() < STEAM_ICON_RETRY_SECS)
+            .unwrap_or(false)
+    {
+        return None;
+    }
+
+    let bytes = crate::providers::steam_assets(game)
+        .ok()
+        .and_then(|assets| assets.icon)
+        .and_then(|url| crate::providers::fetch_image(&url).ok());
+    let Some(bytes) = bytes else {
+        remember_missing_steam_icon(icons_dir, &marker);
+        return None;
+    };
+    let Some(extension) = crate::covers::sniff_image_extension(&bytes) else {
+        remember_missing_steam_icon(icons_dir, &marker);
+        return None;
+    };
+    if fs::create_dir_all(icons_dir).is_err() {
+        return None;
+    }
+    let path = icons_dir.join(format!("steam-{key}.{extension}"));
+    if write_atomic(&path, &bytes, false).is_err() {
+        return None;
+    }
+    let _ = fs::remove_file(&marker);
+    Some(path.display().to_string())
+}
+
+fn remember_missing_steam_icon(icons_dir: &Path, marker: &Path) {
+    if fs::create_dir_all(icons_dir).is_ok() {
+        let _ = fs::write(marker, b"");
+    }
 }
 
 /// Finds the static cover that belongs to an animated one (`foo-animated.webp`

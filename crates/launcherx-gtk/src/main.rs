@@ -45,6 +45,9 @@ struct Args {
     /// Query the cover providers for a title, download the cover and exit.
     #[arg(long, value_name = "TITLE")]
     check_covers: Option<String>,
+    /// Print the Steam hero, logo and icon URLs for a title and exit.
+    #[arg(long, value_name = "TITLE")]
+    check_artwork: Option<String>,
     /// Restrict --check-covers to one provider (igdb, rawg, steamgriddb, ...).
     #[arg(long, value_name = "PROVIDER")]
     provider: Option<String>,
@@ -71,6 +74,10 @@ fn main() {
     }
     if let Some(title) = &args.check_covers {
         check_covers(title, args.provider.as_deref());
+        return;
+    }
+    if let Some(title) = &args.check_artwork {
+        check_artwork(title);
         return;
     }
 
@@ -268,6 +275,37 @@ fn check_covers(title: &str, provider: Option<&str>) {
                 if result.has_errors() { "yes" } else { "no" }
             );
         }
+    }
+}
+
+fn check_artwork(title: &str) {
+    use launcherx_core::model::{Game, LaunchMode, Source};
+    use launcherx_core::providers;
+
+    let mut game = Game::new("probe:artwork", title, Source::Local, LaunchMode::Native);
+    game.name = title.to_string();
+    match providers::steam_assets(&game) {
+        Ok(assets) => {
+            println!("Steam app {} ({})", assets.app_id, assets.name);
+            for (label, url) in [
+                ("cover", assets.cover),
+                ("hero", assets.hero),
+                ("logo", assets.logo),
+                ("icon", assets.icon),
+            ] {
+                match url {
+                    Some(url) => {
+                        let status = match providers::fetch_image(&url) {
+                            Ok(bytes) => format!("{} bytes", bytes.len()),
+                            Err(error) => format!("failed: {error}"),
+                        };
+                        println!("  {label}: {url} ({status})");
+                    }
+                    None => println!("  {label}: not published"),
+                }
+            }
+        }
+        Err(error) => println!("Artwork lookup failed: {error}"),
     }
 }
 

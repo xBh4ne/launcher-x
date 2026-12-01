@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SteamGridDB hero, logo and icon assets for the Big Picture home screen.
+//! Hero, logo and icon artwork for the Big Picture home screen.
 //!
 //! The grid covers remain the source of truth for the library. This module adds
 //! the extra artwork used by the console-style presentation: a wide hero, a
-//! transparent title logo and a square icon. Assets are downloaded once,
-//! cached on disk and described by a small JSON index, so selecting a game
-//! again never touches the network.
+//! transparent title logo and a square icon. Steam is queried first because it
+//! needs no key; SteamGridDB fills the gaps when it is configured. Assets are
+//! downloaded once, cached on disk and described by a small JSON index, so
+//! selecting a game again never touches the network.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -160,48 +161,66 @@ pub fn fetch_artwork(
         // time a game without artwork is selected.
         return paths;
     }
-    if api_key.trim().is_empty() {
-        return old;
-    }
-
-    let client = SgdbClient::new(api_key.trim());
-    let mut lists = if is_direct_source(game) {
-        fetch_lists(
-            api_key,
-            AssetSource::Steam(game.app_id.clone().unwrap_or_default()),
-        )
-    } else {
-        AssetLists::default()
-    };
-    let mut sgdb_id = None;
-    // Platform lookup only makes sense for a numeric app id, and if it failed
-    // or returned nothing, searching by title is the reliable fallback.
-    if lists.is_empty()
-        && let Some(id) = resolve_game_id(&client, game)
-    {
-        sgdb_id = Some(id);
-        lists = fetch_lists(api_key, AssetSource::Game(id));
-    }
-    if lists.is_empty() && lists.errors > 0 {
-        // Authentication/network failures must not become a three-day
-        // "no artwork" cache entry; keep the previous files and retry later.
-        return old;
-    }
-
     let dir = artwork_root.join(slugify(&game.id));
-    let hero = match choose_hero(&lists.heroes) {
-        Some(asset) => download_asset(&client, asset, &dir, "hero", old.hero.as_deref()),
-        None => old.hero.clone(),
-    };
-    let logo = match choose_logo(&lists.logos) {
-        Some(asset) => download_asset(&client, asset, &dir, "logo", old.logo.as_deref()),
-        None => old.logo.clone(),
-    };
-    let icon = match choose_icon(&lists.icons) {
-        Some(asset) => download_asset(&client, asset, &dir, "icon", old.icon.as_deref()),
-        None => old.icon.clone(),
-    };
-    let paths = ArtworkPaths { hero, logo, icon }.existing();
+    let mut paths = old.clone();
+
+    // Big Picture never shows animated covers, so Steam is the default artwork
+    // source: it needs no key and gives every Steam game a hero and a logo.
+    // SteamGridDB, when configured, only fills what Steam could not provide.
+    if let Ok(assets) = crate::providers::steam_assets(game) {
+        if let Some(url) = assets.hero.as_deref() {
+            paths.hero = download_url(url, &dir, "hero", paths.hero.as_deref());
+        }
+        if let Some(url) = assets.logo.as_deref() {
+            paths.logo = download_url(url, &dir, "logo", paths.logo.as_deref());
+        }
+    }
+
+    let key = api_key.trim();
+    let mut sgdb_id = None;
+    if !key.is_empty() && (paths.hero.is_none() || paths.logo.is_none() || paths.icon.is_none()) {
+        let client = SgdbClient::new(key);
+        let mut lists = if is_direct_source(game) {
+            fetch_lists(
+                key,
+                AssetSource::Steam(game.app_id.clone().unwrap_or_default()),
+            )
+        } else {
+            AssetLists::default()
+        };
+        // Platform lookup only makes sense for a numeric app id, and if it
+        // failed or returned nothing, searching by title is the reliable
+        // fallback.
+        if lists.is_empty()
+            && let Some(id) = resolve_game_id(&client, game)
+        {
+            sgdb_id = Some(id);
+            lists = fetch_lists(key, AssetSource::Game(id));
+        }
+        if lists.is_empty() && lists.errors > 0 {
+            // Authentication/network failures must not become a three-day
+            // "no artwork" cache entry; keep the previous files and retry.
+            return old;
+        }
+
+        if paths.hero.is_none()
+            && let Some(asset) = choose_hero(&lists.heroes)
+        {
+            paths.hero = download_asset(&client, asset, &dir, "hero", paths.hero.as_deref());
+        }
+        if paths.logo.is_none()
+            && let Some(asset) = choose_logo(&lists.logos)
+        {
+            paths.logo = download_asset(&client, asset, &dir, "logo", paths.logo.as_deref());
+        }
+        if paths.icon.is_none()
+            && let Some(asset) = choose_icon(&lists.icons)
+        {
+            paths.icon = download_asset(&client, asset, &dir, "icon", paths.icon.as_deref());
+        }
+    }
+
+    let paths = paths.existing();
     let failed = paths.is_empty();
     cache.set(
         &game.id,
@@ -323,6 +342,32 @@ fn download_asset(
     previous: Option<&Path>,
 ) -> Option<PathBuf> {
     let bytes = match client.download(&asset.url) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return previous.map(Path::to_path_buf),
+        Err(error) => {
+            tracing::warn!("artwork download failed for {stem}: {error}");
+            return previous.map(Path::to_path_buf);
+        }
+    };
+    let Some(extension) = sniff_image_extension(&bytes) else {
+        tracing::warn!("artwork {stem} is not a supported image");
+        return previous.map(Path::to_path_buf);
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return previous.map(Path::to_path_buf);
+    }
+    let path = dir.join(format!("{stem}.{extension}"));
+    if let Err(error) = write_atomic(&path, &bytes, false) {
+        tracing::warn!("could not store artwork {stem}: {error}");
+        return previous.map(Path::to_path_buf);
+    }
+    prune_variants(dir, stem, &path);
+    Some(path)
+}
+
+/// Downloads one artwork URL from a keyless source (Steam).
+fn download_url(url: &str, dir: &Path, stem: &str, previous: Option<&Path>) -> Option<PathBuf> {
+    let bytes = match crate::providers::fetch_image(url) {
         Ok(bytes) if !bytes.is_empty() => bytes,
         Ok(_) => return previous.map(Path::to_path_buf),
         Err(error) => {
