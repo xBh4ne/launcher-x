@@ -379,7 +379,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let ui_weak = ui.clone();
     let holder = save_holder.clone();
     exe_pick.connect_clicked(move |_| {
-        let row = exe_row_weak.upgrade().unwrap();
+        let Some(row) = exe_row_weak.upgrade() else {
+            return;
+        };
         let value = exe_value_weak.clone();
         let ui = ui_weak.clone();
         let holder = holder.clone();
@@ -517,12 +519,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     );
     let prefix_pick = path_button(i18n::tr(lang, "choose"));
     prefix_row.add_suffix(&prefix_pick);
+    // A picked prefix was a one-way choice: this restores the automatic
+    // per-game prefix without closing the editor.
+    let prefix_reset = path_button(i18n::tr(lang, "reset"));
+    prefix_row.add_suffix(&prefix_reset);
     let prefix_row_weak = prefix_row.downgrade();
     let prefix_value_weak = prefix_value.clone();
     let ui_for_prefix = ui.clone();
     let holder = save_holder.clone();
     prefix_pick.connect_clicked(move |_| {
-        let row = prefix_row_weak.upgrade().unwrap();
+        let Some(row) = prefix_row_weak.upgrade() else {
+            return;
+        };
         let value = prefix_value_weak.clone();
         let ui = ui_for_prefix.clone();
         let holder = holder.clone();
@@ -534,6 +542,20 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
         });
     });
+    {
+        let prefix_row_weak = prefix_row.downgrade();
+        let prefix_value = prefix_value.clone();
+        let holder = save_holder.clone();
+        prefix_reset.connect_clicked(move |_| {
+            *prefix_value.borrow_mut() = None;
+            if let Some(row) = prefix_row_weak.upgrade() {
+                row.set_subtitle(i18n::tr(lang, "automatic_per_game"));
+            }
+            if let Some(save) = holder.borrow().as_ref() {
+                save();
+            }
+        });
+    }
     proton_group.add(&prefix_row);
 
     page.add(&proton_group);
@@ -862,7 +884,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     dialog.add(&page);
     let ui_close = ui.clone();
     let editor_id = game_id.to_string();
+    let holder = save_holder.clone();
     dialog.connect_closed(move |_| {
+        // A field can still hold an edit when the dialog is dismissed with Esc
+        // or the close button: focus-out is not guaranteed in that case.
+        if let Some(save) = holder.borrow().as_ref() {
+            save();
+        }
         ui_close.editor_cover_rows.borrow_mut().remove(&editor_id);
         persist(&ui_close);
         ui_close.resume_animations();
@@ -894,6 +922,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             let mut structure_changed = false;
             let mut state = ui.state.borrow_mut();
             if let Some(game) = state.library.game_mut(&game_id) {
+                let mode_changed = mode != game.launch_mode;
                 if !name.is_empty() {
                     game.name = name.clone();
                 }
@@ -907,8 +936,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 }
                 game.arguments = args_entry.text().to_string();
                 game.launch_mode = mode;
-                game.meta
-                    .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
+                if mode_changed {
+                    game.meta
+                        .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
+                }
                 game.executable = exe_value.borrow().clone();
                 game.proton = proton_path;
                 game.prefix = prefix_value.borrow().clone();
@@ -1783,7 +1814,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     let library_group_weak = library_group.downgrade();
     add_folder.connect_clicked(move |_| {
         let ui = ui_add.clone();
-        let group = library_group_weak.upgrade().unwrap();
+        let Some(group) = library_group_weak.upgrade() else {
+            return;
+        };
         let dialog = gtk::FileDialog::builder()
             .title("Select a folder containing games")
             .modal(true)
@@ -1825,7 +1858,9 @@ pub fn open_settings(ui: Rc<Ui>) {
     let prefix_row_weak = prefix_row.downgrade();
     let ui_pick = ui.clone();
     prefix_pick.connect_clicked(move |_| {
-        let row = prefix_row_weak.upgrade().unwrap();
+        let Some(row) = prefix_row_weak.upgrade() else {
+            return;
+        };
         let ui = ui_pick.clone();
         let dialog = gtk::FileDialog::builder()
             .title("Select the parent folder for local game prefixes")
@@ -2102,21 +2137,33 @@ pub fn open_settings(ui: Rc<Ui>) {
     tracing::debug!("preferences built in {:?}", started.elapsed());
 }
 
-fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<Ui>) {
-    // The group also owns its header suffix (the add button). Removing
-    // `first_child()` in a loop would try to remove that suffix forever and
-    // freeze the dialog, so collect only the rows we added ourselves.
+fn clear_folder_rows(group: &adw::PreferencesGroup) {
     let mut rows = Vec::new();
-    let mut child = group.first_child();
-    while let Some(widget) = child {
-        if let Ok(row) = widget.clone().downcast::<adw::ActionRow>() {
-            rows.push(row);
-        }
-        child = widget.next_sibling();
-    }
+    collect_folder_rows(group.upcast_ref(), &mut rows);
     for row in rows {
         group.remove(&row);
     }
+}
+
+fn collect_folder_rows(widget: &gtk::Widget, out: &mut Vec<adw::ActionRow>) {
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Ok(row) = next.clone().downcast::<adw::ActionRow>()
+            && row.has_css_class("folder-row")
+        {
+            out.push(row);
+        }
+        collect_folder_rows(&next, out);
+        child = next.next_sibling();
+    }
+}
+
+fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<Ui>) {
+    // AdwPreferencesGroup keeps rows inside an internal list box, so they are
+    // not direct children: a flat `first_child()` walk found none and old rows
+    // stayed on screen (and multiplied) when a folder was removed. Collect the
+    // marked rows recursively; the prefix row in the same group has no marker.
+    clear_folder_rows(group);
     for path in paths {
         let row = action_row("", &path.display().to_string());
         let lang = i18n::resolve(ui.state.borrow().settings.language.as_deref());
@@ -2125,6 +2172,7 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
                 .and_then(|name| name.to_str())
                 .unwrap_or(i18n::tr(lang, "games_folder")),
         );
+        row.add_css_class("folder-row");
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
             .tooltip_text(i18n::tr(lang, "remove_folder"))
@@ -2228,6 +2276,8 @@ fn provider_entry(
         if kind == ProviderKind::SteamGridDb && matches!(field, ProviderField::ApiKey) {
             state.settings.sgdb_api_key = entry.text().to_string();
         }
+        drop(state);
+        persist(&ui);
     });
     expander.add_row(&row);
 }
@@ -2589,6 +2639,57 @@ mod tests {
         assert_eq!(count(&group), 7);
         clear_provider_rows(&group);
         assert_eq!(count(&group), 0);
+    }
+
+    #[test]
+    fn folder_rows_are_removed_without_touching_the_prefix_row() {
+        // Regression: AdwPreferencesGroup nests rows in an internal list box,
+        // so a flat first_child walk found none and removed folders stayed.
+        if gtk::init().is_err() {
+            return;
+        }
+        let group = adw::PreferencesGroup::new();
+        let prefix = adw::ActionRow::new();
+        prefix.add_css_class("prefix-row");
+        group.add(&prefix);
+        for _ in 0..3 {
+            let row = adw::ActionRow::new();
+            row.add_css_class("folder-row");
+            group.add(&row);
+        }
+        let count = |group: &adw::PreferencesGroup| {
+            let mut rows = Vec::new();
+            collect_folder_rows(group.upcast_ref(), &mut rows);
+            rows.len()
+        };
+        assert_eq!(count(&group), 3);
+        clear_folder_rows(&group);
+        assert_eq!(count(&group), 0);
+        // The prefix row belongs to the same group and must survive.
+        let mut child = group.first_child();
+        let mut found = false;
+        while let Some(widget) = child {
+            if let Ok(row) = widget.clone().downcast::<adw::ActionRow>() {
+                found |= row.has_css_class("prefix-row");
+            }
+            child = widget.next_sibling();
+        }
+        assert!(!found, "rows live inside the internal list box");
+        let mut walk = Vec::new();
+        collect_all_action_rows(group.upcast_ref(), &mut walk);
+        assert_eq!(walk.len(), 1);
+        assert!(walk[0].has_css_class("prefix-row"));
+    }
+
+    fn collect_all_action_rows(widget: &gtk::Widget, out: &mut Vec<adw::ActionRow>) {
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            if let Ok(row) = next.clone().downcast::<adw::ActionRow>() {
+                out.push(row);
+            }
+            collect_all_action_rows(&next, out);
+            child = next.next_sibling();
+        }
     }
 
     #[test]

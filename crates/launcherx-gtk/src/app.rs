@@ -3247,8 +3247,10 @@ fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
     }
     if settings.scan_local {
         entries.push((Filter::Local, "folder-symbolic".to_string()));
+        // Online-fix games are local games: the category has no meaning while
+        // local folders are disabled.
+        entries.push((Filter::Fixed, "web-browser-symbolic".to_string()));
     }
-    entries.push((Filter::Fixed, "web-browser-symbolic".to_string()));
     for (filter, icon) in entries {
         let row = adw::ActionRow::builder().title(filter.title(lang)).build();
         row.set_widget_name(filter.name());
@@ -3308,6 +3310,41 @@ fn show_about(window: &adw::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn online_fix_category_follows_local_sources() {
+        // The desktop sidebar builds its rows from the enabled import sources.
+        if gtk::init().is_err() {
+            return;
+        }
+        let list = gtk::ListBox::new();
+        let names = |list: &gtk::ListBox| {
+            let mut names = Vec::new();
+            let mut child = list.first_child();
+            while let Some(widget) = child {
+                names.push(widget.widget_name().to_string());
+                child = widget.next_sibling();
+            }
+            names
+        };
+        let disabled = Settings {
+            scan_local: false,
+            ..Default::default()
+        };
+        fill_category_list(&list, Lang::En, &disabled);
+        let hidden = names(&list);
+        assert!(!hidden.contains(&"local".to_string()));
+        assert!(!hidden.contains(&"fixed".to_string()));
+
+        let enabled = Settings {
+            scan_local: true,
+            ..Default::default()
+        };
+        fill_category_list(&list, Lang::En, &enabled);
+        let shown = names(&list);
+        assert!(shown.contains(&"local".to_string()));
+        assert!(shown.contains(&"fixed".to_string()));
+    }
 
     #[test]
     fn scan_only_returns_games_that_were_not_known_before() {
