@@ -224,6 +224,8 @@ pub struct Ui {
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
     /// Current cover size in the desktop grid, derived from the column count.
     pub(crate) tile_size: Cell<(i32, i32)>,
+    /// Last grid width seen by the resize poll.
+    last_flow_width: Cell<i32>,
     tile_relayout: RefCell<Option<glib::SourceId>>,
     rx: RefCell<Option<jobs::Receiver>>,
     /// Cancels the job-channel async watch when the UI is dropped.
@@ -460,7 +462,7 @@ pub fn activate(
         .max_children_per_line(20)
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["no-hover"])
-        .column_spacing(14)
+        .column_spacing(8)
         .row_spacing(14)
         .margin_top(16)
         .margin_bottom(24)
@@ -631,6 +633,7 @@ pub fn activate(
         tx,
         tiles: RefCell::new(HashMap::new()),
         tile_size: Cell::new((0, 0)),
+        last_flow_width: Cell::new(0),
         tile_relayout: RefCell::new(None),
         rx: RefCell::new(Some(rx)),
         job_watch: RefCell::new(None),
@@ -651,6 +654,8 @@ pub fn activate(
         cancelled_sessions: RefCell::new(HashSet::new()),
     });
 
+    cursors::apply_on_map(&ui.window);
+    ui.connect_signals();
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
     ui.setup_monitors();
@@ -926,33 +931,21 @@ impl Ui {
     /// Recomputes the cover size from the column count and the grid width.
     /// Tiles are resized in place, never recreated, so covers keep playing.
     fn compute_tile_dims(&self) -> (i32, i32) {
-        const GAP: f64 = 14.0;
-        // The cover size is ours to decide: a normal, readable tile. The
-        // column count follows from the space left by the first row, and the
-        // tiles stretch to the row edge. Never pin the column count on the
-        // FlowBox: its minimum width would then prevent the window from
-        // shrinking.
-        const NOMINAL: f64 = 180.0;
         let allocated = self.flow.width();
-        let available = if allocated > 0 {
-            allocated as f64
-        } else {
-            // Before the first allocation, estimate from the window so tiles
-            // are created at the right size and do not reload on the first
-            // relayout.
+        if allocated > 0 {
+            return Self::tile_dims_for(allocated);
+        }
+        // Before the first allocation, estimate from the window so tiles are
+        // created at the right size and do not reload on the first relayout.
+        let sidebar = {
             let state = self.state.borrow();
-            let sidebar = if state.settings.sidebar_visible {
+            if state.settings.sidebar_visible {
                 settings::clamp_sidebar_width(state.settings.sidebar_width) + 6
             } else {
                 0
-            };
-            (self.window.width() - sidebar).max(640) as f64
+            }
         };
-        let columns = ((available + GAP) / (NOMINAL + GAP))
-            .floor()
-            .clamp(1.0, 20.0);
-        let width = ((available - (columns - 1.0) * GAP) / columns).max(120.0);
-        (width.round() as i32, (width * 1.5).round() as i32)
+        Self::tile_dims_for((self.window.width() - sidebar).max(640))
     }
 
     fn schedule_tile_relayout(self: &Rc<Self>) {
@@ -960,7 +953,7 @@ impl Ui {
             id.remove();
         }
         let ui = self.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(140), move || {
+        let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
             ui.tile_relayout.borrow_mut().take();
             ui.relayout_tiles(true);
         });
@@ -990,6 +983,30 @@ impl Ui {
         for id in ids {
             self.reload_cover_tile(&id);
         }
+    }
+
+    /// Cover size for a grid `available` pixels wide.
+    ///
+    /// The size is a developer choice: a normal, readable tile. As the window grows
+    /// the covers stretch a few pixels to absorb the slack, so the gap between them
+    /// never changes; once another column fits, the covers snap back to the
+    /// nominal size with one more column. Never pin the column count on the
+    /// FlowBox, because its minimum width would then stop the window from
+    /// shrinking.
+    fn tile_dims_for(available: i32) -> (i32, i32) {
+        // FlowBox spacing plus the 3 px child padding on each side.
+        const GAP: f64 = 8.0;
+        const NOMINAL: f64 = 180.0;
+        // `GtkFlowBoxChild` adds 3 px of padding per side from the theme, so a
+        // tile's minimum width is `cover + TILE_EXTRA`.
+        const TILE_EXTRA: f64 = 6.0;
+        let available = (available as f64).max(320.0);
+        let columns = ((available + GAP) / (NOMINAL + TILE_EXTRA + GAP))
+            .floor()
+            .clamp(1.0, 20.0);
+        let width =
+            ((available - (columns - 1.0) * GAP - columns * TILE_EXTRA) / columns).max(120.0);
+        (width.round() as i32, (width * 1.5).round() as i32)
     }
 
     /// One-way sync of `launcher-x-*.desktop` entries for local games.
@@ -1063,13 +1080,20 @@ impl Ui {
                 *debounce.borrow_mut() = Some(id);
             })
         };
-        // The grid keeps an exact column count, so the cover size follows the
-        // width of the scroller. Debounced: dragging the window edge fires
-        // many allocations.
+        // `GtkWidget` does not emit `notify::width` when the allocation
+        // changes, and a tick callback would keep a 60 fps clock running
+        // forever. A low-rate poll of one integer is the cheapest reliable
+        // resize hook; the actual relayout stays debounced.
         {
             let ui = self.clone();
-            self.flow.connect_notify_local(Some("width"), move |_, _| {
-                ui.schedule_tile_relayout();
+            glib::timeout_add_local(Duration::from_millis(100), move || {
+                if ui.window.is_visible() && !ui.defer_desktop.get() {
+                    let width = ui.flow.width();
+                    if width > 0 && ui.last_flow_width.replace(width) != width {
+                        ui.schedule_tile_relayout();
+                    }
+                }
+                glib::ControlFlow::Continue
             });
         }
         {
@@ -3382,6 +3406,41 @@ fn show_about(window: &adw::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_stretch_before_a_column_is_added() {
+        // The gap is fixed, so widening the grid makes the covers grow until
+        // one more column fits, then they snap back to the nominal size.
+        let mut previous = Ui::tile_dims_for(640);
+        let mut grew_without_a_column = false;
+        let mut saw_reset = false;
+        for available in (640..2400).step_by(4) {
+            let dims = Ui::tile_dims_for(available);
+            let columns = ((available as f64 + 8.0) / (180.0 + 6.0 + 8.0))
+                .floor()
+                .clamp(1.0, 20.0) as i32;
+            // Every row still fits the available width exactly.
+            assert!(
+                columns * (dims.0 + 6) + (columns - 1) * 8 <= available + 8,
+                "available={available} dims={dims:?} columns={columns}"
+            );
+            assert!(dims.0 >= 120);
+            if dims.0 > previous.0 {
+                grew_without_a_column = true;
+            }
+            if dims.0 < previous.0 {
+                saw_reset = true;
+            }
+            previous = dims;
+        }
+        assert!(grew_without_a_column);
+        assert!(saw_reset);
+        // Two neighbouring widths across a column boundary.
+        let narrow = Ui::tile_dims_for(780);
+        let wide = Ui::tile_dims_for(790);
+        assert!(narrow.0 <= 194, "{narrow:?}");
+        assert!(wide.0 >= 180, "{wide:?}");
+    }
 
     #[test]
     fn scan_only_returns_games_that_were_not_known_before() {
