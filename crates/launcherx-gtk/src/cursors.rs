@@ -66,7 +66,7 @@ fn actionable(widget: &gtk::Widget) -> bool {
     {
         return true;
     }
-    // Selectable navigation rows (sidebar) and every activatable list row.
+    // Selectable navigation rows (sidebar) and any activatable list row.
     widget
         .downcast_ref::<gtk::ListBoxRow>()
         .is_some_and(|row| row.is_activatable() || row.is_selectable())

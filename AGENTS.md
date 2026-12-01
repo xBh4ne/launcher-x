@@ -102,8 +102,11 @@ accounts, no logins, no game installation/update management.
 - Importers return `Game` values merged into the library, which preserves user
   edits and remembers removed ids.
 - Launch planning: Steam → `steam -applaunch`, Epic → launcher URI, Windows →
-  `umu-run`, Linux → direct exec. Online-fix scans again at launch time and
-  merges `WINEDLLOVERRIDES`.
+  `umu-run`, Linux → direct exec. Steam is resolved from the configured path,
+  `PATH`, the known install directories, or the Flatpak/Snap wrapper, because a
+  Flatpak Steam has no `steam` binary and used to fail with "Steam was not
+  found". Online-fix scans again at launch time and merges
+  `WINEDLLOVERRIDES`.
 
 ## Behaviours to preserve when touching code
 
@@ -161,28 +164,21 @@ accounts, no logins, no game installation/update management.
   file reached the library card. Settings and library writes
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
-- Game grid is the default Cartridges-style view; the compact list view uses
-  a fixed 2:3 cover slot (loading/image/placeholder stack) so titles always
-  start on the same column, a clear title/store hierarchy with store icon,
-  grouped 36 px play/edit actions, themed cards with hover/focus states and a
-  content clamp on wide windows. The list uses a larger, fixed cover multiplier
-  (independent of the grid size slider) and streams animated covers through the
-  same frame worker as the grid. In the list a left click on the cover
-  or the play button launches, a right click on the cover or the pencil button
-  opens the editor; there is no row-wide click handler, so the action buttons
-  keep working. A Preferences slider scales covers only in the grid. Saving a
-  game or downloading one cover refreshes only that tile, never the whole grid.
+- The desktop has a single Cartridges-style grid view: no list mode and no
+  view switch. A Preferences slider scales the covers. Saving a game or
+  downloading one cover refreshes only that tile, never the whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
-  Category/search changes use FlowBox/ListBox filter/sort on persistent widgets
+  Category/search changes use the FlowBox filter/sort on persistent widgets
   backed by a per-rebuild visibility and sort snapshot, so switching sections
-  never destroys widgets or re-decodes covers. Only the active view is built;
-  the other one is created lazily when the user switches. Covers are
+  never destroys widgets or re-decodes covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
   during startup. Categories live in a collapsible sidebar with the theme's
-  globe icon for Online-fix, a symbolic white Steam icon and the Epic icon. Left
-  click launches, right click opens the editor. The desktop header keeps only
-  the sidebar toggle, reload (Ctrl+R) and the view switch on the left, with
-  search, Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
+  globe icon for Online-fix, a symbolic white Steam icon and the bundled Epic
+  icon (`epic-symbolic.svg`; never rely on the `EpicGamesLauncher` icon coming
+  from the system theme, it is missing on machines without Epic installed).
+  Left click launches, right click opens the editor. The desktop header keeps
+  only the sidebar toggle and reload (Ctrl+R) on the left, with search,
+  Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
   Adding folders and refreshing covers live in Preferences, and the empty state
   offers the folder picker while no local games exist.
 - Covers come from three configurable providers tried in priority order with

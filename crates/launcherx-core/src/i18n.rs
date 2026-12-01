@@ -100,14 +100,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Refresh all covers",
             It => "Aggiorna tutte le copertine",
         },
-        "grid_view" => match lang {
-            En => "Grid view",
-            It => "Vista griglia",
-        },
-        "list_view" => match lang {
-            En => "List view",
-            It => "Vista elenco",
-        },
         "main_menu" => match lang {
             En => "Main menu",
             It => "Menu principale",
@@ -793,10 +785,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Dimensione copertine",
         },
         "cover_size_sub" => match lang {
-            En => "Changes the cover size in the grid. The list view keeps larger covers.",
-            It => {
-                "Cambia la dimensione delle copertine nella griglia. La vista elenco mantiene copertine più grandi."
-            }
+            En => "Changes the cover size in the grid.",
+            It => "Cambia la dimensione delle copertine nella griglia.",
         },
         "language" => match lang {
             En => "Language",

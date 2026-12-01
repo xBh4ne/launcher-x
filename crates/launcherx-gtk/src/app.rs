@@ -24,7 +24,7 @@ use launcherx_core::library::Library;
 use launcherx_core::model::{Game, LaunchMode, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
-use launcherx_core::settings::{self, CoverType, Settings, ViewMode};
+use launcherx_core::settings::{self, CoverType, Settings};
 use launcherx_core::util::{self, ProcessRoot};
 use launcherx_core::winetricks;
 
@@ -37,7 +37,7 @@ use crate::dialogs;
 use crate::game_session;
 use crate::jobs::{self, CoverPhase, CoverProgress, CoverSummary, CoverTarget, Job};
 use crate::thumbs;
-use crate::widgets::{cover_dims, icon_name, list_thumb_dims, make_row, make_tile, source_icon};
+use crate::widgets::{cover_dims, icon_name, make_tile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -87,21 +87,6 @@ pub(crate) struct TileHandle {
     /// The current cover is animated and should play.
     pub(crate) animated: Cell<bool>,
     /// A frame worker currently owns a slot in the animation budget.
-    pub(crate) animating: Cell<bool>,
-}
-
-/// A persistent list row. Rows are created once and only filtered, sorted and
-/// updated in place, so searching never destroys covers or restarts workers.
-pub(crate) struct ListRowHandle {
-    pub(crate) row: gtk::ListBoxRow,
-    pub(crate) picture: gtk::Picture,
-    pub(crate) stack: gtk::Stack,
-    pub(crate) title: gtk::Label,
-    pub(crate) subtitle: gtk::Label,
-    pub(crate) store_icon: gtk::Image,
-    pub(crate) generation: Arc<AtomicU64>,
-    pub(crate) cover_path: RefCell<Option<PathBuf>>,
-    pub(crate) animated: Cell<bool>,
     pub(crate) animating: Cell<bool>,
 }
 
@@ -193,11 +178,7 @@ pub struct Ui {
     pub app_stack: gtk::Stack,
     pub overlay: adw::ToastOverlay,
     pub flow: gtk::FlowBox,
-    pub list: gtk::ListBox,
-    pub view_stack: gtk::Stack,
-    pub view_group: adw::ToggleGroup,
     pub grid_scroller: gtk::ScrolledWindow,
-    pub list_scroller: gtk::ScrolledWindow,
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
     /// Shown only when the library has no local games: opens the folder picker
@@ -238,7 +219,6 @@ pub struct Ui {
     pub picker_previews: RefCell<std::collections::HashMap<String, PickerPreview>>,
     pub tx: jobs::Sender,
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
-    pub(crate) list_rows: RefCell<HashMap<String, ListRowHandle>>,
     rx: RefCell<Option<jobs::Receiver>>,
     /// Cancels the job-channel async watch when the UI is dropped.
     job_watch: RefCell<Option<crate::wakeup::Watch>>,
@@ -361,23 +341,8 @@ pub fn activate(
         .build();
     header.pack_start(&scan_button);
 
-    let view_group = adw::ToggleGroup::builder().build();
-    for (name, icon, tooltip) in [
-        ("grid", "view-grid-symbolic", i18n::tr(lang, "grid_view")),
-        ("list", "view-list-symbolic", i18n::tr(lang, "list_view")),
-    ] {
-        let toggle = adw::Toggle::builder()
-            .icon_name(icon)
-            .tooltip(tooltip)
-            .build();
-        toggle.set_name(Some(name));
-        view_group.add(toggle);
-    }
-    view_group.set_active_name(Some(state.settings.view_mode.name()));
-    header.pack_start(&view_group);
-
     // Right side, from the window controls leftwards: menu (Preferences),
-    // Big Picture, search. The view switch lives with the left actions.
+    // Big Picture, search.
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text(i18n::tr(lang, "main_menu"))
@@ -423,7 +388,7 @@ pub fn activate(
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
-    let epic_icon = icon_name("EpicGamesLauncher", "applications-games-symbolic");
+    let epic_icon = icon_name("epic-symbolic", "applications-games-symbolic");
     let online_icon = "web-browser-symbolic".to_string();
     // Never fall back to a gamepad: a missing Steam icon must be visible as a
     // broken icon (and logged), not silently replaced by another symbol.
@@ -492,27 +457,6 @@ pub fn activate(
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&flow)
         .build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(16)
-        .margin_end(16)
-        .css_classes(["game-list"])
-        .build();
-    let list_scrolled = gtk::ScrolledWindow::builder()
-        .hexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .margin_end(12)
-        .margin_bottom(12)
-        .child(&list)
-        .build();
-    let view_stack = gtk::Stack::builder().hexpand(true).build();
-    view_stack.add_named(&scrolled, Some("grid"));
-    view_stack.add_named(&list_scrolled, Some("list"));
-    view_stack.set_visible_child_name(state.settings.view_mode.name());
-
     let empty_add = gtk::Button::builder()
         .label(i18n::tr(lang, "add_folder"))
         .halign(gtk::Align::Center)
@@ -530,7 +474,7 @@ pub fn activate(
         .build();
     status.set_child(Some(&empty_box));
     let stack = gtk::Stack::builder().hexpand(true).build();
-    stack.add_named(&view_stack, Some("games"));
+    stack.add_named(&scrolled, Some("games"));
     stack.add_named(&status, Some("empty"));
 
     let main_box = gtk::Box::builder()
@@ -634,11 +578,7 @@ pub fn activate(
         window,
         overlay,
         flow,
-        list,
-        view_stack,
-        view_group,
         grid_scroller: scrolled,
-        list_scroller: list_scrolled,
         stack,
         status,
         empty_add,
@@ -671,7 +611,6 @@ pub fn activate(
         picker_previews: RefCell::new(std::collections::HashMap::new()),
         tx,
         tiles: RefCell::new(HashMap::new()),
-        list_rows: RefCell::new(HashMap::new()),
         rx: RefCell::new(Some(rx)),
         job_watch: RefCell::new(None),
         view: RefCell::new(HashMap::new()),
@@ -978,10 +917,6 @@ impl Ui {
             tile.generation.fetch_add(1, Ordering::SeqCst);
             self.flow.remove(&tile.child);
         }
-        for (_, row) in self.list_rows.borrow_mut().drain() {
-            row.generation.fetch_add(1, Ordering::SeqCst);
-            self.list.remove(&row.row);
-        }
         self.rebuild();
     }
 
@@ -1028,16 +963,6 @@ impl Ui {
             Some(ui) => ui.entry_order(a.widget_name().as_str(), b.widget_name().as_str()),
             None => gtk::Ordering::Equal,
         });
-        let weak = Rc::downgrade(self);
-        self.list.set_filter_func(move |row| {
-            weak.upgrade()
-                .is_some_and(|ui| ui.entry_visible(row.widget_name().as_str()))
-        });
-        let weak = Rc::downgrade(self);
-        self.list.set_sort_func(move |a, b| match weak.upgrade() {
-            Some(ui) => ui.entry_order(a.widget_name().as_str(), b.widget_name().as_str()),
-            None => gtk::Ordering::Equal,
-        });
 
         let ui = self.clone();
         self.search.connect_search_changed(move |entry| {
@@ -1066,15 +991,16 @@ impl Ui {
                 *debounce.borrow_mut() = Some(id);
             })
         };
-        for scroller in [&self.grid_scroller, &self.list_scroller] {
+        {
             let schedule = schedule_retune.clone();
-            scroller
+            self.grid_scroller
                 .vadjustment()
                 .connect_value_changed(move |_| schedule());
             let schedule = schedule_retune.clone();
-            scroller.connect_map(move |_| schedule());
+            self.grid_scroller.connect_map(move |_| schedule());
             let schedule = schedule_retune.clone();
-            scroller.connect_notify_local(Some("height"), move |_, _| schedule());
+            self.grid_scroller
+                .connect_notify_local(Some("height"), move |_, _| schedule());
         }
 
         let ui = self.clone();
@@ -1110,25 +1036,6 @@ impl Ui {
             let filter = filters[index];
             ui.state.borrow_mut().filter = filter;
             ui.filter_label.set_label(filter.title(ui.lang()));
-            ui.rebuild();
-        });
-
-        let ui = self.clone();
-        self.view_group.connect_active_name_notify(move |group| {
-            let mode = match group.active_name().as_deref() {
-                Some("list") => ViewMode::List,
-                _ => ViewMode::Grid,
-            };
-            let mut state = ui.state.borrow_mut();
-            state.settings.view_mode = mode;
-            let dirs = state.dirs.clone();
-            drop(state);
-            if let Err(error) =
-                settings::save_settings(&dirs.settings_file(), &ui.state.borrow().settings)
-            {
-                tracing::error!("could not save settings: {error}");
-            }
-            ui.view_stack.set_visible_child_name(mode.name());
             ui.rebuild();
         });
 
@@ -1207,23 +1114,13 @@ impl Ui {
             }
             return;
         }
-        let mode = self.state.borrow().settings.view_mode;
-        // Build only the widgets of the visible view. The other view is created
-        // lazily when the user switches to it, which keeps startup cheap.
-        if mode == ViewMode::Grid {
-            self.sync_tiles();
-        }
+        // Tiles are created once and then reused: switching category or
+        // searching only re-filters and re-sorts them, so no cover is decoded
+        // again and scrolling position survives.
+        self.sync_tiles();
         self.rebuild_view();
-        if mode == ViewMode::List {
-            self.sync_list_rows();
-        }
-
-        // Filtering and sorting happen on the existing widgets: switching
-        // category or searching never destroys a tile or re-decodes a cover.
         self.flow.invalidate_filter();
         self.flow.invalidate_sort();
-        self.list.invalidate_filter();
-        self.list.invalidate_sort();
 
         let count = self
             .view
@@ -1266,7 +1163,6 @@ impl Ui {
         }
         self.stack
             .set_visible_child_name(if count == 0 { "empty" } else { "games" });
-        self.view_stack.set_visible_child_name(mode.name());
         self.queue_cover_loads();
         self.retune_animations();
     }
@@ -1382,65 +1278,6 @@ impl Ui {
         }
     }
 
-    /// Creates list rows on first use and afterwards only updates them. Filter
-    /// and sort are applied by the list itself, so typing never reloads covers.
-    fn sync_list_rows(self: &Rc<Self>) {
-        let stale: Vec<String> = {
-            let state = self.state.borrow();
-            let ids: HashSet<&str> = state
-                .library
-                .games()
-                .iter()
-                .filter(|game| !game.hidden)
-                .map(|game| game.id.as_str())
-                .collect();
-            let rows = self.list_rows.borrow();
-            rows.keys()
-                .filter(|id| !ids.contains(id.as_str()))
-                .cloned()
-                .collect()
-        };
-        for id in stale {
-            if let Some(handle) = self.list_rows.borrow_mut().remove(&id) {
-                handle.generation.fetch_add(1, Ordering::SeqCst);
-                self.list.remove(&handle.row);
-            }
-        }
-
-        let additions: Vec<Game> = {
-            let state = self.state.borrow();
-            let rows = self.list_rows.borrow();
-            state
-                .library
-                .games()
-                .iter()
-                .filter(|game| !game.hidden && !rows.contains_key(&game.id))
-                .cloned()
-                .collect()
-        };
-        for game in additions {
-            let row = make_row(self, &game);
-            self.list.append(&row);
-        }
-
-        let state = self.state.borrow();
-        let rows = self.list_rows.borrow();
-        for game in state.library.games() {
-            let Some(handle) = rows.get(&game.id) else {
-                continue;
-            };
-            if handle.title.label() != game.name.as_str() {
-                handle.title.set_label(&game.name);
-            }
-            if handle.subtitle.label() != game.source.label() {
-                handle.subtitle.set_label(game.source.label());
-                handle
-                    .store_icon
-                    .set_icon_name(Some(source_icon(game.source)));
-            }
-        }
-    }
-
     /// Queues the cover of one game for a view. The path is resolved through
     /// the cached directory index, so no `read_dir` runs per tile.
     pub(crate) fn enqueue_cover(&self, target: CoverTarget, game: &Game) {
@@ -1450,11 +1287,6 @@ impl Ui {
             cover_path_for(&index, game, animated_setting)
         };
         let Some(path) = desired else {
-            if let CoverTarget::List(id) = &target
-                && let Some(row) = self.list_rows.borrow().get(id)
-            {
-                row.stack.set_visible_child_name("placeholder");
-            }
             return;
         };
         let animated = animated_setting && animated::is_animated_path(&path);
@@ -1498,7 +1330,6 @@ impl Ui {
         for item in batch {
             match item.target {
                 CoverTarget::Grid(id) => self.load_cover(&id, item.path, item.animated),
-                CoverTarget::List(id) => self.load_list_cover(&id, item.path, item.animated),
                 CoverTarget::BigPicture(_) => {}
                 CoverTarget::Launch(_) => {}
             }
@@ -1526,12 +1357,7 @@ impl Ui {
             .tiles
             .borrow()
             .get(game_id)
-            .is_some_and(|tile| tile.name.label() != game.name.as_str())
-            || self
-                .list_rows
-                .borrow()
-                .get(game_id)
-                .is_some_and(|row| row.title.label() != game.name.as_str());
+            .is_some_and(|tile| tile.name.label() != game.name.as_str());
         if renamed {
             self.content_generation
                 .set(self.content_generation.get() + 1);
@@ -1542,18 +1368,7 @@ impl Ui {
         if let Some(tile) = self.tiles.borrow().get(game_id) {
             tile.name.set_label(&game.name);
         }
-        if let Some(row) = self.list_rows.borrow().get(game_id) {
-            if row.title.label() != game.name.as_str() {
-                row.title.set_label(&game.name);
-            }
-            if row.subtitle.label() != game.source.label() {
-                row.subtitle.set_label(game.source.label());
-                row.store_icon.set_icon_name(Some(source_icon(game.source)));
-            }
-        }
-        if !self.tiles.borrow().contains_key(game_id)
-            && !self.list_rows.borrow().contains_key(game_id)
-        {
+        if !self.tiles.borrow().contains_key(game_id) {
             return;
         }
 
@@ -1566,14 +1381,8 @@ impl Ui {
                 .as_ref()
                 .is_some_and(|path| animated::is_animated_path(path));
         match desired {
-            Some(path) => {
-                self.load_cover(game_id, path.clone(), animated);
-                self.load_list_cover(game_id, path, animated);
-            }
-            None => {
-                self.clear_cover(game_id);
-                self.clear_list_cover(game_id);
-            }
+            Some(path) => self.load_cover(game_id, path, animated),
+            None => self.clear_cover(game_id),
         }
     }
 
@@ -1589,32 +1398,13 @@ impl Ui {
             tile.picture.set_file(None::<&gio::File>);
             tile.picture.set_paintable(None::<&gtk::gdk::Texture>);
         }
-        if let Some(row) = self.list_rows.borrow().get(game_id) {
-            *row.cover_path.borrow_mut() = None;
-            row.animated.set(false);
-            row.animating.set(false);
-            row.generation.fetch_add(1, Ordering::SeqCst);
-            row.picture.set_file(None::<&gio::File>);
-            row.picture.set_paintable(None::<&gtk::gdk::Texture>);
-            row.stack.set_visible_child_name("loading");
-        }
         self.update_tile(game_id);
     }
 
     /// Reloads every cover in place, e.g. after switching between static and
     /// animated artwork. Tiles and rows are kept, so only the images change.
     pub fn reload_all_covers(self: &Rc<Self>) {
-        let ids: Vec<String> = {
-            let tiles = self.tiles.borrow();
-            let rows = self.list_rows.borrow();
-            tiles
-                .keys()
-                .chain(rows.keys())
-                .cloned()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect()
-        };
+        let ids: Vec<String> = self.tiles.borrow().keys().cloned().collect();
         for id in ids {
             self.reload_cover_tile(&id);
         }
@@ -1671,60 +1461,6 @@ impl Ui {
         }
     }
 
-    /// Same as [`Ui::load_cover`] for the persistent list rows.
-    fn load_list_cover(self: &Rc<Self>, game_id: &str, path: PathBuf, animated: bool) {
-        let generation = {
-            let rows = self.list_rows.borrow();
-            let Some(row) = rows.get(game_id) else {
-                return;
-            };
-            let same = {
-                let current = row.cover_path.borrow();
-                current.as_ref() == Some(&path) && row.animated.get() == animated
-            };
-            if same {
-                return;
-            }
-            *row.cover_path.borrow_mut() = Some(path.clone());
-            row.animated.set(animated);
-            row.animating.set(false);
-            row.stack.set_visible_child_name("loading");
-            animated::invalidate(&row.generation)
-        };
-        let Some(generation_arc) = self
-            .list_rows
-            .borrow()
-            .get(game_id)
-            .map(|row| row.generation.clone())
-        else {
-            return;
-        };
-        let (thumb_width, thumb_height) = list_thumb_dims();
-        let scale = self.thumb_scale();
-        self.thumbs.request(
-            CoverTarget::List(game_id.to_string()),
-            generation,
-            &path,
-            (thumb_width * scale) as u32,
-            (thumb_height * scale) as u32,
-        );
-        if animated {
-            // Animate at the grid frame size: the list picture scales it down,
-            // and both views share the same animation cache and frame rate.
-            let (width, height) = cover_dims(self);
-            self.queue_animation(AnimTask {
-                key: format!("list:{game_id}"),
-                path,
-                generation: generation_arc,
-                my_generation: generation,
-                width,
-                height,
-                fps: 0,
-                token: animated::next_token(),
-            });
-        }
-    }
-
     /// Clears the picture of a tile and restores the placeholder icon.
     fn clear_cover(self: &Rc<Self>, game_id: &str) {
         let tiles = self.tiles.borrow();
@@ -1740,23 +1476,6 @@ impl Ui {
         tile.generation.fetch_add(1, Ordering::SeqCst);
         tile.picture.set_file(None::<&gio::File>);
         tile.picture.set_paintable(None::<&gtk::gdk::Texture>);
-    }
-
-    fn clear_list_cover(self: &Rc<Self>, game_id: &str) {
-        let rows = self.list_rows.borrow();
-        let Some(row) = rows.get(game_id) else {
-            return;
-        };
-        if row.cover_path.borrow().is_none() {
-            return;
-        }
-        *row.cover_path.borrow_mut() = None;
-        row.animated.set(false);
-        row.animating.set(false);
-        row.generation.fetch_add(1, Ordering::SeqCst);
-        row.picture.set_file(None::<&gio::File>);
-        row.picture.set_paintable(None::<&gtk::gdk::Texture>);
-        row.stack.set_visible_child_name("placeholder");
     }
 
     /// Adds an animation to the queue, replacing a pending entry for the same
@@ -1843,11 +1562,7 @@ impl Ui {
     }
 
     fn stop_animation_target(&self, key: &str) {
-        if let Some(id) = key.strip_prefix("list:") {
-            if let Some(row) = self.list_rows.borrow().get(id) {
-                animated::invalidate(&row.generation);
-            }
-        } else if let Some(tile) = self.tiles.borrow().get(key) {
+        if let Some(tile) = self.tiles.borrow().get(key) {
             animated::invalidate(&tile.generation);
         }
     }
@@ -1874,20 +1589,13 @@ impl Ui {
     }
 
     fn requeue_visible_animations(self: &Rc<Self>) {
-        let keys: Vec<String> = {
-            let tiles = self.tiles.borrow();
-            let rows = self.list_rows.borrow();
-            tiles
-                .iter()
-                .filter(|(_, tile)| tile.animated.get())
-                .map(|(id, _)| id.clone())
-                .chain(
-                    rows.iter()
-                        .filter(|(_, row)| row.animated.get())
-                        .map(|(id, _)| format!("list:{id}")),
-                )
-                .collect()
-        };
+        let keys: Vec<String> = self
+            .tiles
+            .borrow()
+            .iter()
+            .filter(|(_, tile)| tile.animated.get())
+            .map(|(id, _)| id.clone())
+            .collect();
         for key in keys {
             self.requeue_animation(&key);
         }
@@ -1947,33 +1655,13 @@ impl Ui {
     }
 
     fn target_visibility(&self, key: &str, keep_on_unknown: bool) -> bool {
-        let (list_key, game_id) = match key.strip_prefix("list:") {
-            Some(id) => (true, id),
-            None => (false, key),
-        };
-        let mode = self.state.borrow().settings.view_mode;
-        if list_key != (mode == ViewMode::List) {
-            return false;
-        }
+        let game_id = key;
         // Filtered-out or hidden games must not animate even if their widget
         // still has a stale allocation.
         if !self.entry_visible(game_id) {
             return false;
         }
-        // Measure against the scroll *content* (FlowBox/ListBox), never the
-        // scroller: bounds relative to the scroller are viewport based for the
-        // list, which made every row look off-screen after scrolling.
-        let (widget, content, scroller) = if list_key {
-            let rows = self.list_rows.borrow();
-            let Some(row) = rows.get(game_id) else {
-                return false;
-            };
-            (
-                row.row.clone().upcast::<gtk::Widget>(),
-                self.list.clone().upcast::<gtk::Widget>(),
-                &self.list_scroller,
-            )
-        } else {
+        let (widget, content, scroller) = {
             let tiles = self.tiles.borrow();
             let Some(tile) = tiles.get(key) else {
                 return false;
@@ -2052,118 +1740,62 @@ impl Ui {
     /// Rebuilds the animation task of one existing target from its current
     /// cover. Used when a tile scrolled back into view.
     fn requeue_animation(self: &Rc<Self>, key: &str) {
-        if let Some(id) = key.strip_prefix("list:") {
-            let (width, height) = cover_dims(self);
-            let task = {
-                let rows = self.list_rows.borrow();
-                rows.get(id).and_then(|row| {
-                    let path = row.cover_path.borrow().clone()?;
-                    Some(AnimTask {
-                        key: key.to_string(),
-                        path,
-                        generation: row.generation.clone(),
-                        my_generation: row.generation.load(Ordering::SeqCst),
-                        width,
-                        height,
-                        fps: 0,
-                        token: animated::next_token(),
-                    })
+        let (width, height) = cover_dims(self);
+        let task = {
+            let tiles = self.tiles.borrow();
+            tiles.get(key).and_then(|tile| {
+                let path = tile.cover_path.borrow().clone()?;
+                Some(AnimTask {
+                    key: key.to_string(),
+                    path,
+                    generation: tile.generation.clone(),
+                    my_generation: tile.generation.load(Ordering::SeqCst),
+                    width,
+                    height,
+                    fps: 0,
+                    token: animated::next_token(),
                 })
-            };
-            if let Some(task) = task {
-                self.queue_animation(task);
-            }
-        } else {
-            let (width, height) = cover_dims(self);
-            let task = {
-                let tiles = self.tiles.borrow();
-                tiles.get(key).and_then(|tile| {
-                    let path = tile.cover_path.borrow().clone()?;
-                    Some(AnimTask {
-                        key: key.to_string(),
-                        path,
-                        generation: tile.generation.clone(),
-                        my_generation: tile.generation.load(Ordering::SeqCst),
-                        width,
-                        height,
-                        fps: 0,
-                        token: animated::next_token(),
-                    })
-                })
-            };
-            if let Some(task) = task {
-                self.queue_animation(task);
-            }
+            })
+        };
+        if let Some(task) = task {
+            self.queue_animation(task);
         }
     }
 
     fn animation_target_current(&self, key: &str, generation: u64) -> bool {
-        if let Some(id) = key.strip_prefix("list:") {
-            self.list_rows
-                .borrow()
-                .get(id)
-                .is_some_and(|row| row.generation.load(Ordering::SeqCst) == generation)
-        } else {
-            self.tiles
-                .borrow()
-                .get(key)
-                .is_some_and(|tile| tile.generation.load(Ordering::SeqCst) == generation)
-        }
+        self.tiles
+            .borrow()
+            .get(key)
+            .is_some_and(|tile| tile.generation.load(Ordering::SeqCst) == generation)
     }
 
     fn set_target_animating(&self, key: &str, running: bool) {
-        if let Some(id) = key.strip_prefix("list:") {
-            if let Some(row) = self.list_rows.borrow().get(id) {
-                row.animating.set(running);
-            }
-        } else if let Some(tile) = self.tiles.borrow().get(key) {
+        if let Some(tile) = self.tiles.borrow().get(key) {
             tile.animating.set(running);
         }
     }
 
     /// Restores the cached thumbnail of a tile whose frame worker exited.
     fn restore_static(self: &Rc<Self>, key: &str) {
-        if let Some(id) = key.strip_prefix("list:") {
-            let info = {
-                let rows = self.list_rows.borrow();
-                rows.get(id).and_then(|row| {
-                    let path = row.cover_path.borrow().clone()?;
-                    Some((path, row.generation.load(Ordering::SeqCst)))
-                })
-            };
-            let Some((path, generation)) = info else {
-                return;
-            };
-            let (width, height) = list_thumb_dims();
-            let scale = self.thumb_scale();
-            self.thumbs.request(
-                CoverTarget::List(id.to_string()),
-                generation,
-                &path,
-                (width * scale) as u32,
-                (height * scale) as u32,
-            );
-        } else {
-            let info = {
-                let tiles = self.tiles.borrow();
-                tiles.get(key).and_then(|tile| {
-                    let path = tile.cover_path.borrow().clone()?;
-                    Some((path, tile.generation.load(Ordering::SeqCst)))
-                })
-            };
-            let Some((path, generation)) = info else {
-                return;
-            };
-            let (width, height) = cover_dims(self);
-            let scale = self.thumb_scale();
-            self.thumbs.request(
-                CoverTarget::Grid(key.to_string()),
-                generation,
-                &path,
-                (width * scale) as u32,
-                (height * scale) as u32,
-            );
-        }
+        let info = {
+            let tiles = self.tiles.borrow();
+            tiles.get(key).and_then(|tile| {
+                let path = tile.cover_path.borrow().clone()?;
+                Some((path, tile.generation.load(Ordering::SeqCst)))
+            })
+        };
+        let Some((path, generation)) = info else {
+            return;
+        };
+        let (width, height) = cover_dims(self);
+        let scale = self.thumb_scale();
+        self.thumbs.request(
+            CoverTarget::Grid(key.to_string()),
+            generation,
+            &path,
+            (width * scale) as u32,
+            (height * scale) as u32,
+        );
     }
 
     /// Shows the lifecycle state as a full-cover overlay with a short fade.
@@ -2755,17 +2387,6 @@ impl Ui {
                     }
                     return;
                 }
-                if let Some(id) = frame.game_id.strip_prefix("list:") {
-                    let rows = self.list_rows.borrow();
-                    if let Some(row) = rows.get(id)
-                        && row.generation.load(Ordering::SeqCst) == frame.generation
-                        && let Some(texture) = animated::texture_for(frame)
-                    {
-                        row.picture.set_paintable(Some(&texture));
-                        row.stack.set_visible_child_name("image");
-                    }
-                    return;
-                }
                 let tiles = self.tiles.borrow();
                 if let Some(tile) = tiles.get(&frame.game_id)
                     && tile.generation.load(Ordering::SeqCst) == frame.generation
@@ -3058,23 +2679,6 @@ impl Ui {
                 tracing::debug!("thumbnail ready for grid tile {id}");
                 tile.picture.set_paintable(None::<&gtk::gdk::Texture>);
                 tile.picture.set_file(Some(&gio::File::for_path(&path)));
-            }
-            CoverTarget::List(id) => {
-                let rows = self.list_rows.borrow();
-                let Some(row) = rows.get(&id) else {
-                    return;
-                };
-                if row.generation.load(Ordering::SeqCst) != generation || row.animating.get() {
-                    return;
-                }
-                let source = row.cover_path.borrow().clone();
-                let Some(path) = path.or(source) else {
-                    row.stack.set_visible_child_name("placeholder");
-                    return;
-                };
-                tracing::debug!("thumbnail ready for list row {id}");
-                row.picture.set_paintable(None::<&gtk::gdk::Texture>);
-                row.picture.set_file(Some(&gio::File::for_path(&path)));
             }
             CoverTarget::BigPicture(id) => {
                 if let Some(bp) = self.big_picture() {

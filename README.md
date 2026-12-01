@@ -29,12 +29,9 @@ path.
 ### Desktop
 
 <p align="center">
-  <img src="docs/screenshots/desktop-grid.jpg" width="49%" alt="Desktop grid">
-  <img src="docs/screenshots/desktop-list.jpg" width="49%" alt="Desktop list">
+  <img src="docs/screenshots/desktop-grid.jpg" width="80%" alt="Desktop grid">
   <br>
   <sub><b>Grid</b>: Cartridges-style tiles and the category sidebar</sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>List</b>: large covers and one-click play/edit actions</sub>
 </p>
 
 <p align="center">
@@ -117,12 +114,10 @@ path.
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
-- **Desktop grid and list.** The number of columns follows the cover size and
-  the window width. Tiles show only the game name, scroll long titles on hover,
-  fade in a play icon and show a spinner while launching. The compact list uses
-  larger fixed 2:3 covers, animated covers included. In the list, left-click the
-  cover or the play button to launch; right-click the cover or click the pencil
-  to edit. A Preferences slider scales covers only in the grid.
+- **Desktop grid.** The number of columns follows the cover size and the
+  window width. Tiles show only the game name, scroll long titles on hover,
+  fade in a play icon and show a spinner while launching. Left-click a tile to
+  play, right-click it to edit. A Preferences slider scales the covers.
 - **Big Picture.** A PS5-inspired, fullscreen, controller-first presentation of
   the same library. Home shows an unfiltered horizontal rail with every game
   (most recently played first), a full-bleed SteamGridDB hero, a transparent
@@ -230,6 +225,12 @@ sudo apt install libgtk-4-1 libadwaita-1-0 cabextract curl xdg-utils libfuse2
 Install `umu-launcher` from its project documentation (it is not always
 packaged), and Steam plus a Proton build for Windows games.
 
+Fedora:
+
+```sh
+sudo dnf install gtk4 libadwaita umu-launcher cabextract curl xdg-utils fuse
+```
+
 ### Build dependencies
 
 Arch:
@@ -266,6 +267,16 @@ xdg-utils. Steam, `ffmpeg` and `icoextract` are optional. Publishing
 instructions are in [`packaging/aur/README.md`](packaging/aur/README.md).
 Until the package is published, use the AppImage or build from source.
 
+A development package, `rogue-launcher-git`, builds the current `master` and is
+the easiest way to test changes. Update it with:
+
+```sh
+yay -Syu --devel
+```
+
+The two packages conflict because both install `/usr/bin/rogue-launcher`.
+The stable package is updated with `packaging/aur/update.sh` after a release.
+
 ### AppImage
 
 The x86_64 AppImage is attached to the
@@ -282,9 +293,11 @@ chmod +x RogueLauncher-1.0-x86_64.AppImage
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
 dependencies above, then run it. The system must provide `libgtk-4.so.1` and
-`libadwaita-1.so.0`. The AppImage does include winetricks; the Microsoft
-components it installs are downloaded at runtime. Running it directly requires
-FUSE; without FUSE use:
+`libadwaita-1.so.0`. If they are missing, the AppImage prints the exact missing
+libraries and the install command for Arch, Debian/Ubuntu and Fedora instead of
+failing with a bare loader error. The AppImage does include winetricks; the
+Microsoft components it installs are downloaded at runtime. Running it directly
+requires FUSE; without FUSE use:
 
 ```sh
 ./RogueLauncher-1.0-x86_64.AppImage --appimage-extract-and-run
@@ -316,16 +329,15 @@ the resolved launch command and `--launch <game-id>` starts a game directly
 1. **Launch the app.** On first start Steam and Epic games are imported
    automatically from local data; nothing needs to be logged in. Press
    `Ctrl+R` (or the reload button) to rescan at any time.
-2. **Browse the library.** The grid is the default view; the switch on the left
-   of the header changes to the list view. The sidebar filters by source, and
-   the search button filters the library live. `Ctrl+B` shows/hides the sidebar.
+2. **Browse the library.** The sidebar filters by source, and the search
+   button filters the library live. `Ctrl+B` shows/hides the sidebar.
    Left-click a tile to play, right-click it to edit.
 3. **Add local games.** Open **Preferences → Game folders** (or click the
    button shown while no local games exist) and select a folder: each direct
    subfolder becomes a game. If several executables look plausible, the editor
    asks you to choose; the choice is remembered. Add more folders in the same
    section and rescan.
-4. **Edit a game.** Right-click a grid tile, or use the pencil in the list.
+4. **Edit a game.** Right-click a grid tile.
    The editor autosaves on focus loss and switch changes. **Remove** hides the
    game from the library without touching the files.
 5. **Windows components.** For local Windows games, enable **Preferences →

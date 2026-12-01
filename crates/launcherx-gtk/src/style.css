@@ -88,68 +88,6 @@ window {
   background-color: alpha(#c01c28, 0.35);
 }
 
-.row-title {
-  font-weight: 600;
-}
-
-/* List view */
-.game-list {
-  padding-right: 4px;
-}
-
-.game-row {
-  min-height: 96px;
-  margin-top: 2px;
-  margin-bottom: 2px;
-  margin-left: 2px;
-  margin-right: 2px;
-  padding: 6px 12px;
-  border-radius: 10px;
-  background-color: transparent;
-  transition: background-color 130ms ease, box-shadow 130ms ease;
-}
-
-.game-row:hover {
-  background-color: alpha(@window_fg_color, 0.05);
-  box-shadow: 0 1px 4px alpha(black, 0.12);
-}
-
-.game-row:selected {
-  background-color: alpha(@accent_bg_color, 0.12);
-}
-
-.game-row:focus-visible {
-  box-shadow: inset 0 0 0 2px @accent_bg_color;
-}
-
-.game-row-cover {
-  background-color: alpha(@window_fg_color, 0.08);
-  border-radius: 8px;
-}
-
-.game-row-spinner,
-.game-row-placeholder {
-  background-color: transparent;
-  color: alpha(@window_fg_color, 0.5);
-}
-
-.game-row-title {
-  font-weight: 600;
-}
-
-.game-row-subtitle {
-  opacity: 0.85;
-}
-
-.game-row-store-icon {
-  opacity: 0.8;
-}
-
-.game-row-actions button {
-  min-width: 36px;
-  min-height: 36px;
-}
-
 /* Cover update progress panel, below the header. */
 .cover-progress {
   margin: 10px 16px 0 16px;

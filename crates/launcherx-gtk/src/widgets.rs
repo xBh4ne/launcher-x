@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Grid tiles and list rows.
+//! Grid tiles.
 //!
 //! Widget construction is kept out of the main window module: it only depends
 //! on the game data, the shared `Ui` state and the existing handles, which also
@@ -15,9 +15,9 @@ use std::time::Duration;
 use adw::prelude::*;
 
 use launcherx_core::i18n;
-use launcherx_core::model::{Game, Source};
+use launcherx_core::model::Game;
 
-use crate::app::{ListRowHandle, TileHandle, Ui};
+use crate::app::{TileHandle, Ui};
 use crate::cursors;
 use crate::dialogs;
 use crate::jobs::CoverTarget;
@@ -283,237 +283,6 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     child
 }
 
-pub(crate) fn make_row(ui: &Rc<Ui>, game: &Game) -> gtk::ListBoxRow {
-    let lang = ui.lang();
-    let (tw, th) = list_thumb_dims();
-    let row = gtk::ListBoxRow::builder()
-        .activatable(false)
-        .css_classes(["game-row"])
-        .build();
-    row.set_widget_name(&game.id);
-
-    let box_ = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(12)
-        .margin_end(12)
-        .halign(gtk::Align::Fill)
-        .hexpand(true)
-        .valign(gtk::Align::Center)
-        .build();
-
-    // Fixed 2:3 cover slot. AdwClamp caps *both* the minimum and the natural
-    // width at tw: a plain GtkBox inherits the image's natural size, which made
-    // square/odd covers allocate a wider slot and shifted every title.
-    let cover_slot = adw::Clamp::builder()
-        .maximum_size(tw)
-        .width_request(tw)
-        .height_request(th)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Center)
-        .hexpand(false)
-        .vexpand(false)
-        .css_classes(["game-row-cover"])
-        .build();
-    cover_slot.set_unit(adw::LengthUnit::Px);
-    cover_slot.set_overflow(gtk::Overflow::Hidden);
-
-    let spinner = gtk::Spinner::builder()
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .css_classes(["game-row-spinner"])
-        .build();
-    spinner.start();
-    let picture = gtk::Picture::builder()
-        .content_fit(gtk::ContentFit::Cover)
-        .can_shrink(true)
-        .hexpand(false)
-        .halign(gtk::Align::Fill)
-        .valign(gtk::Align::Fill)
-        .build();
-    let placeholder = gtk::Box::builder()
-        .halign(gtk::Align::Fill)
-        .valign(gtk::Align::Fill)
-        .css_classes(["game-row-placeholder"])
-        .build();
-    let ph_icon = gtk::Image::builder()
-        .icon_name("input-gaming-symbolic")
-        .pixel_size((th / 3).max(16))
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .build();
-    placeholder.append(&ph_icon);
-    let cover_stack = gtk::Stack::builder()
-        .halign(gtk::Align::Fill)
-        .valign(gtk::Align::Fill)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    cover_stack.add_named(&spinner, Some("loading"));
-    cover_stack.add_named(&picture, Some("image"));
-    cover_stack.add_named(&placeholder, Some("placeholder"));
-    cover_slot.set_child(Some(&cover_stack));
-    box_.append(&cover_slot);
-
-    // The list view has no row-wide click handler: only the cover and the
-    // explicit action buttons react. This lets the play/edit buttons work and
-    // prevents a click on "edit" from launching the game.
-    cover_slot.set_cursor_from_name(Some("pointer"));
-    let cover_controller = gtk::EventControllerLegacy::new();
-    cover_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let cover_ui = ui.clone();
-    let cover_id = game.id.clone();
-    cover_controller.connect_event(move |_, event| {
-        if event.event_type() == gtk::gdk::EventType::ButtonPress
-            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
-        {
-            match button.button() {
-                1 => {
-                    tracing::info!("list cover left-click: launching {cover_id}");
-                    cover_ui.launch_game(&cover_id);
-                    return glib::Propagation::Stop;
-                }
-                3 => {
-                    tracing::info!("list cover right-click: editing {cover_id}");
-                    dialogs::open_editor(cover_ui.clone(), &cover_id);
-                    return glib::Propagation::Stop;
-                }
-                _ => {}
-            }
-        }
-        glib::Propagation::Proceed
-    });
-    cover_slot.add_controller(cover_controller);
-
-    // The cover is loaded by the thumbnail queue; the stack shows a spinner
-    // until the first image or frame is available.
-    cover_stack.set_visible_child_name("loading");
-    let stack_weak = cover_stack.downgrade();
-    picture.connect_paintable_notify(move |pic| {
-        let Some(stack) = stack_weak.upgrade() else {
-            return;
-        };
-        let page = if pic.paintable().is_some() {
-            "image"
-        } else {
-            "placeholder"
-        };
-        stack.set_visible_child_name(page);
-    });
-    // Safety net: never leave a row stuck on the spinner.
-    let stack_weak = cover_stack.downgrade();
-    let pic_weak = picture.downgrade();
-    glib::timeout_add_local_once(Duration::from_secs(2), move || {
-        if let (Some(stack), Some(pic)) = (stack_weak.upgrade(), pic_weak.upgrade()) {
-            let page = if pic.paintable().is_some() {
-                "image"
-            } else {
-                "placeholder"
-            };
-            stack.set_visible_child_name(page);
-        }
-    });
-
-    let labels = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .hexpand(true)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Center)
-        .build();
-    let title = gtk::Label::builder()
-        .label(&game.name)
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .lines(1)
-        .css_classes(["game-row-title", "title-4"])
-        .build();
-    let meta = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .valign(gtk::Align::Center)
-        .build();
-    let store_icon = gtk::Image::builder()
-        .icon_name(source_icon(game.source))
-        .pixel_size(14)
-        .valign(gtk::Align::Center)
-        .css_classes(["game-row-store-icon"])
-        .build();
-    let subtitle = gtk::Label::builder()
-        .label(game.source.label())
-        .xalign(0.0)
-        .css_classes(["game-row-subtitle", "caption", "dim-label"])
-        .build();
-    meta.append(&store_icon);
-    meta.append(&subtitle);
-    labels.append(&title);
-    labels.append(&meta);
-    box_.append(&labels);
-
-    let actions = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .halign(gtk::Align::End)
-        .hexpand(false)
-        .valign(gtk::Align::Center)
-        .css_classes(["game-row-actions"])
-        .build();
-    let play = gtk::Button::builder()
-        .icon_name("media-playback-start-symbolic")
-        .tooltip_text(i18n::tr(lang, "play"))
-        .width_request(36)
-        .height_request(36)
-        .css_classes(["circular", "suggested-action"])
-        .valign(gtk::Align::Center)
-        .build();
-    let play_ui = ui.clone();
-    let play_id = game.id.clone();
-    play.connect_clicked(move |_| play_ui.launch_game(&play_id));
-    let edit = gtk::Button::builder()
-        .icon_name("document-edit-symbolic")
-        .tooltip_text(i18n::tr(lang, "edit_game"))
-        .width_request(36)
-        .height_request(36)
-        .css_classes(["flat", "circular"])
-        .valign(gtk::Align::Center)
-        .build();
-    let edit_ui = ui.clone();
-    let edit_id = game.id.clone();
-    edit.connect_clicked(move |_| dialogs::open_editor(edit_ui.clone(), &edit_id));
-    actions.append(&play);
-    actions.append(&edit);
-    box_.append(&actions);
-
-    let clamp = adw::Clamp::builder()
-        .child(&box_)
-        .maximum_size(900)
-        .halign(gtk::Align::Fill)
-        .hexpand(true)
-        .build();
-    clamp.set_unit(adw::LengthUnit::Px);
-    row.set_child(Some(&clamp));
-    ui.list_rows.borrow_mut().insert(
-        game.id.clone(),
-        ListRowHandle {
-            row: row.clone(),
-            picture,
-            stack: cover_stack,
-            title,
-            subtitle,
-            store_icon,
-            generation: Arc::new(AtomicU64::new(0)),
-            cover_path: RefCell::new(None),
-            animated: Cell::new(false),
-            animating: Cell::new(false),
-        },
-    );
-    ui.enqueue_cover(CoverTarget::List(game.id.clone()), game);
-    cursors::apply_tree(&row);
-    row
-}
-
 /// Cover dimensions in the grid, scaled by the user preference.
 pub(crate) fn cover_dims(ui: &Ui) -> (i32, i32) {
     let scale = ui.state.borrow().settings.cover_scale.clamp(0.6, 1.6);
@@ -521,28 +290,6 @@ pub(crate) fn cover_dims(ui: &Ui) -> (i32, i32) {
         (180.0 * scale).round() as i32,
         (270.0 * scale).round() as i32,
     )
-}
-
-/// Thumbnail dimensions in the list view.
-///
-/// The list has its own fixed multiplier and deliberately ignores the grid
-/// cover-size preference: list covers stay large and readable even when the
-/// user shrinks the grid.
-pub(crate) fn list_thumb_dims() -> (i32, i32) {
-    const LIST_COVER_MULTIPLIER: f64 = 2.0;
-    (
-        (56.0 * LIST_COVER_MULTIPLIER).round() as i32,
-        (84.0 * LIST_COVER_MULTIPLIER).round() as i32,
-    )
-}
-
-/// Symbolic/icon name for a game source (used in the list view chip).
-pub(crate) fn source_icon(source: Source) -> &'static str {
-    match source {
-        Source::Steam => "steam-symbolic",
-        Source::Epic => "EpicGamesLauncher",
-        Source::Local => "folder-symbolic",
-    }
 }
 
 /// Picks an icon name, falling back when it is missing from the icon theme.

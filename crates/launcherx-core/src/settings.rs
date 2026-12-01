@@ -33,26 +33,6 @@ impl CoverType {
     }
 }
 
-/// How games are displayed in the main window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ViewMode {
-    /// Cartridges-style grid of cover tiles (default).
-    #[default]
-    Grid,
-    /// Compact rows with a small cover and the game name.
-    List,
-}
-
-impl ViewMode {
-    pub fn name(self) -> &'static str {
-        match self {
-            ViewMode::Grid => "grid",
-            ViewMode::List => "list",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EpicLaunchMode {
@@ -105,8 +85,7 @@ pub struct Settings {
     /// Use the Steam runtime wrapper for online-fix games when available.
     pub use_steam_runtime: bool,
     pub cover_type: CoverType,
-    pub view_mode: ViewMode,
-    /// Multiplier applied to the cover size in the grid and list views.
+    /// Multiplier applied to the cover size in the grid.
     pub cover_scale: f64,
     /// UI language ("en"/"it"). `None` follows the system locale.
     pub language: Option<String>,
@@ -158,7 +137,6 @@ impl Default for Settings {
             use_steam_overlay: true,
             use_steam_runtime: true,
             cover_type: CoverType::Static,
-            view_mode: ViewMode::Grid,
             cover_scale: 1.0,
             language: None,
             sgdb_api_key: String::new(),

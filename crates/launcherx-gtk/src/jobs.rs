@@ -66,8 +66,6 @@ pub struct CoverSummary {
 pub enum CoverTarget {
     /// Grid tile, identified by game id.
     Grid(String),
-    /// List row, identified by game id.
-    List(String),
     /// Big Picture card or detail artwork, identified by game id.
     BigPicture(String),
     /// Big Picture launch overlay artwork, identified by game id.
