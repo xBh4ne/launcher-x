@@ -5,6 +5,7 @@ mod app;
 mod artwork_fetch;
 mod backdrop;
 mod bigpicture;
+mod card_grid;
 mod cover_index;
 mod cursors;
 mod dialogs;

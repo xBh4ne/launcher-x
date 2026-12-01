@@ -31,6 +31,7 @@ use launcherx_core::winetricks;
 use crate::animated;
 use crate::artwork_fetch::ArtworkFetcher;
 use crate::bigpicture::{self, BigPicture};
+use crate::card_grid;
 use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
@@ -75,9 +76,8 @@ struct TrackedGame {
 }
 
 pub(crate) struct TileHandle {
-    pub(crate) child: gtk::FlowBoxChild,
+    pub(crate) child: gtk::Button,
     pub(crate) picture: gtk::Picture,
-    pub(crate) placeholder: gtk::Image,
     pub(crate) name: gtk::Label,
     pub(crate) status_overlay: gtk::Overlay,
     pub(crate) status_label: gtk::Label,
@@ -178,7 +178,7 @@ pub struct Ui {
     /// same window, so both share every backend and every process.
     pub app_stack: gtk::Stack,
     pub overlay: adw::ToastOverlay,
-    pub flow: gtk::FlowBox,
+    pub grid: card_grid::CardGrid,
     pub grid_scroller: gtk::ScrolledWindow,
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
@@ -223,10 +223,6 @@ pub struct Ui {
     pub tx: jobs::Sender,
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
     /// Current cover size in the desktop grid, derived from the column count.
-    pub(crate) tile_size: Cell<(i32, i32)>,
-    /// Last grid width seen by the resize poll.
-    last_flow_width: Cell<i32>,
-    tile_relayout: RefCell<Option<glib::SourceId>>,
     rx: RefCell<Option<jobs::Receiver>>,
     /// Cancels the job-channel async watch when the UI is dropped.
     job_watch: RefCell<Option<crate::wakeup::Watch>>,
@@ -454,26 +450,22 @@ pub fn activate(
         .build();
     sidebar_handle.set_cursor_from_name(Some("col-resize"));
 
-    let flow = gtk::FlowBox::builder()
-        .valign(gtk::Align::Start)
-        .hexpand(true)
-        .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(20)
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["no-hover"])
-        .column_spacing(8)
-        .row_spacing(14)
-        .margin_top(16)
-        .margin_bottom(24)
-        .margin_start(16)
-        .margin_end(16)
-        .build();
+    // A real layout manager instead of a FlowBox: fixed gap, cards that
+    // stretch, and no timer to follow the window size.
+    let grid = card_grid::CardGrid::new();
+    grid.set_valign(gtk::Align::Start);
+    grid.set_hexpand(true);
+    grid.set_overflow(gtk::Overflow::Visible);
+    grid.set_margin_top(16);
+    grid.set_margin_bottom(24);
+    grid.set_margin_start(16);
+    grid.set_margin_end(16);
+    grid.add_css_class("card-grid");
     let scrolled = gtk::ScrolledWindow::builder()
         .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .child(&flow)
+        .child(&grid)
         .build();
     let empty_add = gtk::Button::builder()
         .label(i18n::tr(lang, "add_folder"))
@@ -596,7 +588,7 @@ pub fn activate(
         state: RefCell::new(state),
         window,
         overlay,
-        flow,
+        grid,
         grid_scroller: scrolled,
         stack,
         status,
@@ -632,9 +624,6 @@ pub fn activate(
         picker_previews: RefCell::new(std::collections::HashMap::new()),
         tx,
         tiles: RefCell::new(HashMap::new()),
-        tile_size: Cell::new((0, 0)),
-        last_flow_width: Cell::new(0),
-        tile_relayout: RefCell::new(None),
         rx: RefCell::new(Some(rx)),
         job_watch: RefCell::new(None),
         view: RefCell::new(HashMap::new()),
@@ -927,88 +916,6 @@ impl Ui {
         self.cover_progress_source.set_label(&source_label);
     }
 
-    /// Recreates every tile so size and layout changes take effect.
-    /// Recomputes the cover size from the column count and the grid width.
-    /// Tiles are resized in place, never recreated, so covers keep playing.
-    fn compute_tile_dims(&self) -> (i32, i32) {
-        let allocated = self.flow.width();
-        if allocated > 0 {
-            return Self::tile_dims_for(allocated);
-        }
-        // Before the first allocation, estimate from the window so tiles are
-        // created at the right size and do not reload on the first relayout.
-        let sidebar = {
-            let state = self.state.borrow();
-            if state.settings.sidebar_visible {
-                settings::clamp_sidebar_width(state.settings.sidebar_width) + 6
-            } else {
-                0
-            }
-        };
-        Self::tile_dims_for((self.window.width() - sidebar).max(640))
-    }
-
-    fn schedule_tile_relayout(self: &Rc<Self>) {
-        if let Some(id) = self.tile_relayout.borrow_mut().take() {
-            id.remove();
-        }
-        let ui = self.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
-            ui.tile_relayout.borrow_mut().take();
-            ui.relayout_tiles(true);
-        });
-        *self.tile_relayout.borrow_mut() = Some(id);
-    }
-
-    /// Resizes every tile and reloads its thumbnail at the new size.
-    /// `force` also applies when the dimensions did not change, which is what
-    /// a column change needs after the FlowBox was reconfigured.
-    pub fn relayout_tiles(self: &Rc<Self>, force: bool) {
-        let dims = self.compute_tile_dims();
-        if !force && dims == self.tile_size.get() {
-            return;
-        }
-        self.tile_size.set(dims);
-        let (width, height) = dims;
-        let ids: Vec<String> = self.tiles.borrow().keys().cloned().collect();
-        {
-            let tiles = self.tiles.borrow();
-            for tile in tiles.values() {
-                tile.picture.set_size_request(width, height);
-                tile.placeholder.set_size_request(width, height);
-                tile.placeholder
-                    .set_pixel_size((width.min(height) / 3).clamp(28, 96));
-            }
-        }
-        for id in ids {
-            self.reload_cover_tile(&id);
-        }
-    }
-
-    /// Cover size for a grid `available` pixels wide.
-    ///
-    /// The size is a developer choice: a normal, readable tile. As the window grows
-    /// the covers stretch a few pixels to absorb the slack, so the gap between them
-    /// never changes; once another column fits, the covers snap back to the
-    /// nominal size with one more column. Never pin the column count on the
-    /// FlowBox, because its minimum width would then stop the window from
-    /// shrinking.
-    fn tile_dims_for(available: i32) -> (i32, i32) {
-        // FlowBox spacing plus the 3 px child padding on each side.
-        const GAP: f64 = 8.0;
-        const NOMINAL: f64 = 180.0;
-        // `GtkFlowBoxChild` adds 3 px of padding per side from the theme, so a
-        // tile's minimum width is `cover + TILE_EXTRA`.
-        const TILE_EXTRA: f64 = 6.0;
-        let available = (available as f64).max(320.0);
-        let columns = ((available + GAP) / (NOMINAL + TILE_EXTRA + GAP))
-            .floor()
-            .clamp(1.0, 20.0);
-        let width =
-            ((available - (columns - 1.0) * GAP - columns * TILE_EXTRA) / columns).max(120.0);
-        (width.round() as i32, (width * 1.5).round() as i32)
-    }
-
     /// One-way sync of `launcher-x-*.desktop` entries for local games.
     pub fn sync_desktop_entries(self: &Rc<Self>) {
         let games = self.state.borrow().library.games().to_vec();
@@ -1039,20 +946,6 @@ impl Ui {
     }
 
     fn connect_signals(self: &Rc<Self>) {
-        // Filter and sort are installed once. They read the view snapshot built
-        // by `rebuild`, so typing in the search field never performs a library
-        // lookup or allocates a lowercase string per child.
-        let weak = Rc::downgrade(self);
-        self.flow.set_filter_func(move |child| {
-            weak.upgrade()
-                .is_some_and(|ui| ui.entry_visible(child.widget_name().as_str()))
-        });
-        let weak = Rc::downgrade(self);
-        self.flow.set_sort_func(move |a, b| match weak.upgrade() {
-            Some(ui) => ui.entry_order(a.widget_name().as_str(), b.widget_name().as_str()),
-            None => gtk::Ordering::Equal,
-        });
-
         let ui = self.clone();
         self.search.connect_search_changed(move |entry| {
             ui.state.borrow_mut().search = entry.text().to_string();
@@ -1080,22 +973,6 @@ impl Ui {
                 *debounce.borrow_mut() = Some(id);
             })
         };
-        // `GtkWidget` does not emit `notify::width` when the allocation
-        // changes, and a tick callback would keep a 60 fps clock running
-        // forever. A low-rate poll of one integer is the cheapest reliable
-        // resize hook; the actual relayout stays debounced.
-        {
-            let ui = self.clone();
-            glib::timeout_add_local(Duration::from_millis(100), move || {
-                if ui.window.is_visible() && !ui.defer_desktop.get() {
-                    let width = ui.flow.width();
-                    if width > 0 && ui.last_flow_width.replace(width) != width {
-                        ui.schedule_tile_relayout();
-                    }
-                }
-                glib::ControlFlow::Continue
-            });
-        }
         {
             let schedule = schedule_retune.clone();
             self.grid_scroller
@@ -1263,13 +1140,10 @@ impl Ui {
         // Tiles are created once and then reused: switching category or
         // searching only re-filters and re-sorts them, so no cover is decoded
         // again and scrolling position survives.
-        if self.tile_size.get().0 == 0 {
-            self.tile_size.set(self.compute_tile_dims());
-        }
         self.sync_tiles();
         self.rebuild_view();
-        self.flow.invalidate_filter();
-        self.flow.invalidate_sort();
+        let ordered = self.ordered_visible();
+        self.apply_grid_order(&ordered);
 
         let count = self
             .view
@@ -1352,6 +1226,44 @@ impl Ui {
         *self.view.borrow_mut() = view;
     }
 
+    /// Visible game ids in display order, computed once per rebuild.
+    fn ordered_visible(&self) -> Vec<String> {
+        let view = self.view.borrow();
+        let mut visible: Vec<(&String, &ViewEntry)> =
+            view.iter().filter(|(_, entry)| entry.visible).collect();
+        visible.sort_by(|a, b| a.1.order(b.1));
+        visible.into_iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Shows only the ordered games and moves their tiles into that order.
+    /// The widgets are reused, so covers keep playing and nothing is decoded.
+    fn apply_grid_order(self: &Rc<Self>, ordered: &[String]) {
+        let tiles = self.tiles.borrow();
+        let visible: HashSet<&str> = ordered.iter().map(String::as_str).collect();
+        for (id, tile) in tiles.iter() {
+            let want = visible.contains(id.as_str());
+            if tile.child.is_visible() != want {
+                tile.child.set_visible(want);
+            }
+        }
+        let mut current: Vec<String> = Vec::with_capacity(ordered.len());
+        let mut child = self.grid.first_child();
+        while let Some(widget) = child {
+            if widget.is_visible() {
+                current.push(widget.widget_name().to_string());
+            }
+            child = widget.next_sibling();
+        }
+        if current.len() == ordered.len() && current.iter().zip(ordered).all(|(a, b)| a == b) {
+            return;
+        }
+        for id in ordered {
+            if let Some(tile) = tiles.get(id) {
+                self.grid.append(&tile.child);
+            }
+        }
+    }
+
     fn entry_visible(&self, id: &str) -> bool {
         self.view
             .borrow()
@@ -1359,21 +1271,6 @@ impl Ui {
             .is_some_and(|entry| entry.visible)
     }
 
-    fn entry_order(&self, a: &str, b: &str) -> gtk::Ordering {
-        let view = self.view.borrow();
-        match (view.get(a), view.get(b)) {
-            (Some(a), Some(b)) => match a.order(b) {
-                std::cmp::Ordering::Less => gtk::Ordering::Smaller,
-                std::cmp::Ordering::Greater => gtk::Ordering::Larger,
-                std::cmp::Ordering::Equal => gtk::Ordering::Equal,
-            },
-            (Some(_), None) => gtk::Ordering::Smaller,
-            (None, Some(_)) => gtk::Ordering::Larger,
-            (None, None) => gtk::Ordering::Equal,
-        }
-    }
-
-    /// Adds/removes tiles only when the library actually changes.
     fn sync_tiles(self: &Rc<Self>) {
         let stale: Vec<String> = {
             let state = self.state.borrow();
@@ -1395,7 +1292,7 @@ impl Ui {
             if let Some(tile) = self.tiles.borrow_mut().remove(&id) {
                 // Stop any animation worker still streaming a tile that is gone.
                 tile.generation.fetch_add(1, Ordering::SeqCst);
-                self.flow.remove(&tile.child);
+                self.grid.remove(&tile.child);
             }
         }
 
@@ -1412,7 +1309,7 @@ impl Ui {
         };
         for game in additions {
             let child = make_tile(self, &game);
-            self.flow.append(&child);
+            self.grid.append(&child);
         }
 
         // Keep labels in sync without cloning games or rebuilding widgets.
@@ -1817,7 +1714,7 @@ impl Ui {
             };
             (
                 tile.child.clone().upcast::<gtk::Widget>(),
-                self.flow.clone().upcast::<gtk::Widget>(),
+                self.grid.clone().upcast::<gtk::Widget>(),
                 &self.grid_scroller,
             )
         };
@@ -3406,41 +3303,6 @@ fn show_about(window: &adw::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn covers_stretch_before_a_column_is_added() {
-        // The gap is fixed, so widening the grid makes the covers grow until
-        // one more column fits, then they snap back to the nominal size.
-        let mut previous = Ui::tile_dims_for(640);
-        let mut grew_without_a_column = false;
-        let mut saw_reset = false;
-        for available in (640..2400).step_by(4) {
-            let dims = Ui::tile_dims_for(available);
-            let columns = ((available as f64 + 8.0) / (180.0 + 6.0 + 8.0))
-                .floor()
-                .clamp(1.0, 20.0) as i32;
-            // Every row still fits the available width exactly.
-            assert!(
-                columns * (dims.0 + 6) + (columns - 1) * 8 <= available + 8,
-                "available={available} dims={dims:?} columns={columns}"
-            );
-            assert!(dims.0 >= 120);
-            if dims.0 > previous.0 {
-                grew_without_a_column = true;
-            }
-            if dims.0 < previous.0 {
-                saw_reset = true;
-            }
-            previous = dims;
-        }
-        assert!(grew_without_a_column);
-        assert!(saw_reset);
-        // Two neighbouring widths across a column boundary.
-        let narrow = Ui::tile_dims_for(780);
-        let wide = Ui::tile_dims_for(790);
-        assert!(narrow.0 <= 194, "{narrow:?}");
-        assert!(wide.0 >= 180, "{wide:?}");
-    }
 
     #[test]
     fn scan_only_returns_games_that_were_not_known_before() {

@@ -22,38 +22,37 @@ use crate::cursors;
 use crate::dialogs;
 use crate::jobs::CoverTarget;
 
-pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
-    let (width, height) = cover_dims(ui);
+pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
     let lang = ui.lang();
     let button = gtk::Button::builder()
         .css_classes(["card"])
         .tooltip_text(i18n::tr(lang, "tile_tooltip"))
-        .halign(gtk::Align::Center)
+        .halign(gtk::Align::Fill)
         .valign(gtk::Align::Start)
+        .hexpand(true)
         .build();
     button.set_widget_name(&game.id);
 
     let box_ = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
-        .halign(gtk::Align::Center)
+        .halign(gtk::Align::Fill)
         .valign(gtk::Align::Start)
+        .hexpand(true)
         .build();
 
+    // The card is sized by the layout manager, so the cover must stretch with
+    // it instead of carrying a fixed size. `AspectFrame` keeps the 2:3 ratio
+    // and gives the card a height-for-width measurement.
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Cover)
-        .width_request(width)
-        .height_request(height)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .vexpand(true)
         .css_classes(["grid-cover"])
         .build();
-    // Scales with the cover: a fixed 32 px glyph was a dot on a large tile.
     let placeholder = gtk::Image::builder()
         .icon_name("input-gaming-symbolic")
-        .pixel_size((width.min(height) / 3).clamp(28, 96))
-        .width_request(width)
-        .height_request(height)
+        .pixel_size(56)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .css_classes(["grid-cover"])
@@ -114,7 +113,14 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     picture.connect_paintable_notify(move |pic| {
         placeholder_ref.set_visible(pic.paintable().is_none());
     });
-    box_.append(&cover_stack);
+    let aspect = gtk::AspectFrame::builder()
+        .ratio(2.0 / 3.0)
+        .obey_child(false)
+        .child(&cover_stack)
+        .halign(gtk::Align::Fill)
+        .hexpand(true)
+        .build();
+    box_.append(&aspect);
 
     // Name: padded container with a scrolling title that only moves when the
     // text does not fit inside the padded area.
@@ -250,25 +256,13 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
     });
     button.add_controller(controller);
 
-    // Single clamp like Cartridges: no visible nested container on hover.
-    let clamp = adw::Clamp::builder()
-        .child(&button)
-        .maximum_size(width)
-        .build();
-    clamp.set_unit(adw::LengthUnit::Px);
-
-    let child = gtk::FlowBoxChild::new();
-    child.set_widget_name(&game.id);
-    child.set_child(Some(&clamp));
-
     // Keep a handle so a single game can be refreshed without rebuilding the
     // whole grid (which would re-decode every cover).
     ui.tiles.borrow_mut().insert(
         game.id.clone(),
         TileHandle {
-            child: child.clone(),
+            child: button.clone(),
             picture,
-            placeholder: placeholder.clone(),
             name: name.clone(),
             status_overlay: status_overlay.clone(),
             status_label: status_label.clone(),
@@ -281,18 +275,19 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::FlowBoxChild {
         },
     );
     ui.enqueue_cover(CoverTarget::Grid(game.id.clone()), game);
-    cursors::apply_tree(&child);
-    child
+    cursors::apply_tree(&button);
+    button
 }
 
-/// Cover dimensions in the grid. `Ui` recomputes them from the available width
-/// after the first allocation; this fallback keeps startup cheap.
-pub(crate) fn cover_dims(ui: &Ui) -> (i32, i32) {
-    let current = ui.tile_size.get();
-    if current.0 > 0 {
-        return current;
-    }
-    (180, 270)
+/// Thumbnail size requested for grid covers.
+///
+/// Cards are never wider than the minimum plus one gap, so a single size covers
+/// every resize: GTK scales the texture down and the worker is never asked for
+/// a new decode while the window moves.
+pub(crate) const COVER_THUMB: (i32, i32) = (200, 300);
+
+pub(crate) fn cover_dims(_ui: &Ui) -> (i32, i32) {
+    COVER_THUMB
 }
 
 /// Picks an icon name, falling back when it is missing from the icon theme.

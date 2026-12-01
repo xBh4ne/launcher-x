@@ -165,17 +165,25 @@ accounts, no logins, no game installation/update management.
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
 - The desktop has a single Cartridges-style grid view: no list mode, no view
-  switch and no size slider. The cover size is a fixed developer choice
-  (180x270 at 1x) and the FlowBox wraps as many as fit; tiles are then sized
-  from the live width so each row ends flush while keeping 2:3. Never pin
-  `min_children_per_line` to the visible column count: the FlowBox minimum
-  width would stop the window from shrinking. Window resizes are debounced and
-  only resize tiles in place. Saving a game or
-  downloading one cover refreshes only that tile, never the whole grid.
+  switch and no size slider. The grid is a custom `GtkLayoutManager`
+  (`card_grid.rs`, `CardGrid` + `GridLayout`), not a FlowBox: GTK has no
+  `repeat(auto-fill, minmax(...))`. Cards have a fixed minimum of 180 px and
+  stretch to absorb the slack, so the gap is always exactly `GRID_GAP`; a new
+  column resets them to 180. Positions use rounded column boundaries
+  (`x_i = round(i * (W + GAP) / cols)`, width to the next boundary minus the
+  gap), so the right edge lands on the pixel with no drift. All of it happens
+  in measure/allocate: no timers, polling or debounce, and the grid width
+  change is synchronous with the resize. Cards use an `AspectFrame` (2:3) plus
+  the title for their height-for-width measurement, and thumbnails are
+  requested at one fixed size (200x300) so a resize never re-decodes a cover.
+  The container measures one card wide, so the window can always shrink.
+  Saving a game or downloading one cover refreshes only that tile, never the
+  whole grid.
   Static covers load through `Picture::set_file` (asynchronous GTK loading).
-  Category/search changes use the FlowBox filter/sort on persistent widgets
-  backed by a per-rebuild visibility and sort snapshot, so switching sections
-  never destroys widgets or re-decodes covers. Covers are
+  Category/search changes reuse the persistent tiles: each rebuild computes a
+  visibility and sort snapshot, then hides and re-appends the existing cards in
+  that order, so switching sections never destroys widgets or re-decodes
+  covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
   during startup. Categories live in a collapsible sidebar with a draggable
   edge: both its open/closed state and its width (clamped to 160-340 px) are
