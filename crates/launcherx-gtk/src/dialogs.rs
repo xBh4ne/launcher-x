@@ -15,7 +15,6 @@ use launcherx_core::covers;
 use launcherx_core::executables::{self, ExecutableCandidate, ExecutableKind, ExecutableSelection};
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import::local as local_import;
-use launcherx_core::launch::LaunchPlan;
 use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::ProtonInstallation;
@@ -354,13 +353,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     );
     general.add(&name_row);
 
-    let (search_title_row, search_title_entry) = described_entry(
-        i18n::tr(lang, "search_title"),
-        i18n::tr(lang, "search_title_desc"),
-        game.meta_str(meta::SEARCH_TITLE).unwrap_or(""),
-    );
-    general.add(&search_title_row);
-
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
     let exe_row = action_row(
         i18n::tr(lang, "executable"),
@@ -402,36 +394,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         &game.arguments,
     );
     general.add(&args_row);
-
-    let workdir_value = Rc::new(RefCell::new(game.working_dir.clone()));
-    let workdir_row = action_row(
-        i18n::tr(lang, "working_directory"),
-        game.working_dir
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .as_deref()
-            .unwrap_or(i18n::tr(lang, "executable_directory")),
-    );
-    let workdir_pick = path_button(i18n::tr(lang, "choose"));
-    workdir_row.add_suffix(&workdir_pick);
-    let workdir_row_weak = workdir_row.downgrade();
-    let workdir_value_weak = workdir_value.clone();
-    let ui_for_workdir = ui.clone();
-    let holder = save_holder.clone();
-    workdir_pick.connect_clicked(move |_| {
-        let row = workdir_row_weak.upgrade().unwrap();
-        let value = workdir_value_weak.clone();
-        let ui = ui_for_workdir.clone();
-        let holder = holder.clone();
-        file_chooser(ui, "Select the working directory", true, move |path| {
-            row.set_subtitle(&path.display().to_string());
-            *value.borrow_mut() = Some(path);
-            if let Some(save) = holder.borrow().as_ref() {
-                save();
-            }
-        });
-    });
-    general.add(&workdir_row);
 
     let modes = [
         LaunchMode::Steam,
@@ -520,18 +482,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
     }
 
-    let preview = LaunchPlan::build(&game, &ui.state.borrow().settings, &dirs)
-        .map(|plan| plan.command_line())
-        .unwrap_or_else(|error| format!("Not available: {error}"));
-    let command_row = action_row(i18n::tr(lang, "command_preview"), &preview);
-    general.add(&command_row);
     page.add(&general);
 
     let proton_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "proton_and_wine"))
         .build();
     let installed: Vec<PathBuf> = proton.iter().map(|item| item.path.clone()).collect();
-    let mut options = vec![i18n::tr(lang, "auto_detect")];
+    let mut options = vec![i18n::tr(lang, "global")];
     let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
     options.extend(labels.iter().map(String::as_str));
     let selected = game
@@ -573,18 +530,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     proton_group.add(&prefix_row);
 
-    let (env_row, env_entry) = described_entry(
-        i18n::tr(lang, "environment_variables"),
-        i18n::tr(lang, "environment_variables_desc"),
-        &settings::env_to_text(&game.env),
-    );
-    proton_group.add(&env_row);
-    let (overrides_row, overrides_entry) = described_entry(
-        i18n::tr(lang, "extra_winedlloverrides"),
-        i18n::tr(lang, "overrides_desc"),
-        &game.overrides,
-    );
-    proton_group.add(&overrides_row);
     page.add(&proton_group);
 
     let redist_value = Rc::new(RefCell::new(game.winetricks_verbs.clone()));
@@ -974,44 +919,22 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     // Autosave: persist as soon as a field is applied or a switch toggled.
     let last_name = Rc::new(RefCell::new(game.name.clone()));
-    let last_search_title = Rc::new(RefCell::new(
-        game.meta_str(meta::SEARCH_TITLE).unwrap_or("").to_string(),
-    ));
     let save: EditorSave = Rc::new({
         let ui = ui.clone();
         let game_id = game_id.to_string();
         let name_entry = name_entry.clone();
-        let search_title_entry = search_title_entry.clone();
         let args_entry = args_entry.clone();
-        let env_entry = env_entry.clone();
-        let overrides_entry = overrides_entry.clone();
         let mode_combo = mode_combo.clone();
         let proton_combo = proton_combo.clone();
         let installed = installed.clone();
         let exe_value = exe_value.clone();
-        let workdir_value = workdir_value.clone();
         let prefix_value = prefix_value.clone();
         let redist_value = redist_value.clone();
         let fix_switch = fix_switch.clone();
         let last_name = last_name.clone();
-        let last_search_title = last_search_title.clone();
         move || {
-            let env = match settings::parse_env_text(&env_entry.text()) {
-                Ok(env) => env,
-                Err(error) => {
-                    let message =
-                        match i18n::resolve(ui.state.borrow().settings.language.as_deref()) {
-                            Lang::It => format!("Variabili d'ambiente non valide: {error}"),
-                            Lang::En => format!("Invalid environment variables: {error}"),
-                        };
-                    ui.toast(&message);
-                    return;
-                }
-            };
             let name = name_entry.text().trim().to_string();
-            let search_title = search_title_entry.text().trim().to_string();
             let name_changed = !name.is_empty() && name != *last_name.borrow();
-            let search_changed = search_title != *last_search_title.borrow();
             let mode = modes[mode_combo.selected() as usize];
             let proton_selected = proton_combo.selected() as usize;
             let proton_path = proton_selected
@@ -1032,29 +955,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                         serde_json::Value::String("user".into()),
                     );
                 }
-                if search_title.is_empty() {
-                    game.meta.remove(meta::SEARCH_TITLE);
-                } else {
-                    game.meta.insert(
-                        meta::SEARCH_TITLE.into(),
-                        serde_json::Value::String(search_title.clone()),
-                    );
-                }
                 game.arguments = args_entry.text().to_string();
                 game.launch_mode = mode;
                 game.meta
                     .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
                 game.executable = exe_value.borrow().clone();
-                game.working_dir = workdir_value.borrow().clone();
                 game.proton = proton_path;
                 game.prefix = prefix_value.borrow().clone();
                 game.winetricks_verbs = redist_value.borrow().clone();
-                game.env = env;
-                game.overrides = overrides_entry.text().to_string();
                 game.online_fix = fix_switch.is_active();
                 game.meta
                     .insert("online_fix_user_set".into(), serde_json::Value::Bool(true));
-                structure_changed = name_changed || search_changed;
+                structure_changed = name_changed;
             }
             drop(state);
             if structure_changed {
@@ -1064,10 +976,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
             ui.schedule_save_library();
             *last_name.borrow_mut() = name;
-            *last_search_title.borrow_mut() = search_title.clone();
             ui.update_tile(&game_id);
 
-            let due = cover_refresh_due(name_changed, search_changed, !search_title.is_empty());
+            let due = cover_refresh_due(name_changed, false, false);
             if due {
                 let game = ui.state.borrow().library.game(&game_id).cloned();
                 let Some(game) = game else {
@@ -1086,13 +997,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     *save_holder.borrow_mut() = Some(save.clone());
 
-    for entry in [
-        &name_entry,
-        &search_title_entry,
-        &args_entry,
-        &env_entry,
-        &overrides_entry,
-    ] {
+    for entry in [&name_entry, &args_entry] {
         let save_apply = save.clone();
         entry.connect_activate(move |_| save_apply());
         let focus = gtk::EventControllerFocus::new();

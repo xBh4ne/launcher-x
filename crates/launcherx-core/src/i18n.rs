@@ -260,6 +260,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Auto (detect best available)",
             It => "Auto (rileva il migliore)",
         },
+        "global" => match lang {
+            En => "Global",
+            It => "Globale",
+        },
         "wineprefix" => match lang {
             En => "WINEPREFIX",
             It => "WINEPREFIX",

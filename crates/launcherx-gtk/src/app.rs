@@ -1009,30 +1009,57 @@ impl Ui {
             ui.schedule_save_settings();
         });
 
-        // Drag the sidebar edge to resize it. The gesture reads the committed
-        // width on press, so repeated drags accumulate correctly even when the
-        // revealer animation is still running.
+        // Drag the sidebar edge to resize it. Pointer motion can arrive much
+        // faster than the screen refreshes; moving the split on every event
+        // made the whole window re-layout dozens of times per frame and looked
+        // jittery. Store the target and apply it once per frame instead.
         let drag_start = Rc::new(Cell::new(0));
+        let drag_target = Rc::new(Cell::new(0));
+        let drag_tick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
         let gesture = gtk::GestureDrag::new();
         {
             let box_widget = self.sidebar_box.clone();
             let start = drag_start.clone();
+            let target = drag_target.clone();
+            let tick = drag_tick.clone();
+            let handle = self.sidebar_handle.clone();
             gesture.connect_drag_begin(move |_, _, _| {
-                start.set(box_widget.width_request());
+                let width = box_widget.width_request();
+                start.set(width);
+                target.set(width);
+                if tick.borrow().is_some() {
+                    return;
+                }
+                let box_widget = box_widget.clone();
+                let target = target.clone();
+                let id = handle.add_tick_callback(move |_, _| {
+                    let width = target.get();
+                    if width > 0 && box_widget.width_request() != width {
+                        box_widget.set_width_request(width);
+                    }
+                    glib::ControlFlow::Continue
+                });
+                *tick.borrow_mut() = Some(id);
             });
         }
         {
-            let box_widget = self.sidebar_box.clone();
             let start = drag_start.clone();
+            let target = drag_target.clone();
             gesture.connect_drag_update(move |_, offset_x, _| {
-                let width = settings::clamp_sidebar_width(start.get() + offset_x.round() as i32);
-                box_widget.set_width_request(width);
+                target.set(settings::clamp_sidebar_width(
+                    start.get() + offset_x.round() as i32,
+                ));
             });
         }
         {
             let ui = self.clone();
+            let target = drag_target.clone();
+            let tick = drag_tick.clone();
             gesture.connect_drag_end(move |_, _, _| {
-                let width = settings::clamp_sidebar_width(ui.sidebar_box.width_request());
+                if let Some(id) = tick.borrow_mut().take() {
+                    id.remove();
+                }
+                let width = settings::clamp_sidebar_width(target.get());
                 ui.sidebar_box.set_width_request(width);
                 {
                     let mut state = ui.state.borrow_mut();

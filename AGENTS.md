@@ -187,7 +187,9 @@ accounts, no logins, no game installation/update management.
   loaded a few per main-loop tick after the window appears, never all at once
   during startup. Categories live in a collapsible sidebar with a draggable
   edge: both its open/closed state and its width (clamped to 160-340 px) are
-  stored in settings and restored on the next run. The sidebar holds the theme's
+  stored in settings and restored on the next run. The drag applies the target
+  width once per frame (a tick callback), never per pointer event, so the whole
+  window re-lays out at most 60 times a second and the split stays smooth. The sidebar holds the theme's
   globe icon for Online-fix, a symbolic white Steam icon and the bundled Epic
   Games mark (`epic-symbolic.svg`, the official shield from Simple Icons CC0;
   never rely on the `EpicGamesLauncher` icon from the system theme, it is
@@ -259,7 +261,11 @@ accounts, no logins, no game installation/update management.
   switches and the winetricks location are not exposed; Epic games always go
   through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
-  are no manual Save or Play buttons inside it.
+  are no manual Save or Play buttons inside it. It edits name, executable,
+  arguments, launch mode, Proton (Global or a specific install), WINEPREFIX and
+  cover. The cover search title, working directory, command preview, per-game
+  environment and extra DLL overrides are not exposed; the working directory is
+  derived from the executable when missing.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
   created if missing and removed when the game leaves the library. The entry
   icon is the executable icon when `icoextract` and `ffmpeg` are available,
