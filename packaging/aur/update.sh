@@ -32,5 +32,5 @@ sed -i "s/^_commit=.*/_commit=$commit/" PKGBUILD
 sed -i "s/^sha256sums=.*/sha256sums=('$hash')/" PKGBUILD
 makepkg --printsrcinfo > .SRCINFO
 
-echo "Updated $pkgname to $version ($commit)."
+echo "Updated to $version ($commit)."
 echo "Copy PKGBUILD and .SRCINFO into the AUR clone, commit and push."
