@@ -174,8 +174,9 @@ accounts, no logins, no game installation/update management.
   loaded a few per main-loop tick after the window appears, never all at once
   during startup. Categories live in a collapsible sidebar with the theme's
   globe icon for Online-fix, a symbolic white Steam icon and the bundled Epic
-  icon (`epic-symbolic.svg`; never rely on the `EpicGamesLauncher` icon coming
-  from the system theme, it is missing on machines without Epic installed).
+  Games mark (`epic-symbolic.svg`, the official shield from Simple Icons CC0;
+  never rely on the `EpicGamesLauncher` icon from the system theme, it is
+  missing on machines without Epic installed).
   Left click launches, right click opens the editor. The desktop header keeps
   only the sidebar toggle and reload (Ctrl+R) on the left, with search,
   Big Picture and the menu on the right; Ctrl+B toggles the sidebar.
