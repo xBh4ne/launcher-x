@@ -103,7 +103,7 @@ pub(crate) struct TileHandle {
     pub(crate) name: gtk::Label,
     pub(crate) status_overlay: gtk::Overlay,
     pub(crate) status_label: gtk::Label,
-    pub(crate) status_spinner: gtk::Spinner,
+    pub(crate) status_spinner: crate::widgets::SpinWheel,
     pub(crate) status_fade: Rc<RefCell<Option<glib::SourceId>>>,
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) cover_path: RefCell<Option<PathBuf>>,
@@ -221,7 +221,7 @@ pub struct Ui {
     status_model: Rc<RefCell<crate::status::StatusModel>>,
     status_pill: gtk::Box,
     status_label: gtk::Label,
-    status_spinner: gtk::Spinner,
+    status_spinner: crate::widgets::SpinWheel,
     /// One-shot expiry/throttle timer; `None` whenever the pill is at rest.
     status_timer: Rc<RefCell<Option<glib::SourceId>>>,
     status_fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
@@ -503,12 +503,7 @@ pub fn activate(
         .build();
     status_label.set_accessible_role(gtk::AccessibleRole::Status);
     status_label.set_can_target(false);
-    let status_spinner = gtk::Spinner::builder()
-        .width_request(14)
-        .height_request(14)
-        .valign(gtk::Align::Center)
-        .visible(false)
-        .build();
+    let status_spinner = crate::widgets::SpinWheel::new(16);
     let status_pill = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
@@ -517,7 +512,7 @@ pub fn activate(
         .css_classes(["status-pill"])
         .can_target(false)
         .build();
-    status_pill.append(&status_spinner);
+    status_pill.append(status_spinner.widget());
     status_pill.append(&status_label);
     status_pill.set_visible(false);
     status_pill.set_opacity(0.0);
@@ -793,6 +788,7 @@ impl Ui {
             if let Some(id) = self.status_timer.borrow_mut().take() {
                 id.remove();
             }
+            self.status_spinner.stop();
             if let Some(animation) = self.status_fade.borrow_mut().take() {
                 animation.pause();
             }
@@ -818,7 +814,11 @@ impl Ui {
             self.status_pill.remove_css_class("status-pill-error");
         }
         self.status_spinner.set_visible(active);
-        self.status_spinner.set_spinning(active);
+        if active {
+            self.status_spinner.start();
+        } else {
+            self.status_spinner.stop();
+        }
         let changed = self.status_label.label().as_str() != text;
         if changed {
             self.status_label.set_label(&text);

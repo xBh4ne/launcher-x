@@ -160,10 +160,13 @@ accounts, no logins, no game installation/update management.
   running, orange stopping, red error, nothing when idle.
 - The desktop has one floating status pill at the bottom centre, 24 px above
   the window edge (one line, a small spinner while a task is active, no progress
-  bar, same background as the app). It is not measured by the overlay, so it
-  never moves the grid or changes the window size; it appears only while there
-  is a message and cannot be closed. Toast overlays no longer exist. Workers
-  send status events through the job channel; `status.rs` owns priorities
+  bar, same background as the app). The spinner is the hand-drawn
+  `widgets::SpinWheel` (own 70 ms timer, dark rim), shared with the tile launch
+  overlay; `GtkSpinner` looked frozen at that size. The pill is not measured by
+  the overlay, so it never moves the grid or changes the window size; it
+  appears only while there is a message and cannot be closed. Toast overlays no
+  longer exist. Workers send status events through the job channel; `status.rs`
+  owns priorities
   (error > active > completion), 4 s/8 s expiry, a `+N` counter for concurrent
   tasks, 120 ms progress coalescing and a 5 min stale-task timeout. A task
   handle is RAII: dropping it cancels the row.
