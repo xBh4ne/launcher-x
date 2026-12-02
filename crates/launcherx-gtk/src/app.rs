@@ -218,7 +218,9 @@ pub struct Ui {
     pub menu_popover: gtk::Popover,
     pub(crate) status_service: crate::status::StatusService,
     status_model: Rc<RefCell<crate::status::StatusModel>>,
+    status_pill: gtk::Box,
     status_label: gtk::Label,
+    status_spinner: gtk::Spinner,
     /// One-shot expiry/throttle timer; `None` whenever the pill is at rest.
     status_timer: Rc<RefCell<Option<glib::SourceId>>>,
     status_fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
@@ -489,18 +491,34 @@ pub fn activate(
     // Floating status pill: fixed at the bottom centre, only present while
     // there is a message. It is not measured, so it can never move the grid.
     let status_label = gtk::Label::builder()
-        .xalign(0.5)
+        .xalign(0.0)
         .halign(gtk::Align::Center)
-        .valign(gtk::Align::End)
+        .valign(gtk::Align::Center)
         .single_line_mode(true)
         .max_width_chars(80)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["status-pill"])
+        .css_classes(["status-pill-label"])
         .build();
     status_label.set_accessible_role(gtk::AccessibleRole::Status);
-    status_label.set_visible(false);
-    status_label.set_opacity(0.0);
     status_label.set_can_target(false);
+    let status_spinner = gtk::Spinner::builder()
+        .width_request(14)
+        .height_request(14)
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    let status_pill = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .css_classes(["status-pill"])
+        .can_target(false)
+        .build();
+    status_pill.append(&status_spinner);
+    status_pill.append(&status_label);
+    status_pill.set_visible(false);
+    status_pill.set_opacity(0.0);
     let status_row = gtk::CenterBox::builder()
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::End)
@@ -509,7 +527,7 @@ pub fn activate(
         .margin_end(16)
         .can_target(false)
         .build();
-    status_row.set_center_widget(Some(&status_label));
+    status_row.set_center_widget(Some(&status_pill));
     main_box.append(&stack);
     stack.set_vexpand(true);
 
@@ -566,7 +584,9 @@ pub fn activate(
         menu_popover: popover,
         status_service,
         status_model: Rc::new(RefCell::new(crate::status::StatusModel::default())),
+        status_pill,
         status_label,
+        status_spinner,
         status_timer: Rc::new(RefCell::new(None)),
         status_fade: Rc::new(RefCell::new(None)),
         status_announced: Cell::new(None),
@@ -634,7 +654,7 @@ pub fn activate(
     ui.sync_desktop_entries();
     {
         let cache = ui.anim_cache_dir.clone();
-        let (width, height) = cover_dims(&ui);
+        let (width, height) = cover_dims(ui.state.borrow().settings.cover_size);
         let scale = ui.thumb_scale();
         std::thread::spawn(move || {
             animated::prune_animation_cache(&cache, Some((width * scale, height * scale)));
@@ -672,7 +692,7 @@ pub fn activate(
                 // One canonical frame size for both views: the grid size.
                 // List rows scale these frames down, so switching views never
                 // needs a second decode of the same loop.
-                let (width, height) = cover_dims(&ui_warm);
+                let (width, height) = cover_dims(state.settings.cover_size);
                 let scale = ui_warm.thumb_scale();
                 (paths, width * scale, height * scale)
             }
@@ -788,16 +808,19 @@ impl Ui {
             .as_ref()
             .map(|view| view.level)
             .unwrap_or(crate::status::StatusLevel::Info);
+        let active = view.as_ref().is_some_and(|view| view.active);
+        if level == crate::status::StatusLevel::Error {
+            self.status_pill.add_css_class("status-pill-error");
+        } else {
+            self.status_pill.remove_css_class("status-pill-error");
+        }
+        self.status_spinner.set_visible(active);
+        self.status_spinner.set_spinning(active);
         let changed = self.status_label.label().as_str() != text;
         if changed {
             self.status_label.set_label(&text);
-            if level == crate::status::StatusLevel::Error {
-                self.status_label.add_css_class("status-pill-error");
-            } else {
-                self.status_label.remove_css_class("status-pill-error");
-            }
             if !text.is_empty() {
-                self.status_label.set_visible(true);
+                self.status_pill.set_visible(true);
                 let error = level == crate::status::StatusLevel::Error;
                 let due = self.status_announced.get().is_none_or(|last| {
                     now.saturating_duration_since(last) >= Duration::from_secs(1)
@@ -838,33 +861,34 @@ impl Ui {
             animation.pause();
         }
         if self.state.borrow().settings.big_picture_reduce_motion {
-            self.status_label
+            self.status_pill
                 .set_opacity(if visible { 1.0 } else { 0.0 });
-            self.status_label.set_visible(visible);
+            self.status_pill.set_visible(visible);
             return;
         }
         if !visible {
-            // Keep the label mapped for the fade-out; the callback hides it
-            // only when it is still empty at the end.
-            self.status_label.set_visible(true);
+            // Keep the pill mapped for the fade-out; the callback hides it only
+            // when it is still empty at the end.
+            self.status_pill.set_visible(true);
         }
         let from = if visible {
             // A text replacement starts from transparent, which reads as a
             // short crossfade against the window background.
-            self.status_label.set_opacity(0.0);
+            self.status_pill.set_opacity(0.0);
             0.0
         } else {
-            self.status_label.opacity()
+            self.status_pill.opacity()
         };
         let to = if visible { 1.0 } else { 0.0 };
+        let pill = self.status_pill.clone();
         let label = self.status_label.clone();
         let target = adw::CallbackAnimationTarget::new(move |value| {
-            label.set_opacity(value);
+            pill.set_opacity(value);
             if value <= 0.001 && label.label().is_empty() {
-                label.set_visible(false);
+                pill.set_visible(false);
             }
         });
-        let animation = adw::TimedAnimation::new(&self.status_label, from, to, 150, target);
+        let animation = adw::TimedAnimation::new(&self.status_pill, from, to, 150, target);
         animation.play();
         *self.status_fade.borrow_mut() = Some(animation);
     }
@@ -1493,7 +1517,8 @@ impl Ui {
         else {
             return;
         };
-        let (width, height) = cover_dims(self);
+        let size = self.state.borrow().settings.cover_size;
+        let (width, height) = cover_dims(size);
         let scale = self.thumb_scale();
         self.thumbs.request(
             CoverTarget::Grid(game_id.to_string()),
@@ -1810,7 +1835,8 @@ impl Ui {
     /// Rebuilds the animation task of one existing target from its current
     /// cover. Used when a tile scrolled back into view.
     fn requeue_animation(self: &Rc<Self>, key: &str) {
-        let (width, height) = cover_dims(self);
+        let size = self.state.borrow().settings.cover_size;
+        let (width, height) = cover_dims(size);
         let task = {
             let tiles = self.tiles.borrow();
             tiles.get(key).and_then(|tile| {
@@ -1857,7 +1883,8 @@ impl Ui {
         let Some((path, generation)) = info else {
             return;
         };
-        let (width, height) = cover_dims(self);
+        let size = self.state.borrow().settings.cover_size;
+        let (width, height) = cover_dims(size);
         let scale = self.thumb_scale();
         self.thumbs.request(
             CoverTarget::Grid(key.to_string()),
@@ -2278,30 +2305,7 @@ impl Ui {
                                 &verbs_text,
                             ),
                         });
-                        let stop = Arc::new(AtomicBool::new(false));
-                        let heartbeat_stop = stop.clone();
-                        let heartbeat_tx = tx.clone();
-                        let heartbeat_id = id.clone();
-                        let heartbeat_name = name.clone();
-                        let started = Instant::now();
-                        std::thread::spawn(move || {
-                            loop {
-                                std::thread::sleep(Duration::from_secs(5));
-                                if heartbeat_stop.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let _ = heartbeat_tx.send(Job::LaunchStatus {
-                                    game_id: heartbeat_id.clone(),
-                                    message: crate::status::components_progress(
-                                        lang,
-                                        &heartbeat_name,
-                                        started.elapsed().as_secs(),
-                                    ),
-                                });
-                            }
-                        });
                         let report = winetricks::install(&game, &settings, &dirs, &pending, false);
-                        stop.store(true, Ordering::Relaxed);
                         if let Some(error) = &report.error {
                             tracing::warn!("winetricks for {name}: {error}");
                             let _ = tx.send(Job::LaunchStatus {

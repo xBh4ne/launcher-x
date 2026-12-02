@@ -34,36 +34,71 @@ impl CoverType {
 }
 
 /// Base cover width for the three desktop presets.
+pub const COVER_SIZE_TINY: i32 = 110;
 pub const COVER_SIZE_SMALL: i32 = 150;
 pub const COVER_SIZE_MEDIUM: i32 = 180;
 pub const COVER_SIZE_LARGE: i32 = 220;
+pub const COVER_SIZE_HUGE: i32 = 280;
+pub const COVER_SIZE_COLOSSAL: i32 = 350;
+pub const COVER_SIZE_TITAN: i32 = 430;
 
 /// Base cover width chosen in Preferences. Only the desktop grid reads it; the
 /// size a row fills it with is still computed by the layout manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CoverSize {
+    Tiny,
     Small,
     #[default]
     Medium,
     Large,
+    Huge,
+    Colossal,
+    Titan,
 }
 
 impl CoverSize {
+    /// Smallest to largest; this order is also the Preferences combo order.
+    pub const ALL: [Self; 7] = [
+        Self::Tiny,
+        Self::Small,
+        Self::Medium,
+        Self::Large,
+        Self::Huge,
+        Self::Colossal,
+        Self::Titan,
+    ];
+
     pub fn width(self) -> i32 {
         match self {
+            CoverSize::Tiny => COVER_SIZE_TINY,
             CoverSize::Small => COVER_SIZE_SMALL,
             CoverSize::Medium => COVER_SIZE_MEDIUM,
             CoverSize::Large => COVER_SIZE_LARGE,
+            CoverSize::Huge => COVER_SIZE_HUGE,
+            CoverSize::Colossal => COVER_SIZE_COLOSSAL,
+            CoverSize::Titan => COVER_SIZE_TITAN,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            CoverSize::Tiny => "tiny",
             CoverSize::Small => "small",
             CoverSize::Medium => "medium",
             CoverSize::Large => "large",
+            CoverSize::Huge => "huge",
+            CoverSize::Colossal => "colossal",
+            CoverSize::Titan => "titan",
         }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|item| *item == self).unwrap_or(2)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
     }
 }
 
@@ -430,20 +465,32 @@ mod tests {
     #[test]
     fn cover_size_presets_roundtrip() {
         assert_eq!(CoverSize::default(), CoverSize::Medium);
+        assert_eq!(CoverSize::Tiny.width(), COVER_SIZE_TINY);
         assert_eq!(CoverSize::Small.width(), COVER_SIZE_SMALL);
         assert_eq!(CoverSize::Medium.width(), COVER_SIZE_MEDIUM);
         assert_eq!(CoverSize::Large.width(), COVER_SIZE_LARGE);
-        assert!(CoverSize::Small.width() < CoverSize::Medium.width());
-        assert!(CoverSize::Medium.width() < CoverSize::Large.width());
+        assert_eq!(CoverSize::Huge.width(), COVER_SIZE_HUGE);
+        assert_eq!(CoverSize::Colossal.width(), COVER_SIZE_COLOSSAL);
+        assert_eq!(CoverSize::Titan.width(), COVER_SIZE_TITAN);
+        assert!(
+            CoverSize::ALL
+                .windows(2)
+                .all(|pair| pair[0].width() < pair[1].width())
+        );
+        assert!(CoverSize::ALL.iter().enumerate().all(|(index, size)| {
+            size.index() == index && CoverSize::from_index(index) == Some(*size)
+        }));
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let settings = Settings {
-            cover_size: CoverSize::Large,
-            ..Default::default()
-        };
-        save_settings(&path, &settings).unwrap();
-        assert_eq!(load_settings(&path).settings.cover_size, CoverSize::Large);
+        for size in CoverSize::ALL {
+            let settings = Settings {
+                cover_size: size,
+                ..Default::default()
+            };
+            save_settings(&path, &settings).unwrap();
+            assert_eq!(load_settings(&path).settings.cover_size, size);
+        }
 
         // Old configurations without the field fall back to Medium.
         let legacy = dir.path().join("legacy.json");

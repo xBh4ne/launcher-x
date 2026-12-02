@@ -28,6 +28,7 @@ pub enum StatusKind {
     Scan,
     Covers,
     Launch,
+    Components,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub enum StatusLevel {
 pub struct StatusView {
     pub text: String,
     pub level: StatusLevel,
+    /// True while a background task is active: the pill shows a spinner.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,6 +364,7 @@ impl StatusModel {
             return Some(StatusView {
                 text: error.text.clone(),
                 level: StatusLevel::Error,
+                active: false,
             });
         }
         if let Some(task) = self.tasks.iter().max_by_key(|task| (task.started, task.id)) {
@@ -368,11 +372,13 @@ impl StatusModel {
             return Some(StatusView {
                 text,
                 level: StatusLevel::Info,
+                active: true,
             });
         }
         self.completion.as_ref().map(|message| StatusView {
             text: message.text.clone(),
             level: message.level,
+            active: false,
         })
     }
 }
@@ -474,14 +480,6 @@ pub fn components_installing_list(lang: Lang, name: &str, verbs: &str) -> String
 
 pub fn components_missing(lang: Lang, name: &str) -> String {
     i18n::fill(lang, "status_components_missing_tool", &[("name", name)])
-}
-
-pub fn components_progress(lang: Lang, name: &str, seconds: u64) -> String {
-    i18n::fill(
-        lang,
-        "status_components_progress",
-        &[("name", name), ("seconds", &seconds.to_string())],
-    )
 }
 
 pub fn components_ready(lang: Lang, name: &str) -> String {
@@ -592,6 +590,30 @@ mod tests {
                 .text,
             "Installing components"
         );
+    }
+
+    #[test]
+    fn only_active_tasks_turn_on_the_spinner() {
+        let mut model = StatusModel::default();
+        let t0 = at(0);
+        begin(&mut model, 1, "Installing components", None, t0);
+        assert!(model.view(Lang::En, t0).unwrap().active);
+        model.apply(
+            StatusEvent::Finish {
+                id: 1,
+                message: "Ready".into(),
+            },
+            t0,
+        );
+        assert!(!model.view(Lang::En, t0).unwrap().active);
+        model.apply(
+            StatusEvent::Notify {
+                level: StatusLevel::Error,
+                message: "Failed".into(),
+            },
+            t0,
+        );
+        assert!(!model.view(Lang::En, t0).unwrap().active);
     }
 
     #[test]

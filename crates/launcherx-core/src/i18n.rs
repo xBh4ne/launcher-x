@@ -484,6 +484,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
                 "Larghezza base della griglia desktop. Le card si adattano comunque a riempire la riga."
             }
         },
+        "size_tiny" => match lang {
+            En => "Tiny",
+            It => "Minuscolo",
+        },
         "size_small" => match lang {
             En => "Small",
             It => "Piccolo",
@@ -495,6 +499,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "size_large" => match lang {
             En => "Large",
             It => "Grande",
+        },
+        "size_huge" => match lang {
+            En => "Huge",
+            It => "Enorme",
+        },
+        "size_colossal" => match lang {
+            En => "Colossal",
+            It => "Colossale",
+        },
+        "size_titan" => match lang {
+            En => "Titanic",
+            It => "Titanico",
         },
         "cover_refresh_title" => match lang {
             En => "Cover refresh",
@@ -1405,10 +1421,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "status_components_missing_tool" => match lang {
             En => "winetricks not found: Windows components not installed for {name}",
             It => "winetricks non trovato: componenti Windows non installati per {name}",
-        },
-        "status_components_progress" => match lang {
-            En => "Installing Windows components for {name}… ({seconds}s)",
-            It => "Installo componenti Windows per {name}… ({seconds} s)",
         },
         "status_components_ready" => match lang {
             En => "Windows components ready for {name}",

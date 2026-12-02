@@ -9,7 +9,8 @@
 //!
 //! This module owns a real `GtkLayoutManager` for the desktop grid. The maths
 //! lives in [metrics_for] and [column_bounds], pure functions covered by tests:
-//! cards never go below [MIN_CARD_W], grow to absorb the slack, and the gap is
+//! cards never go below the configured minimum (default [MIN_CARD_W]), grow to
+//! absorb the slack, and the gap is
 //! exactly [GRID_GAP] between every pair, with the last card ending on the
 //! right edge. Everything is computed during allocation, so a resize never
 //! shows a frame with the wrong gap.
@@ -19,7 +20,7 @@ use std::cell::Cell;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-/// Smallest card width. The developer choice for a readable cover.
+/// Default smallest card width; the cover-size preset can lower or raise it.
 pub(crate) const MIN_CARD_W: i32 = 180;
 /// The only gap source: spacing between cards, horizontally and vertically.
 pub(crate) const GRID_GAP: i32 = 14;
@@ -34,7 +35,7 @@ pub(crate) struct GridMetrics {
     /// Effective width the columns are laid out in. It only differs from the
     /// requested width when the grid is narrower than a single card, which the
     /// window minimum prevents; then the card is clipped instead of shrinking
-    /// below [MIN_CARD_W].
+    /// below the configured minimum.
     pub width: i32,
 }
 

@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 
@@ -709,45 +708,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 button.set_sensitive(false);
                 let name = game.name.clone();
                 let verbs_text = pending.join(" ");
-                let service = ui.status_service.clone();
-                service.notify(
-                    crate::status::StatusLevel::Info,
+                let task = ui.status_service.begin(
+                    crate::status::StatusKind::Components,
                     crate::status::components_installing_list(lang, &name, &verbs_text),
+                    None,
                 );
                 std::thread::spawn(move || {
-                    let stop = Arc::new(AtomicBool::new(false));
-                    let heartbeat_stop = stop.clone();
-                    let heartbeat_service = service.clone();
-                    let heartbeat_name = name.clone();
-                    let started = Instant::now();
-                    let heartbeat = std::thread::spawn(move || {
-                        loop {
-                            std::thread::sleep(Duration::from_secs(3));
-                            if heartbeat_stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            heartbeat_service.notify(
-                                crate::status::StatusLevel::Info,
-                                crate::status::components_progress(
-                                    lang,
-                                    &heartbeat_name,
-                                    started.elapsed().as_secs(),
-                                ),
-                            );
-                        }
-                    });
                     let report = winetricks::install(&game, &settings, &dirs, &pending, true);
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = heartbeat.join();
                     match report.error {
-                        Some(error) => service.notify(
-                            crate::status::StatusLevel::Error,
-                            crate::status::components_error(lang, &name, &error),
-                        ),
-                        None => service.notify(
-                            crate::status::StatusLevel::Info,
-                            crate::status::components_ready(lang, &name),
-                        ),
+                        Some(error) => {
+                            task.fail(crate::status::components_error(lang, &name, &error))
+                        }
+                        None => task.finish(crate::status::components_ready(lang, &name)),
                     }
                 });
             });
@@ -2069,32 +2041,34 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     // Base cover width for the desktop grid. Big Picture keeps its own sizing.
     let size_labels = [
+        i18n::tr(lang, "size_tiny"),
         i18n::tr(lang, "size_small"),
         i18n::tr(lang, "size_medium"),
         i18n::tr(lang, "size_large"),
+        i18n::tr(lang, "size_huge"),
+        i18n::tr(lang, "size_colossal"),
+        i18n::tr(lang, "size_titan"),
     ];
     let size_model = gtk::StringList::new(&size_labels);
     let size_row = adw::ComboRow::builder()
         .title(i18n::tr(lang, "cover_size"))
         .model(&size_model)
-        .selected(match settings.cover_size {
-            launcherx_core::settings::CoverSize::Small => 0,
-            launcherx_core::settings::CoverSize::Medium => 1,
-            launcherx_core::settings::CoverSize::Large => 2,
-        })
+        .selected(settings.cover_size.index() as u32)
         .build();
     {
         let ui = ui.clone();
         size_row.connect_selected_notify(move |row| {
             use launcherx_core::settings::CoverSize;
-            let size = match row.selected() {
-                0 => CoverSize::Small,
-                2 => CoverSize::Large,
-                _ => CoverSize::Medium,
-            };
+            let size = CoverSize::from_index(row.selected() as usize).unwrap_or_default();
+            let previous = ui.state.borrow().settings.cover_size;
             ui.state.borrow_mut().settings.cover_size = size;
             persist(&ui);
             ui.apply_cover_size();
+            if crate::widgets::cover_dims(previous) != crate::widgets::cover_dims(size) {
+                // The canonical thumbnail bucket changed: reload the visible
+                // tiles at the new resolution instead of upscaling the old one.
+                ui.reload_all_covers();
+            }
         });
     }
     cover_group.add(&size_row);

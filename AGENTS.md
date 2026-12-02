@@ -154,13 +154,14 @@ accounts, no logins, no game installation/update management.
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
 - The desktop has one floating status pill at the bottom centre, 24 px above
-  the window edge (one line, no spinner or progress bar, same background as the
-  app). It is not measured by the overlay, so it never moves the grid or changes
-  the window size; it appears only while there is a message and cannot be
-  closed. Toast overlays no longer exist. Workers send status events through the
-  job channel; `status.rs` owns priorities (error > active > completion), 4 s/8 s
-  expiry, a `+N` counter for concurrent tasks, 120 ms progress coalescing and a
-  5 min stale-task timeout. A task handle is RAII: dropping it cancels the row.
+  the window edge (one line, a small spinner while a task is active, no progress
+  bar, same background as the app). It is not measured by the overlay, so it
+  never moves the grid or changes the window size; it appears only while there
+  is a message and cannot be closed. Toast overlays no longer exist. Workers
+  send status events through the job channel; `status.rs` owns priorities
+  (error > active > completion), 4 s/8 s expiry, a `+N` counter for concurrent
+  tasks, 120 ms progress coalescing and a 5 min stale-task timeout. A task
+  handle is RAII: dropping it cancels the row.
   The UI arms a one-shot timer only while a deadline exists, so a hidden pill
   has no idle wakeup. Big Picture receives the same events but has no pill;
   leaving it repaints the current state. Long operations report source-based
@@ -181,15 +182,17 @@ accounts, no logins, no game installation/update management.
 - The desktop has a single Cartridges-style grid view: no list mode, no view
   switch and no size slider. The grid is a custom `GtkLayoutManager`
   (`card_grid.rs`, `CardGrid` + `GridLayout`), not a FlowBox: GTK has no
-  `repeat(auto-fill, minmax(...))`. Cards have a fixed minimum of 180 px and
-  stretch to absorb the slack, so the gap is always exactly `GRID_GAP`; a new
-  column resets them to 180. Positions use rounded column boundaries
+  `repeat(auto-fill, minmax(...))`. Cards use the selected cover-size minimum
+  (110-430 px; default 180) and stretch to absorb the slack, so the gap is
+  always exactly `GRID_GAP`; a new column resets them to that minimum.
+  Positions use rounded column boundaries
   (`x_i = round(i * (W + GAP) / cols)`, width to the next boundary minus the
   gap), so the right edge lands on the pixel with no drift. All of it happens
   in measure/allocate: no timers, polling or debounce, and the grid width
   change is synchronous with the resize. Cards use an `AspectFrame` (2:3) plus
-  the title for their height-for-width measurement, and thumbnails are
-  requested at one fixed size (200x300) so a resize never re-decodes a cover.
+  the title for their height-for-width measurement, and thumbnails use one
+  canonical size per preset bucket (240x360 up to 540x810 for Titanic), so a
+  resize never re-decodes a cover; changing to another bucket reloads once.
   The container measures one card wide, so the window can always shrink.
   Saving a game or downloading one cover refreshes only that tile, never the
   whole grid.
@@ -533,9 +536,9 @@ accounts, no logins, no game installation/update management.
   Aggressive preset omits `wmp10`, which is 32-bit only and always fails in the
   win64 prefixes used by Proton. A marker in the prefix stores installed verbs;
   failed verbs are recorded and skipped by the automatic path, and the editor's
-  install action retries them. Long installs report the verb list and an
-  elapsed-time heartbeat in the status pill. Failures are logged to
-  `logs/winetricks.log` and never block the launch.
+  install action retries them. Long installs keep the verb list fixed in the
+  status pill and show its process spinner until winetricks exits. Failures are
+  logged to `logs/winetricks.log` and never block the launch.
 - The desktop and Big Picture both use the bundled Nunito
   (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
   `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so

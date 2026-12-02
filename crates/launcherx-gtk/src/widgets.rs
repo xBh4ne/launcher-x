@@ -16,6 +16,7 @@ use adw::prelude::*;
 
 use launcherx_core::i18n;
 use launcherx_core::model::Game;
+use launcherx_core::settings::CoverSize;
 
 use crate::app::{TileHandle, Ui};
 use crate::cursors;
@@ -283,14 +284,18 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
 
 /// Thumbnail size requested for grid covers.
 ///
-/// Cards are never wider than the minimum plus one gap, so a single size covers
-/// every resize, and also the largest desktop preset (220 px plus its gap):
-/// GTK scales the texture down and the worker is never asked for a new decode
-/// while the window moves.
-pub(crate) const COVER_THUMB: (i32, i32) = (240, 360);
-
-pub(crate) fn cover_dims(_ui: &Ui) -> (i32, i32) {
-    COVER_THUMB
+/// Canonical thumbnail size for a cover-size preset. Neighbouring presets share
+/// a bucket, so changing between them never re-decodes a cover; switching to a
+/// different bucket reloads the visible tiles once.
+pub(crate) fn cover_dims(size: CoverSize) -> (i32, i32) {
+    let width = match size {
+        CoverSize::Tiny | CoverSize::Small => 240,
+        CoverSize::Medium | CoverSize::Large => 300,
+        CoverSize::Huge => 360,
+        CoverSize::Colossal => 440,
+        CoverSize::Titan => 540,
+    };
+    (width, width * 3 / 2)
 }
 
 /// Picks an icon name, falling back when it is missing from the icon theme.
