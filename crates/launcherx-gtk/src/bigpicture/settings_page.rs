@@ -43,7 +43,7 @@ impl Category {
         match self {
             Self::General => "applications-system-symbolic",
             Self::Appearance => "applications-graphics-symbolic",
-            Self::Controller => "input-gaming-symbolic",
+            Self::Controller => "game-controller-symbolic",
         }
     }
 

@@ -22,10 +22,10 @@ install -Dm644 "$root/assets/fonts/Nunito-Variable.ttf" \
   "$prefix/share/rogue-launcher/fonts/Nunito-Variable.ttf"
 install -Dm644 "$root/assets/fonts/OFL.txt" \
   "$prefix/share/rogue-launcher/fonts/OFL.txt"
-install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/steam-symbolic.svg" \
-  "$prefix/share/icons/hicolor/symbolic/apps/steam-symbolic.svg"
-install -Dm644 "$root/assets/icons/hicolor/symbolic/apps/space-symbolic.svg" \
-  "$prefix/share/icons/hicolor/symbolic/apps/space-symbolic.svg"
+for icon in "$root"/assets/icons/hicolor/symbolic/apps/*.svg; do
+  install -Dm644 "$icon" \
+    "$prefix/share/icons/hicolor/symbolic/apps/$(basename "$icon")"
+done
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$prefix/share/applications" || true

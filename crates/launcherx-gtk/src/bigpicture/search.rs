@@ -304,7 +304,7 @@ impl ResultCard {
             .css_classes(["bp-cover-placeholder"])
             .build();
         let icon = gtk::Image::builder()
-            .icon_name("input-gaming-symbolic")
+            .icon_name("game-controller-symbolic")
             .pixel_size(42)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)

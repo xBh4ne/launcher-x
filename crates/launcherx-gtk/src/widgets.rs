@@ -51,7 +51,7 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .css_classes(["grid-cover"])
         .build();
     let placeholder = gtk::Image::builder()
-        .icon_name("input-gaming-symbolic")
+        .icon_name("game-controller-symbolic")
         .pixel_size(56)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)

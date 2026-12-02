@@ -379,8 +379,9 @@ fn check_icons() {
         "epic-symbolic",
         "steam-symbolic",
         "space-symbolic",
+        "online-fix-symbolic",
         "applications-games-symbolic",
-        "input-gaming-symbolic",
+        "game-controller-symbolic",
     ] {
         let found = theme.has_icon(name);
         let paintable = theme.lookup_icon(

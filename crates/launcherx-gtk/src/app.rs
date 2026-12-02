@@ -473,7 +473,7 @@ pub fn activate(
     let status = adw::StatusPage::builder()
         .title(i18n::tr(lang, "no_games"))
         .description(i18n::tr(lang, "no_games_desc"))
-        .icon_name("input-gaming-symbolic")
+        .icon_name("game-controller-symbolic")
         .build();
     status.set_child(Some(&empty_box));
     let stack = gtk::Stack::builder().hexpand(true).build();
@@ -3377,11 +3377,11 @@ fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
     let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
     for filter in category_filters(settings) {
         let icon = match filter {
-            Filter::All => "input-gaming-symbolic".to_string(),
+            Filter::All => "game-controller-symbolic".to_string(),
             Filter::Steam => steam_icon.clone(),
             Filter::Epic => epic_icon.clone(),
             Filter::Local => "folder-symbolic".to_string(),
-            Filter::Fixed => "web-browser-symbolic".to_string(),
+            Filter::Fixed => "online-fix-symbolic".to_string(),
         };
         let row = adw::ActionRow::builder().title(filter.title(lang)).build();
         row.set_widget_name(filter.name());
