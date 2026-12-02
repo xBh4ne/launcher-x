@@ -1398,9 +1398,17 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "{n} manually chosen covers will be kept",
             It => "{n} copertine scelte manualmente verranno conservate",
         },
-        "status_components_installing" => match lang {
-            En => "Installing Windows components for {name}…",
-            It => "Installo componenti Windows per {name}…",
+        "status_components_installing_list" => match lang {
+            En => "Installing Windows components for {name}: {verbs}…",
+            It => "Installo componenti Windows per {name}: {verbs}…",
+        },
+        "status_components_missing_tool" => match lang {
+            En => "winetricks not found: Windows components not installed for {name}",
+            It => "winetricks non trovato: componenti Windows non installati per {name}",
+        },
+        "status_components_progress" => match lang {
+            En => "Installing Windows components for {name}… ({seconds}s)",
+            It => "Installo componenti Windows per {name}… ({seconds} s)",
         },
         "status_components_ready" => match lang {
             En => "Windows components ready for {name}",

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 
@@ -707,18 +708,46 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 }
                 button.set_sensitive(false);
                 let name = game.name.clone();
-                let task = ui.status_service.begin(
-                    crate::status::StatusKind::Components,
-                    crate::status::components_installing(lang, &name),
-                    None,
+                let verbs_text = pending.join(" ");
+                let service = ui.status_service.clone();
+                service.notify(
+                    crate::status::StatusLevel::Info,
+                    crate::status::components_installing_list(lang, &name, &verbs_text),
                 );
                 std::thread::spawn(move || {
-                    let report = winetricks::install(&game, &settings, &dirs, &pending, true);
-                    match report.error {
-                        Some(error) => {
-                            task.fail(crate::status::components_error(lang, &name, &error))
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let heartbeat_stop = stop.clone();
+                    let heartbeat_service = service.clone();
+                    let heartbeat_name = name.clone();
+                    let started = Instant::now();
+                    let heartbeat = std::thread::spawn(move || {
+                        loop {
+                            std::thread::sleep(Duration::from_secs(3));
+                            if heartbeat_stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            heartbeat_service.notify(
+                                crate::status::StatusLevel::Info,
+                                crate::status::components_progress(
+                                    lang,
+                                    &heartbeat_name,
+                                    started.elapsed().as_secs(),
+                                ),
+                            );
                         }
-                        None => task.finish(crate::status::components_ready(lang, &name)),
+                    });
+                    let report = winetricks::install(&game, &settings, &dirs, &pending, true);
+                    stop.store(true, Ordering::Relaxed);
+                    let _ = heartbeat.join();
+                    match report.error {
+                        Some(error) => service.notify(
+                            crate::status::StatusLevel::Error,
+                            crate::status::components_error(lang, &name, &error),
+                        ),
+                        None => service.notify(
+                            crate::status::StatusLevel::Info,
+                            crate::status::components_ready(lang, &name),
+                        ),
                     }
                 });
             });

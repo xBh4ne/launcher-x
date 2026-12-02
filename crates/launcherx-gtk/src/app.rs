@@ -2261,57 +2261,62 @@ impl Ui {
                 let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs, false);
                 if !pending.is_empty() {
                     let lang = i18n::resolve(settings.language.as_deref());
+                    let mut components_failed = false;
                     if winetricks::find().is_none() {
                         let _ = tx.send(Job::LaunchStatus {
                             game_id: id.clone(),
-                            message: match lang {
-                                Lang::It => format!(
-                                    "winetricks non trovato: componenti Windows non installati per {name}"
-                                ),
-                                Lang::En => format!(
-                                    "winetricks not found: Windows components not installed for {name}"
-                                ),
-                            },
+                            message: crate::status::components_missing(lang, &name),
                         });
+                        components_failed = true;
                     } else {
+                        let verbs_text = pending.join(" ");
                         let _ = tx.send(Job::LaunchStatus {
                             game_id: id.clone(),
-                            message: match lang {
-                                Lang::It => {
-                                    format!("Installazione dei componenti Windows per {name}...")
+                            message: crate::status::components_installing_list(
+                                lang,
+                                &name,
+                                &verbs_text,
+                            ),
+                        });
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let heartbeat_stop = stop.clone();
+                        let heartbeat_tx = tx.clone();
+                        let heartbeat_id = id.clone();
+                        let heartbeat_name = name.clone();
+                        let started = Instant::now();
+                        std::thread::spawn(move || {
+                            loop {
+                                std::thread::sleep(Duration::from_secs(5));
+                                if heartbeat_stop.load(Ordering::Relaxed) {
+                                    break;
                                 }
-                                Lang::En => {
-                                    format!("Installing Windows components for {name}...")
-                                }
-                            },
+                                let _ = heartbeat_tx.send(Job::LaunchStatus {
+                                    game_id: heartbeat_id.clone(),
+                                    message: crate::status::components_progress(
+                                        lang,
+                                        &heartbeat_name,
+                                        started.elapsed().as_secs(),
+                                    ),
+                                });
+                            }
                         });
                         let report = winetricks::install(&game, &settings, &dirs, &pending, false);
+                        stop.store(true, Ordering::Relaxed);
                         if let Some(error) = &report.error {
                             tracing::warn!("winetricks for {name}: {error}");
                             let _ = tx.send(Job::LaunchStatus {
                                 game_id: id.clone(),
-                                message: match lang {
-                                    Lang::It => {
-                                        format!("Componenti Windows per {name}: {error}")
-                                    }
-                                    Lang::En => {
-                                        format!("Windows components for {name}: {error}")
-                                    }
-                                },
+                                message: crate::status::components_error(lang, &name, error),
                             });
+                            components_failed = true;
                         } else if report.ran {
                             let _ = tx.send(Job::LaunchStatus {
                                 game_id: id.clone(),
-                                message: match lang {
-                                    Lang::It => {
-                                        format!("Componenti Windows pronti per {name}")
-                                    }
-                                    Lang::En => {
-                                        format!("Windows components ready for {name}")
-                                    }
-                                },
+                                message: crate::status::components_ready(lang, &name),
                             });
                         }
+                    }
+                    if !components_failed {
                         let _ = tx.send(Job::LaunchStatus {
                             game_id: id.clone(),
                             message: format!("{} {name}…", i18n::tr(lang, "bp_launching_game")),
@@ -2490,6 +2495,10 @@ impl Ui {
                     && bp.is_active()
                 {
                     bp.launch_status(&game_id, &message);
+                } else if let Some(task) = self.launch_tasks.borrow().get(&game_id) {
+                    // Keep the launch task visible, but replace its generic
+                    // "Launching…" text with what winetricks is doing.
+                    task.label(message);
                 } else {
                     self.status_service
                         .notify(crate::status::StatusLevel::Info, message);

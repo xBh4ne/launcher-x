@@ -69,7 +69,10 @@ impl Preset {
                 "vcrun2022 vcrun2013 vcrun2010 d3dx9 d3dx10 d3dcompiler_43 d3dcompiler_47 xact xinput msxml6 openal"
             }
             Self::Aggressive => {
-                "vcrun2022 vcrun2013 vcrun2012 vcrun2010 vcrun2008 vcrun2005 d3dx9 d3dx10 d3dcompiler_43 d3dcompiler_47 xact xinput msxml3 msxml6 openal physx quartz wmp10 dotnet48 xna40"
+                // wmp10 is 32-bit only and always fails in the win64 prefixes
+                // used by Proton; leaving it in aborted the batch and made the
+                // preset look stuck.
+                "vcrun2022 vcrun2013 vcrun2012 vcrun2010 vcrun2008 vcrun2005 d3dx9 d3dx10 d3dcompiler_43 d3dcompiler_47 xact xinput msxml3 msxml6 openal physx quartz dotnet48 xna40"
             }
         }
     }
@@ -266,39 +269,21 @@ pub fn install(
 
     let mut done = installed;
     let mut failed_verbs = Vec::new();
-    for verb in pending {
-        match run_verb(
-            &script,
-            &verb,
-            &prefix,
-            &wine_prefix,
-            &installation,
-            dirs,
-            game,
-        ) {
-            Ok(()) => {
-                report.ran = true;
-                if failed_set.remove(&verb)
-                    && let Err(error) = write_marker(&failed_marker, &failed_set)
-                {
-                    tracing::warn!("could not write the winetricks failure marker: {error}");
-                }
-                done.insert(verb.clone());
-                if let Err(error) = write_marker(&marker, &done) {
-                    tracing::warn!("could not write the winetricks marker: {error}");
-                }
-                report.verbs.push(verb);
-            }
-            Err(error) => {
-                tracing::warn!("winetricks {verb} for {}: {error}", game.name);
-                failed_set.insert(verb.clone());
-                if let Err(error) = write_marker(&failed_marker, &failed_set) {
-                    tracing::warn!("could not write the winetricks failure marker: {error}");
-                }
-                failed_verbs.push(verb);
-            }
-        }
-    }
+    install_group(
+        &script,
+        &pending,
+        &prefix,
+        &wine_prefix,
+        &installation,
+        dirs,
+        game,
+        &marker,
+        &failed_marker,
+        &mut done,
+        &mut failed_set,
+        &mut failed_verbs,
+        &mut report,
+    );
     if !failed_verbs.is_empty() {
         report.error = Some(format!("failed: {}", failed_verbs.join(", ")));
     }
@@ -306,9 +291,95 @@ pub fn install(
     report
 }
 
-fn run_verb(
+/// Installs a group in one winetricks process. A failing batch is split in
+/// halves so one bad verb cannot abort the rest of the preset; a singleton
+/// failure is recorded exactly like before.
+#[allow(clippy::too_many_arguments)]
+fn install_group(
     script: &Path,
-    verb: &str,
+    verbs: &[String],
+    prefix: &Path,
+    wine_prefix: &Path,
+    installation: &proton::ProtonInstallation,
+    dirs: &AppDirs,
+    game: &Game,
+    marker: &Path,
+    failed_marker: &Path,
+    done: &mut BTreeSet<String>,
+    failed_set: &mut BTreeSet<String>,
+    failed_verbs: &mut Vec<String>,
+    report: &mut WinetricksReport,
+) {
+    if verbs.is_empty() {
+        return;
+    }
+    report.ran = true;
+    match run_winetricks(script, verbs, prefix, wine_prefix, installation, dirs, game) {
+        Ok(()) => {
+            for verb in verbs {
+                done.insert(verb.clone());
+                failed_set.remove(verb);
+                report.verbs.push(verb.clone());
+            }
+            if let Err(error) = write_marker(marker, done) {
+                tracing::warn!("could not write the winetricks marker: {error}");
+            }
+            if let Err(error) = write_marker(failed_marker, failed_set) {
+                tracing::warn!("could not write the winetricks failure marker: {error}");
+            }
+        }
+        Err(error) if verbs.len() > 1 => {
+            tracing::warn!(
+                "winetricks batch for {} failed: {error}; isolating the failing verb",
+                game.name
+            );
+            let mid = verbs.len() / 2;
+            install_group(
+                script,
+                &verbs[..mid],
+                prefix,
+                wine_prefix,
+                installation,
+                dirs,
+                game,
+                marker,
+                failed_marker,
+                done,
+                failed_set,
+                failed_verbs,
+                report,
+            );
+            install_group(
+                script,
+                &verbs[mid..],
+                prefix,
+                wine_prefix,
+                installation,
+                dirs,
+                game,
+                marker,
+                failed_marker,
+                done,
+                failed_set,
+                failed_verbs,
+                report,
+            );
+        }
+        Err(error) => {
+            let verb = &verbs[0];
+            tracing::warn!("winetricks {verb} for {}: {error}", game.name);
+            failed_set.insert(verb.clone());
+            if let Err(error) = write_marker(failed_marker, failed_set) {
+                tracing::warn!("could not write the winetricks failure marker: {error}");
+            }
+            failed_verbs.push(verb.clone());
+        }
+    }
+}
+
+fn run_winetricks(
+    script: &Path,
+    verbs: &[String],
     prefix: &Path,
     wine_prefix: &Path,
     installation: &proton::ProtonInstallation,
@@ -324,7 +395,8 @@ fn run_verb(
         .map_err(|error| format!("could not open logs/winetricks.log: {error}"))?;
     writeln!(
         log,
-        "\n== winetricks {verb} for {} in {}",
+        "\n== winetricks {} for {} in {}",
+        verbs.join(" "),
         game.name,
         wine_prefix.display()
     )
@@ -334,9 +406,11 @@ fn run_verb(
         .map_err(|error| format!("could not open logs/winetricks.log: {error}"))?;
 
     let mut command = Command::new(script);
+    command.arg("-q");
+    for verb in verbs {
+        command.arg(verb);
+    }
     command
-        .arg("-q")
-        .arg(verb)
         .env("WINEPREFIX", wine_prefix)
         .env("WINE", &wine)
         .env("WINESERVER", wine_bin.join("wineserver"))

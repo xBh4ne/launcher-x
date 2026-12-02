@@ -28,7 +28,6 @@ pub enum StatusKind {
     Scan,
     Covers,
     Launch,
-    Components,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +54,10 @@ pub enum StatusEvent {
         id: u64,
         done: usize,
         total: Option<usize>,
+    },
+    Label {
+        id: u64,
+        label: String,
     },
     Finish {
         id: u64,
@@ -134,6 +137,13 @@ impl TaskHandle {
             id: self.id,
             done,
             total,
+        }));
+    }
+
+    pub fn label(&self, label: impl Into<String>) {
+        let _ = self.tx.send(jobs::Job::Status(StatusEvent::Label {
+            id: self.id,
+            label: label.into(),
         }));
     }
 
@@ -226,6 +236,12 @@ impl StatusModel {
                     // New active tasks are immediate; progress text is
                     // coalesced by `view`.
                     self.force_refresh = false;
+                }
+            }
+            StatusEvent::Label { id, label } => {
+                if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+                    task.label = label;
+                    self.force_refresh = true;
                 }
             }
             StatusEvent::Finish { id, message } => {
@@ -448,8 +464,24 @@ pub fn covers_missing(lang: Lang, missing: usize) -> String {
     i18n::fill(lang, key, &[("n", &missing.to_string())])
 }
 
-pub fn components_installing(lang: Lang, name: &str) -> String {
-    i18n::fill(lang, "status_components_installing", &[("name", name)])
+pub fn components_installing_list(lang: Lang, name: &str, verbs: &str) -> String {
+    i18n::fill(
+        lang,
+        "status_components_installing_list",
+        &[("name", name), ("verbs", verbs)],
+    )
+}
+
+pub fn components_missing(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_components_missing_tool", &[("name", name)])
+}
+
+pub fn components_progress(lang: Lang, name: &str, seconds: u64) -> String {
+    i18n::fill(
+        lang,
+        "status_components_progress",
+        &[("name", name), ("seconds", &seconds.to_string())],
+    )
 }
 
 pub fn components_ready(lang: Lang, name: &str) -> String {
@@ -537,6 +569,28 @@ mod tests {
                 .unwrap()
                 .text,
             "Newer · +1"
+        );
+    }
+
+    #[test]
+    fn a_task_label_can_be_updated_while_it_runs() {
+        let mut model = StatusModel::default();
+        let t0 = at(0);
+        begin(&mut model, 1, "Starting", None, t0);
+        assert_eq!(model.view(Lang::En, t0).unwrap().text, "Starting");
+        model.apply(
+            StatusEvent::Label {
+                id: 1,
+                label: "Installing components".into(),
+            },
+            t0 + Duration::from_millis(1),
+        );
+        assert_eq!(
+            model
+                .view(Lang::En, t0 + Duration::from_millis(2))
+                .unwrap()
+                .text,
+            "Installing components"
         );
     }
 

@@ -527,10 +527,15 @@ accounts, no logins, no game installation/update management.
   override from the editor, then the global setting, then the built-in defaults
   (`vcrun2022 d3dx9 d3dcompiler_47`); the global field falls back to the
   built-in defaults when empty. The game editor exposes Minimal, Common,
-  Moderate and Aggressive presets and a free-form per-game list. A marker in
-  the prefix stores installed verbs; failed verbs are recorded and skipped by
-  the automatic path, and the editor's install action retries them. Failures
-  are logged to `logs/winetricks.log` and never block the launch.
+  Moderate and Aggressive presets and a free-form per-game list. Pending verbs
+  are installed in one winetricks process; a failing batch is split recursively
+  to isolate the bad verb instead of restarting winetricks for every verb. The
+  Aggressive preset omits `wmp10`, which is 32-bit only and always fails in the
+  win64 prefixes used by Proton. A marker in the prefix stores installed verbs;
+  failed verbs are recorded and skipped by the automatic path, and the editor's
+  install action retries them. Long installs report the verb list and an
+  elapsed-time heartbeat in the status pill. Failures are logged to
+  `logs/winetricks.log` and never block the launch.
 - The desktop and Big Picture both use the bundled Nunito
   (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
   `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so
