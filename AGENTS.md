@@ -113,7 +113,9 @@ accounts, no logins, no game installation/update management.
 ## Behaviours to preserve when touching code
 
 - Local games: one game per **folder**; rescans add new games and prune vanished
-  ones under configured roots. Executable detection ignores installers,
+  local folders. A missing game below a configured root is pruned; outside the
+  configured roots it is pruned only when its parent exists, so an unmounted
+  drive (missing parent) keeps its games. Executable detection ignores installers,
   crash/updaters and redistributables. A clear winner is selected automatically;
   when several plausible executables remain the game is imported without a
   guessed executable and the UI asks the user to pick one. The choice is stored
@@ -128,6 +130,10 @@ accounts, no logins, no game installation/update management.
   and **Reset prefix** deletes the prefix so it is recreated on the next launch.
   Steam/Epic games have no remove action, and the old hide-only removal is gone;
   `Library::remove_permanent` deletes the entry without adding it to `ignored`.
+  Removal does not need the folder to still be listed in Preferences: the
+  library's recorded game folder is validated (never `/`, home, a system path,
+  a mount point, a configured root or a folder shared with other games), and an
+  already missing folder still removes the entry.
 - Online-fix: detect markers/DLLs near the executable, parse
   `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
   win. Reference behaviour comes from `onlinefix-linux`.

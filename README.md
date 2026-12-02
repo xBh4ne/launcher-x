@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.23-brightgreen?style=flat-square" alt="Download 1.0.23"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.24-brightgreen?style=flat-square" alt="Download 1.0.24"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -294,14 +294,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.23-x86_64.AppImage`).
+(`RogueLauncher-1.0.24-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.23-x86_64.AppImage
-./RogueLauncher-1.0.23-x86_64.AppImage
+chmod +x RogueLauncher-1.0.24-x86_64.AppImage
+./RogueLauncher-1.0.24-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -313,7 +313,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.23-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.24-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -349,13 +349,15 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    button shown while no local games exist) and select a folder: each direct
    subfolder becomes a game. If several executables look plausible, the editor
    asks you to choose; the choice is remembered. Add more folders in the same
-   section and rescan.
+   section and rescan. A rescan drops local games whose folder was deleted;
+   games on an unmounted drive (missing parent folder) are kept.
 4. **Edit a game.** Right-click a grid tile.
    The editor autosaves on focus loss and switch changes. For local games,
    **Remove game** deletes the game folder from disk (with an optional switch
    to remove the prefix too) and **Reset prefix** deletes the WINEPREFIX so it
-   is recreated at the next launch. Steam and Epic games cannot be removed
-   here, and there is no hide-only action.
+   is recreated at the next launch. It also works when the folder was already
+   deleted or removed from the scan list. Steam and Epic games cannot be
+   removed here, and there is no hide-only action.
 5. **Windows components.** For local Windows games, enable **Preferences →
    Windows components** to prepare each prefix once on first launch, or use
    **Install Windows components** in the game editor. The global verb list can

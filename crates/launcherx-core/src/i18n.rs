@@ -1379,8 +1379,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Impossibile rimuovere {name}: {error}",
         },
         "status_remove_not_allowed" => match lang {
-            En => "Could not remove {name}: its folder is not managed by the launcher",
-            It => "Impossibile rimuovere {name}: la cartella non è gestita dal launcher",
+            En => "Could not remove {name}: its folder is not a removable game folder",
+            It => {
+                "Impossibile rimuovere {name}: la cartella non è una cartella di gioco eliminabile"
+            }
         },
         "status_prefix_resetting" => match lang {
             En => "Resetting the prefix of {name}…",

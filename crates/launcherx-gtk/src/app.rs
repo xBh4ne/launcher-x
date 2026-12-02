@@ -2231,10 +2231,11 @@ impl Ui {
         self.start_cover_download(games, false, true, false);
     }
 
-    /// Deletes a local game folder from disk. Steam/Epic games and folders
-    /// outside the configured local roots are refused.
+    /// Deletes a local game folder from disk. Steam/Epic games and paths that
+    /// are not safe single game folders are refused. An already missing folder
+    /// still removes the library entry.
     pub fn remove_local_game(self: &Rc<Self>, game_id: &str, delete_prefix: bool) {
-        let (game, settings, dirs, busy) = {
+        let (game, settings, dirs, busy, protected_roots) = {
             let state = self.state.borrow();
             let Some(game) = state.library.game(game_id).cloned() else {
                 return;
@@ -2245,7 +2246,26 @@ impl Ui {
                     GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
                 )
             });
-            (game, state.settings.clone(), state.dirs.clone(), busy)
+            // Configured folders plus the parent folder shared with the other
+            // local games: a single game folder must never be confused with a
+            // whole library root, even when Preferences no longer lists it.
+            let mut protected_roots = state.settings.local_library_dirs.clone();
+            for other in state.library.games() {
+                if other.id != game.id
+                    && other.source == Source::Local
+                    && let Some(root) = other.meta_path(meta::ROOT)
+                    && let Some(parent) = root.parent()
+                {
+                    protected_roots.push(parent.to_path_buf());
+                }
+            }
+            (
+                game,
+                state.settings.clone(),
+                state.dirs.clone(),
+                busy,
+                protected_roots,
+            )
         };
         if game.source != Source::Local {
             return;
@@ -2264,7 +2284,7 @@ impl Ui {
             );
             return;
         };
-        if !removable_local_root(&root, &settings.local_library_dirs) {
+        if !removable_local_root(&root, &protected_roots) {
             self.status_service.notify(
                 crate::status::StatusLevel::Error,
                 crate::status::remove_not_allowed(self.lang(), &game.name),
@@ -3281,24 +3301,57 @@ impl Ui {
     }
 }
 
-fn removable_local_root(root: &Path, roots: &[PathBuf]) -> bool {
-    let Ok(canonical) = root.canonicalize() else {
+fn removable_local_root(root: &Path, protected_roots: &[PathBuf]) -> bool {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if canonical == Path::new("/") || canonical.components().count() < 3 {
+        return false;
+    }
+    if let Some(home) = dirs::home_dir() {
+        let home = home.canonicalize().unwrap_or(home);
+        if canonical == home || home.starts_with(&canonical) {
+            return false;
+        }
+    }
+    // A configured library root, or the folder shared by the other games, is
+    // never a single game to delete.
+    if protected_roots.iter().any(|protected| {
+        let protected = protected
+            .canonicalize()
+            .unwrap_or_else(|_| protected.to_path_buf());
+        canonical == protected
+    }) {
+        return false;
+    }
+    // System locations are never game folders.
+    for blocked in [
+        "/usr", "/etc", "/var", "/opt", "/boot", "/run", "/srv", "/proc", "/sys", "/dev",
+    ] {
+        if canonical.starts_with(blocked) {
+            return false;
+        }
+    }
+    for blocked in ["/home", "/mnt", "/media", "/tmp"] {
+        if canonical == Path::new(blocked) {
+            return false;
+        }
+    }
+    // A mount point is a drive or a bind mount, not a game folder. Deleting
+    // it would remove the mount target instead of the game.
+    !(canonical.is_dir() && is_mount_point(&canonical))
+}
+
+fn is_mount_point(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
-    if !canonical.is_dir() || canonical == Path::new("/") {
+    let Some(parent) = path.parent() else {
+        return true;
+    };
+    let Ok(parent_metadata) = fs::metadata(parent) else {
         return false;
-    }
-    if let Some(home) = dirs::home_dir()
-        && canonical == home
-    {
-        return false;
-    }
-    roots.iter().any(|base| {
-        let Ok(base) = base.canonicalize() else {
-            return false;
-        };
-        canonical.starts_with(&base) && canonical != base
-    })
+    };
+    metadata.dev() != parent_metadata.dev()
 }
 
 fn safe_prefix_target(prefix: &Path) -> bool {
@@ -3317,7 +3370,13 @@ fn safe_prefix_target(prefix: &Path) -> bool {
 }
 
 fn remove_path(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        // The folder is already gone: that is the desired end state, so the
+        // library entry can still be cleaned up.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
     let file_type = metadata.file_type();
     if file_type.is_dir() && !file_type.is_symlink() {
         fs::remove_dir_all(path).map_err(|error| error.to_string())
@@ -3703,19 +3762,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_removal_only_accepts_children_of_configured_roots() {
+    fn local_removal_accepts_a_game_folder_without_a_configured_root() {
         let root = tempfile::tempdir().unwrap();
         let games = root.path().join("games");
         let game = games.join("Some Game");
-        let outside = root.path().join("outside");
         fs::create_dir_all(&game).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        assert!(removable_local_root(&game, std::slice::from_ref(&games)));
+        // Removing the folder from Preferences must not make its games
+        // unremovable: the library still knows the exact game folder.
+        assert!(removable_local_root(&game, &[]));
+        // The shared library root itself is never a game to delete.
         assert!(!removable_local_root(&games, std::slice::from_ref(&games)));
-        assert!(!removable_local_root(
-            &outside,
-            std::slice::from_ref(&games)
-        ));
+    }
+
+    #[test]
+    fn local_removal_refuses_missing_shared_or_system_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let games = root.path().join("games");
+        let game = games.join("Some Game");
+        fs::create_dir_all(&game).unwrap();
+        assert!(!removable_local_root(Path::new("/"), &[]));
+        assert!(!removable_local_root(Path::new("/usr"), &[]));
+        assert!(!removable_local_root(&games, std::slice::from_ref(&games)));
     }
 
     #[test]
@@ -3726,6 +3793,12 @@ mod tests {
         fs::write(game.join("data/file.bin"), b"x").unwrap();
         remove_path(&game).unwrap();
         assert!(!game.exists());
+    }
+
+    #[test]
+    fn remove_path_accepts_an_already_missing_folder() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(remove_path(&root.path().join("Gone")).is_ok());
     }
 
     #[test]

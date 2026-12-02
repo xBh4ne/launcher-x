@@ -236,8 +236,13 @@ impl Library {
         self.file.last_scan
     }
 
-    /// Drops local games whose folder disappeared, but only below a root that
-    /// is currently configured. Imported games are never pruned.
+    /// Drops local games whose folder disappeared. Imported games are never
+    /// pruned.
+    ///
+    /// A missing game folder below a configured root is always pruned. Outside
+    /// the configured roots it is pruned only when its parent still exists: a
+    /// missing parent usually means an unmounted drive, and those games must
+    /// survive until it is mounted again.
     pub fn prune_missing_local(&mut self, roots: &[PathBuf]) -> usize {
         let canonical_roots: Vec<PathBuf> = roots
             .iter()
@@ -254,9 +259,13 @@ impl Library {
             if root.is_dir() {
                 return true;
             }
-            !canonical_roots
+            if canonical_roots
                 .iter()
                 .any(|parent| root.starts_with(parent))
+            {
+                return false;
+            }
+            !root.parent().is_some_and(|parent| parent.is_dir())
         });
         before - self.file.games.len()
     }
@@ -480,6 +489,46 @@ mod tests {
         fs::remove_dir_all(&game_dir).unwrap();
         assert_eq!(library.prune_missing_local(std::slice::from_ref(&root)), 1);
         assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn local_games_are_pruned_without_configured_roots_when_the_parent_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Some Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = Game::new("local:1", "Some Game", Source::Local, LaunchMode::Umu);
+        game.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        library.upsert_imported(vec![game]);
+        fs::remove_dir_all(&game_dir).unwrap();
+        // Preferences may have lost the folder, but the library must still
+        // forget a game whose parent folder is present and whose game folder
+        // is gone.
+        assert_eq!(library.prune_missing_local(&[]), 1);
+        assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn local_games_survive_when_the_parent_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Some Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = Game::new("local:1", "Some Game", Source::Local, LaunchMode::Umu);
+        game.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        library.upsert_imported(vec![game]);
+        // The whole tree is gone: likely an unmounted drive, so keep the entry.
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(library.prune_missing_local(&[]), 0);
+        assert_eq!(library.games().len(), 1);
     }
 
     #[test]
