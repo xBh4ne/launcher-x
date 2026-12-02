@@ -153,16 +153,18 @@ accounts, no logins, no game installation/update management.
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
-- The desktop has one reserved 28 px status line at the bottom of the window
-  (full width, one line, no spinner or progress bar). Toast overlays no longer
-  exist. Workers send status events through the job channel; `status.rs` owns
-  priorities (error > active > completion), 4 s/8 s expiry, a `+N` counter for
-  concurrent tasks, 120 ms progress coalescing and a 5 min stale-task timeout.
-  A task handle is RAII: dropping it cancels the row. The UI arms a one-shot
-  timer only while a deadline exists, so an empty bar has no idle wakeup. Big
-  Picture receives the same events but has no status bar; leaving it repaints
-  the current state. Long operations report source-based scan progress, cover
-  counts, launch/session state and component installation.
+- The desktop has one floating status pill at the bottom centre, 24 px above
+  the window edge (one line, no spinner or progress bar, same background as the
+  app). It is not measured by the overlay, so it never moves the grid or changes
+  the window size; it appears only while there is a message and cannot be
+  closed. Toast overlays no longer exist. Workers send status events through the
+  job channel; `status.rs` owns priorities (error > active > completion), 4 s/8 s
+  expiry, a `+N` counter for concurrent tasks, 120 ms progress coalescing and a
+  5 min stale-task timeout. A task handle is RAII: dropping it cancels the row.
+  The UI arms a one-shot timer only while a deadline exists, so a hidden pill
+  has no idle wakeup. Big Picture receives the same events but has no pill;
+  leaving it repaints the current state. Long operations report source-based
+  scan progress, cover counts, launch/session state and component installation.
 - Every view loads covers through the same thumbnail service: decode once on a
   worker, write a static file to the cache (`cache/thumbs/tiles`, keyed by
   source path, mtime, size and tile size) and give `GtkPicture` only that file.
@@ -251,7 +253,7 @@ accounts, no logins, no game installation/update management.
   Missing results use a short negative cache that explicit refresh/retry always
   bypasses; errors are never cached as "not found". The GTK update runs on a
   worker thread and reports its progress and final result in the shared
-  desktop status line; a manual refresh also opens a final summary with a retry
+  desktop status pill; a manual refresh also opens a final summary with a retry
   action. Diagnostics are also written to `logs/launcher-x.log`;
   secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.

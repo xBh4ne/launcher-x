@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.17-brightgreen?style=flat-square" alt="Download 1.0.17"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.18-brightgreen?style=flat-square" alt="Download 1.0.18"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -114,7 +114,7 @@ path.
   **Missing** downloads only games without art, **Re-download all** searches
   every game again and removes the covers that no enabled source can find any
   more, so disabling a provider really clears its art. Both run on worker
-  threads and report progress and the final result in the desktop status line;
+  threads and report progress and the final result in the floating status pill;
   a manual refresh also shows a final summary with a retry action. Choose **static** or **animated** covers
   (WebP/GIF/APNG; every visible loop plays at 30-50 fps, decoded frames are
   cached on disk, and off-screen or modal-covered grids pause). If an animated
@@ -165,7 +165,7 @@ path.
 
 ## Performance
 
-These numbers come from the 1.0.17 release build on a 1920x1080 Wayland session
+These numbers come from the 1.0.18 release build on a 1920x1080 Wayland session
 (GTK 4.22, Libadwaita 1.9), measured with `/proc` sampling over 20 seconds
 after 40 seconds of settling. The launcher is event driven: when nothing is
 happening it does not poll.
@@ -294,14 +294,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.17-x86_64.AppImage`).
+(`RogueLauncher-1.0.18-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.17-x86_64.AppImage
-./RogueLauncher-1.0.17-x86_64.AppImage
+chmod +x RogueLauncher-1.0.18-x86_64.AppImage
+./RogueLauncher-1.0.18-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -313,7 +313,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.17-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.18-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -458,7 +458,7 @@ it when Steam or Proton are not detected. `--check-covers "Title"` and
   Games Launcher; an Epic online-fix uses the same direct Proton path as a
   local fix. The manual direct executable mode has been removed.
 - SteamGridDB and the Steam storefront rate-limit their public endpoints, so a
-  large library is filled gradually. The desktop status line reports the
+  large library is filled gradually. The floating status pill reports the
   current progress and the final outcome.
 - RAWG, LaunchBox, ScreenScraper and MobyGames integrations are retained in the
   codebase but are no longer selectable in Preferences.

@@ -90,21 +90,19 @@ window {
   background-color: alpha(#c01c28, 0.35);
 }
 
-/* Reserved desktop status line. Always present, so no message can move the
-   grid; at rest it is empty and arms no timer. */
-.status-bar {
-  min-height: 28px;
-  padding: 0 16px;
+/* Floating desktop status pill. It is not measured by the overlay, so it
+   never moves the grid or changes the window size. */
+.status-pill {
   background-color: @window_bg_color;
-  border-top: 1px solid alpha(@window_fg_color, 0.08);
-}
-
-.status-bar-label {
-  font-size: 12px;
   color: alpha(@window_fg_color, 0.72);
+  border: 1px solid alpha(@window_fg_color, 0.10);
+  border-radius: 999px;
+  padding: 6px 16px;
+  font-size: 12px;
+  box-shadow: 0 2px 8px alpha(black, 0.14);
 }
 
-.status-bar-error {
+.status-pill-error {
   color: @error_color;
 }
 

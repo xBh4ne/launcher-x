@@ -7,7 +7,7 @@
 //! GTK code, so the priority/expiry/throttling rules are unit-testable.
 //!
 //! Big Picture consumes the same events (so a task never gets stuck) but the
-//! bar lives only in the desktop page and is never shown there.
+//! pill lives only in the desktop page and is never shown there.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -291,7 +291,7 @@ impl StatusModel {
         self.display.clone()
     }
 
-    /// Earliest instant at which `view` may change again. `None` means the bar
+    /// Earliest instant at which `view` may change again. `None` means the pill
     /// is at rest and the UI must keep no timer alive.
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let mut deadlines = Vec::new();
@@ -485,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_bar_has_no_deadline() {
+    fn an_empty_pill_has_no_deadline() {
         let mut model = StatusModel::default();
         let now = at(0);
         assert!(model.view(Lang::En, now).is_none());

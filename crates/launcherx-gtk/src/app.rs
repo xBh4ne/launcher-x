@@ -219,7 +219,7 @@ pub struct Ui {
     pub(crate) status_service: crate::status::StatusService,
     status_model: Rc<RefCell<crate::status::StatusModel>>,
     status_label: gtk::Label,
-    /// One-shot expiry/throttle timer; `None` whenever the bar is at rest.
+    /// One-shot expiry/throttle timer; `None` whenever the pill is at rest.
     status_timer: Rc<RefCell<Option<glib::SourceId>>>,
     status_fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
     /// Prevents a progress tick every 120 ms from flooding a screen reader.
@@ -486,24 +486,30 @@ pub fn activate(
         .vexpand(true)
         .build();
 
-    // One reserved line at the bottom of the desktop. It is always present,
-    // so showing a message never moves the grid or changes the window size.
+    // Floating status pill: fixed at the bottom centre, only present while
+    // there is a message. It is not measured, so it can never move the grid.
     let status_label = gtk::Label::builder()
-        .xalign(0.0)
-        .hexpand(true)
+        .xalign(0.5)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
         .single_line_mode(true)
+        .max_width_chars(80)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .valign(gtk::Align::Center)
-        .css_classes(["status-bar-label"])
+        .css_classes(["status-pill"])
         .build();
     status_label.set_accessible_role(gtk::AccessibleRole::Status);
-    let status_bar = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .height_request(28)
+    status_label.set_visible(false);
+    status_label.set_opacity(0.0);
+    status_label.set_can_target(false);
+    let status_row = gtk::CenterBox::builder()
+        .halign(gtk::Align::Fill)
         .valign(gtk::Align::End)
-        .css_classes(["status-bar"])
+        .margin_bottom(24)
+        .margin_start(16)
+        .margin_end(16)
+        .can_target(false)
         .build();
-    status_bar.append(&status_label);
+    status_row.set_center_widget(Some(&status_label));
     main_box.append(&stack);
     stack.set_vexpand(true);
 
@@ -515,18 +521,14 @@ pub fn activate(
     content.append(&sidebar_revealer);
     content.append(&main_box);
 
-    let content_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    content_box.append(&content);
-    content_box.append(&status_bar);
-
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&content_box));
+    toolbar.set_content(Some(&content));
 
+    let desktop_overlay = gtk::Overlay::new();
+    desktop_overlay.set_child(Some(&toolbar));
+    desktop_overlay.add_overlay(&status_row);
+    desktop_overlay.set_measure_overlay(&status_row, false);
     // Same simple fade as every Big Picture screen change.
     let app_stack = gtk::Stack::builder()
         .hexpand(true)
@@ -534,7 +536,7 @@ pub fn activate(
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(240)
         .build();
-    app_stack.add_named(&toolbar, Some("desktop"));
+    app_stack.add_named(&desktop_overlay, Some("desktop"));
     window.set_content(Some(&app_stack));
 
     install_css();
@@ -757,11 +759,11 @@ pub fn activate(
 }
 
 impl Ui {
-    /// Applies pending status events and refreshes the one reserved line.
+    /// Applies pending status events and refreshes the floating pill.
     /// A one-shot timer is armed only when the model has a real deadline:
-    /// an empty bar keeps no source and therefore no idle wakeup.
+    /// a hidden pill keeps no source and therefore no idle wakeup.
     pub(crate) fn refresh_status(self: &Rc<Self>) {
-        // Big Picture has no status bar. Keep applying events to the model
+        // Big Picture has no status pill. Keep applying events to the model
         // (so tasks still expire and drop cleanly) but do not paint, animate
         // or announce anything while the console page is visible.
         if self.big_picture().is_some_and(|bp| bp.is_active()) {
@@ -790,11 +792,12 @@ impl Ui {
         if changed {
             self.status_label.set_label(&text);
             if level == crate::status::StatusLevel::Error {
-                self.status_label.add_css_class("status-bar-error");
+                self.status_label.add_css_class("status-pill-error");
             } else {
-                self.status_label.remove_css_class("status-bar-error");
+                self.status_label.remove_css_class("status-pill-error");
             }
             if !text.is_empty() {
+                self.status_label.set_visible(true);
                 let error = level == crate::status::StatusLevel::Error;
                 let due = self.status_announced.get().is_none_or(|last| {
                     now.saturating_duration_since(last) >= Duration::from_secs(1)
@@ -834,14 +837,34 @@ impl Ui {
         if let Some(animation) = self.status_fade.borrow_mut().take() {
             animation.pause();
         }
-        if !visible || self.state.borrow().settings.big_picture_reduce_motion {
-            self.status_label.set_opacity(1.0);
+        if self.state.borrow().settings.big_picture_reduce_motion {
+            self.status_label
+                .set_opacity(if visible { 1.0 } else { 0.0 });
+            self.status_label.set_visible(visible);
             return;
         }
-        self.status_label.set_opacity(0.0);
+        if !visible {
+            // Keep the label mapped for the fade-out; the callback hides it
+            // only when it is still empty at the end.
+            self.status_label.set_visible(true);
+        }
+        let from = if visible {
+            // A text replacement starts from transparent, which reads as a
+            // short crossfade against the window background.
+            self.status_label.set_opacity(0.0);
+            0.0
+        } else {
+            self.status_label.opacity()
+        };
+        let to = if visible { 1.0 } else { 0.0 };
         let label = self.status_label.clone();
-        let target = adw::CallbackAnimationTarget::new(move |value| label.set_opacity(value));
-        let animation = adw::TimedAnimation::new(&self.status_label, 0.0, 1.0, 150, target);
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            label.set_opacity(value);
+            if value <= 0.001 && label.label().is_empty() {
+                label.set_visible(false);
+            }
+        });
+        let animation = adw::TimedAnimation::new(&self.status_label, from, to, 150, target);
         animation.play();
         *self.status_fade.borrow_mut() = Some(animation);
     }
