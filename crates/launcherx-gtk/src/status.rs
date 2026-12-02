@@ -29,6 +29,7 @@ pub enum StatusKind {
     Covers,
     Launch,
     Components,
+    Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,6 +477,46 @@ pub fn components_installing_list(lang: Lang, name: &str, verbs: &str) -> String
         "status_components_installing_list",
         &[("name", name), ("verbs", verbs)],
     )
+}
+
+pub fn removing_game(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_removing_game", &[("name", name)])
+}
+
+pub fn remove_failed(lang: Lang, name: &str, error: &str) -> String {
+    i18n::fill(
+        lang,
+        "status_remove_failed",
+        &[("name", name), ("error", error)],
+    )
+}
+
+pub fn remove_not_allowed(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_remove_not_allowed", &[("name", name)])
+}
+
+pub fn prefix_resetting(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_prefix_resetting", &[("name", name)])
+}
+
+pub fn prefix_reset(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_prefix_reset", &[("name", name)])
+}
+
+pub fn prefix_reset_failed(lang: Lang, name: &str, error: &str) -> String {
+    i18n::fill(
+        lang,
+        "status_prefix_reset_failed",
+        &[("name", name), ("error", error)],
+    )
+}
+
+pub fn prefix_missing(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_prefix_missing", &[("name", name)])
+}
+
+pub fn game_running(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_game_running", &[("name", name)])
 }
 
 pub fn components_missing(lang: Lang, name: &str) -> String {

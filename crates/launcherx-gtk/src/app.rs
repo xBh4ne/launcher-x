@@ -7,7 +7,8 @@ use gtk::prelude::*;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -229,6 +230,7 @@ pub struct Ui {
     scan_task: RefCell<Option<crate::status::TaskHandle>>,
     cover_task: RefCell<Option<crate::status::TaskHandle>>,
     launch_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
+    remove_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
     cover_running: Cell<bool>,
     /// Automatic cover searches stay quiet: they must not steal the progress
     /// panel or show a summary while the user is just adding games.
@@ -593,6 +595,7 @@ pub fn activate(
         scan_task: RefCell::new(None),
         cover_task: RefCell::new(None),
         launch_tasks: RefCell::new(HashMap::new()),
+        remove_tasks: RefCell::new(HashMap::new()),
         cover_running: Cell::new(false),
         cover_quiet: Cell::new(false),
         pending_auto_covers: RefCell::new(Vec::new()),
@@ -2228,6 +2231,152 @@ impl Ui {
         self.start_cover_download(games, false, true, false);
     }
 
+    /// Deletes a local game folder from disk. Steam/Epic games and folders
+    /// outside the configured local roots are refused.
+    pub fn remove_local_game(self: &Rc<Self>, game_id: &str, delete_prefix: bool) {
+        let (game, settings, dirs, busy) = {
+            let state = self.state.borrow();
+            let Some(game) = state.library.game(game_id).cloned() else {
+                return;
+            };
+            let busy = state.running.get(game_id).is_some_and(|tracked| {
+                matches!(
+                    tracked.status,
+                    GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
+                )
+            });
+            (game, state.settings.clone(), state.dirs.clone(), busy)
+        };
+        if game.source != Source::Local {
+            return;
+        }
+        if busy {
+            self.status_service.notify(
+                crate::status::StatusLevel::Error,
+                crate::status::game_running(self.lang(), &game.name),
+            );
+            return;
+        }
+        let Some(root) = game.meta_path(meta::ROOT).or_else(|| game.location()) else {
+            self.status_service.notify(
+                crate::status::StatusLevel::Error,
+                crate::status::remove_not_allowed(self.lang(), &game.name),
+            );
+            return;
+        };
+        if !removable_local_root(&root, &settings.local_library_dirs) {
+            self.status_service.notify(
+                crate::status::StatusLevel::Error,
+                crate::status::remove_not_allowed(self.lang(), &game.name),
+            );
+            return;
+        }
+        let prefix = if delete_prefix {
+            let prefix = launch::prefix_for(&game, &settings, &dirs);
+            if !safe_prefix_target(&prefix) {
+                self.status_service.notify(
+                    crate::status::StatusLevel::Error,
+                    crate::status::remove_not_allowed(self.lang(), &game.name),
+                );
+                return;
+            }
+            Some(prefix)
+        } else {
+            None
+        };
+        let task = self.status_service.begin(
+            crate::status::StatusKind::Remove,
+            crate::status::removing_game(self.lang(), &game.name),
+            None,
+        );
+        if let Some(previous) = self
+            .remove_tasks
+            .borrow_mut()
+            .insert(game_id.to_string(), task)
+        {
+            drop(previous);
+        }
+        let tx = self.tx.clone();
+        let id = game.id.clone();
+        let name = game.name.clone();
+        std::thread::spawn(move || {
+            let folder_error = remove_path(&root).err();
+            let prefix_error = if folder_error.is_none() {
+                prefix.and_then(|path| {
+                    if path.is_dir() || path.is_symlink() {
+                        remove_path(&path).err()
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let _ = tx.send(Job::GameRemoved {
+                game_id: id,
+                name,
+                folder_error,
+                prefix_error,
+            });
+        });
+    }
+
+    /// Deletes the game's WINEPREFIX without touching the game files or the
+    /// configured prefix path. The next launch recreates it there.
+    pub fn reset_game_prefix(self: &Rc<Self>, game_id: &str) {
+        let (game, settings, dirs, busy) = {
+            let state = self.state.borrow();
+            let Some(game) = state.library.game(game_id).cloned() else {
+                return;
+            };
+            let busy = state.running.get(game_id).is_some_and(|tracked| {
+                matches!(
+                    tracked.status,
+                    GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
+                )
+            });
+            (game, state.settings.clone(), state.dirs.clone(), busy)
+        };
+        if busy {
+            self.status_service.notify(
+                crate::status::StatusLevel::Error,
+                crate::status::game_running(self.lang(), &game.name),
+            );
+            return;
+        }
+        let prefix = launch::prefix_for(&game, &settings, &dirs);
+        if !prefix.is_dir() && !prefix.is_symlink() {
+            self.status_service.notify(
+                crate::status::StatusLevel::Info,
+                crate::status::prefix_missing(self.lang(), &game.name),
+            );
+            return;
+        }
+        if !safe_prefix_target(&prefix) {
+            self.status_service.notify(
+                crate::status::StatusLevel::Error,
+                crate::status::remove_not_allowed(self.lang(), &game.name),
+            );
+            return;
+        }
+        let task = self.status_service.begin(
+            crate::status::StatusKind::Remove,
+            crate::status::prefix_resetting(self.lang(), &game.name),
+            None,
+        );
+        std::thread::spawn(move || match remove_path(&prefix) {
+            Ok(()) => task.finish(crate::status::prefix_reset(
+                i18n::resolve(settings.language.as_deref()),
+                &game.name,
+            )),
+            Err(error) => task.fail(crate::status::prefix_reset_failed(
+                i18n::resolve(settings.language.as_deref()),
+                &game.name,
+                &error,
+            )),
+        });
+    }
+
     pub fn launch_game(&self, game_id: &str) {
         let state = self.state.borrow();
         let Some(game) = state.library.game(game_id).cloned() else {
@@ -2493,6 +2642,59 @@ impl Ui {
             Job::Status(event) => {
                 self.status_model.borrow_mut().apply(event, Instant::now());
                 self.refresh_status();
+            }
+            Job::GameRemoved {
+                game_id,
+                name,
+                folder_error,
+                prefix_error,
+            } => {
+                let task = self.remove_tasks.borrow_mut().remove(&game_id);
+                if let Some(error) = folder_error {
+                    tracing::warn!("could not remove {name}: {error}");
+                    let message = crate::status::remove_failed(self.lang(), &name, &error);
+                    if let Some(task) = task {
+                        task.fail(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Error, message);
+                    }
+                    return;
+                }
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.library.remove_permanent(&game_id);
+                    if let Err(error) = state.library.save() {
+                        tracing::error!(
+                            "could not save the library after removing {name}: {error}"
+                        );
+                    }
+                }
+                self.cover_index.borrow_mut().remove(&game_id);
+                let dirs = self.state.borrow().dirs.clone();
+                covers::remove_all(&dirs, &game_id);
+                self.editor_cover_rows.borrow_mut().remove(&game_id);
+                self.rebuild();
+                self.sync_desktop_entries();
+                if let Some(error) = prefix_error {
+                    tracing::warn!("could not remove the prefix of {name}: {error}");
+                    let message = crate::status::prefix_reset_failed(self.lang(), &name, &error);
+                    if let Some(task) = task {
+                        task.fail(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Error, message);
+                    }
+                } else {
+                    let message =
+                        i18n::fill(self.lang(), "status_game_removed", &[("name", &name)]);
+                    if let Some(task) = task {
+                        task.finish(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Info, message);
+                    }
+                }
             }
             Job::LaunchStatus { game_id, message } => {
                 if let Some(bp) = self.big_picture()
@@ -3079,6 +3281,51 @@ impl Ui {
     }
 }
 
+fn removable_local_root(root: &Path, roots: &[PathBuf]) -> bool {
+    let Ok(canonical) = root.canonicalize() else {
+        return false;
+    };
+    if !canonical.is_dir() || canonical == Path::new("/") {
+        return false;
+    }
+    if let Some(home) = dirs::home_dir()
+        && canonical == home
+    {
+        return false;
+    }
+    roots.iter().any(|base| {
+        let Ok(base) = base.canonicalize() else {
+            return false;
+        };
+        canonical.starts_with(&base) && canonical != base
+    })
+}
+
+fn safe_prefix_target(prefix: &Path) -> bool {
+    let canonical = prefix
+        .canonicalize()
+        .unwrap_or_else(|_| prefix.to_path_buf());
+    if canonical == Path::new("/") || canonical.components().count() < 3 {
+        return false;
+    }
+    if let Some(home) = dirs::home_dir()
+        && canonical == home
+    {
+        return false;
+    }
+    true
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let file_type = metadata.file_type();
+    if file_type.is_dir() && !file_type.is_symlink() {
+        fs::remove_dir_all(path).map_err(|error| error.to_string())
+    } else {
+        fs::remove_file(path).map_err(|error| error.to_string())
+    }
+}
+
 struct CoverTally {
     done: usize,
     total: usize,
@@ -3454,6 +3701,32 @@ fn show_about(window: &adw::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_removal_only_accepts_children_of_configured_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let games = root.path().join("games");
+        let game = games.join("Some Game");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        assert!(removable_local_root(&game, std::slice::from_ref(&games)));
+        assert!(!removable_local_root(&games, std::slice::from_ref(&games)));
+        assert!(!removable_local_root(
+            &outside,
+            std::slice::from_ref(&games)
+        ));
+    }
+
+    #[test]
+    fn remove_path_deletes_a_directory_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("Game");
+        fs::create_dir_all(game.join("data")).unwrap();
+        fs::write(game.join("data/file.bin"), b"x").unwrap();
+        remove_path(&game).unwrap();
+        assert!(!game.exists());
+    }
 
     #[test]
     fn online_fix_category_follows_local_sources() {

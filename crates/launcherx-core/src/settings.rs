@@ -40,7 +40,6 @@ pub const COVER_SIZE_MEDIUM: i32 = 180;
 pub const COVER_SIZE_LARGE: i32 = 220;
 pub const COVER_SIZE_HUGE: i32 = 280;
 pub const COVER_SIZE_COLOSSAL: i32 = 350;
-pub const COVER_SIZE_TITAN: i32 = 430;
 
 /// Base cover width chosen in Preferences. Only the desktop grid reads it; the
 /// size a row fills it with is still computed by the layout manager.
@@ -53,20 +52,21 @@ pub enum CoverSize {
     Medium,
     Large,
     Huge,
+    /// `titan` existed briefly in 1.0.21; load it as the largest remaining
+    /// preset instead of resetting the whole settings file.
+    #[serde(alias = "titan")]
     Colossal,
-    Titan,
 }
 
 impl CoverSize {
     /// Smallest to largest; this order is also the Preferences combo order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Tiny,
         Self::Small,
         Self::Medium,
         Self::Large,
         Self::Huge,
         Self::Colossal,
-        Self::Titan,
     ];
 
     pub fn width(self) -> i32 {
@@ -77,7 +77,6 @@ impl CoverSize {
             CoverSize::Large => COVER_SIZE_LARGE,
             CoverSize::Huge => COVER_SIZE_HUGE,
             CoverSize::Colossal => COVER_SIZE_COLOSSAL,
-            CoverSize::Titan => COVER_SIZE_TITAN,
         }
     }
 
@@ -89,7 +88,6 @@ impl CoverSize {
             CoverSize::Large => "large",
             CoverSize::Huge => "huge",
             CoverSize::Colossal => "colossal",
-            CoverSize::Titan => "titan",
         }
     }
 
@@ -471,7 +469,6 @@ mod tests {
         assert_eq!(CoverSize::Large.width(), COVER_SIZE_LARGE);
         assert_eq!(CoverSize::Huge.width(), COVER_SIZE_HUGE);
         assert_eq!(CoverSize::Colossal.width(), COVER_SIZE_COLOSSAL);
-        assert_eq!(CoverSize::Titan.width(), COVER_SIZE_TITAN);
         assert!(
             CoverSize::ALL
                 .windows(2)
@@ -498,6 +495,13 @@ mod tests {
         assert_eq!(
             load_settings(&legacy).settings.cover_size,
             CoverSize::Medium
+        );
+        // 1.0.21 briefly wrote "titan"; keep those configs usable.
+        let titan = dir.path().join("titan.json");
+        fs::write(&titan, r#"{"cover_size":"titan"}"#).unwrap();
+        assert_eq!(
+            load_settings(&titan).settings.cover_size,
+            CoverSize::Colossal
         );
     }
 

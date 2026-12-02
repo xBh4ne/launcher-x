@@ -398,21 +398,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Open",
             It => "Apri",
         },
-        "remove_from_library" => match lang {
-            En => "Remove from library",
-            It => "Rimuovi dalla libreria",
-        },
-        "remove_from_library_sub" => match lang {
-            En => "The game files are not deleted",
-            It => "I file del gioco non vengono eliminati",
-        },
         "remove" => match lang {
             En => "Remove",
             It => "Rimuovi",
-        },
-        "remove_game_q" => match lang {
-            En => "Remove game?",
-            It => "Rimuovere il gioco?",
         },
         "cancel" => match lang {
             En => "Cancel",
@@ -507,10 +495,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "size_colossal" => match lang {
             En => "Colossal",
             It => "Colossale",
-        },
-        "size_titan" => match lang {
-            En => "Titanic",
-            It => "Titanico",
         },
         "cover_refresh_title" => match lang {
             En => "Cover refresh",
@@ -1383,8 +1367,82 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Avvio di {name} annullato",
         },
         "status_game_removed" => match lang {
-            En => "{name} removed from the library",
-            It => "{name} rimosso dalla libreria",
+            En => "{name} removed from disk",
+            It => "{name} rimosso dal disco",
+        },
+        "status_removing_game" => match lang {
+            En => "Removing {name}…",
+            It => "Rimozione di {name}…",
+        },
+        "status_remove_failed" => match lang {
+            En => "Could not remove {name}: {error}",
+            It => "Impossibile rimuovere {name}: {error}",
+        },
+        "status_remove_not_allowed" => match lang {
+            En => "Could not remove {name}: its folder is not managed by the launcher",
+            It => "Impossibile rimuovere {name}: la cartella non è gestita dal launcher",
+        },
+        "status_prefix_resetting" => match lang {
+            En => "Resetting the prefix of {name}…",
+            It => "Resetto il prefisso di {name}…",
+        },
+        "status_prefix_reset" => match lang {
+            En => "Prefix of {name} removed",
+            It => "Prefisso di {name} eliminato",
+        },
+        "status_prefix_reset_failed" => match lang {
+            En => "Could not reset the prefix of {name}: {error}",
+            It => "Impossibile resettare il prefisso di {name}: {error}",
+        },
+        "status_prefix_missing" => match lang {
+            En => "The prefix of {name} is already missing",
+            It => "Il prefisso di {name} è già assente",
+        },
+        "status_game_running" => match lang {
+            En => "Close {name} before changing its prefix",
+            It => "Chiudi {name} prima di modificare il prefisso",
+        },
+        "danger_zone" => match lang {
+            En => "Danger zone",
+            It => "Zona pericolosa",
+        },
+        "remove_game" => match lang {
+            En => "Remove game",
+            It => "Rimuovi gioco",
+        },
+        "remove_game_sub" => match lang {
+            En => "Deletes the game folder from disk. This cannot be undone.",
+            It => "Elimina la cartella del gioco dal disco. L'operazione non può essere annullata.",
+        },
+        "remove_prefix_toggle" => match lang {
+            En => "Also remove the prefix",
+            It => "Rimuovi anche il prefisso",
+        },
+        "remove_game_confirm" => match lang {
+            En => "Delete “{name}” from disk?\n\n{path}\n\nThis cannot be undone.",
+            It => {
+                "Eliminare “{name}” dal disco?\n\n{path}\n\nL'operazione non può essere annullata."
+            }
+        },
+        "reset_prefix" => match lang {
+            En => "Reset prefix",
+            It => "Resetta prefisso",
+        },
+        "reset_prefix_action" => match lang {
+            En => "Reset",
+            It => "Resetta",
+        },
+        "reset_prefix_sub" => match lang {
+            En => "Deletes the WINEPREFIX so it is recreated on the next launch.",
+            It => "Elimina il WINEPREFIX, che verrà ricreato al prossimo avvio.",
+        },
+        "reset_prefix_confirm" => match lang {
+            En => {
+                "Delete the prefix of “{name}”?\n\n{path}\n\nIt will be recreated on the next launch."
+            }
+            It => {
+                "Eliminare il prefisso di “{name}”?\n\n{path}\n\nVerrà ricreato al prossimo avvio."
+            }
         },
         "status_covers_done" => match lang {
             En => "Covers updated: {found}",

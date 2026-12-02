@@ -293,7 +293,6 @@ pub(crate) fn cover_dims(size: CoverSize) -> (i32, i32) {
         CoverSize::Medium | CoverSize::Large => 300,
         CoverSize::Huge => 360,
         CoverSize::Colossal => 440,
-        CoverSize::Titan => 540,
     };
     (width, width * 3 / 2)
 }

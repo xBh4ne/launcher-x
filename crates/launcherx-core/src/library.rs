@@ -191,6 +191,14 @@ impl Library {
         Some(game)
     }
 
+    /// Removes a game without adding it to the ignored set. Used when the
+    /// caller has deleted the files themselves: a future scan may re-import it
+    /// if the folder is recreated, rather than silently hiding it forever.
+    pub fn remove_permanent(&mut self, id: &str) -> Option<Game> {
+        let position = self.file.games.iter().position(|game| game.id == id)?;
+        Some(self.file.games.remove(position))
+    }
+
     pub fn unignore(&mut self, id: &str) -> bool {
         self.file.ignored.remove(id)
     }
@@ -442,6 +450,17 @@ mod tests {
         library.unignore("steam:1");
         library.upsert_imported(vec![steam_game("steam:1", "Game")]);
         assert!(library.game("steam:1").is_some());
+    }
+
+    #[test]
+    fn permanent_removal_does_not_mark_the_id_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        library.upsert_imported(vec![steam_game("local:1", "Game")]);
+        assert!(library.remove_permanent("local:1").is_some());
+        assert!(!library.ignored().contains("local:1"));
+        let stats = library.upsert_imported(vec![steam_game("local:1", "Game")]);
+        assert_eq!(stats.added, 1);
     }
 
     #[test]

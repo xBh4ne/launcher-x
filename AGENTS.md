@@ -123,6 +123,11 @@ accounts, no logins, no game installation/update management.
   folder, display name, independent cover search title, executable and stable
   game id are separate. Renaming a game never renames files or changes its id,
   and automatically updates the cover only when the current cover is automatic.
+  The editor's danger zone is local-only: **Remove game** deletes the game
+  folder from disk (an optional switch also removes its WINEPREFIX, default off)
+  and **Reset prefix** deletes the prefix so it is recreated on the next launch.
+  Steam/Epic games have no remove action, and the old hide-only removal is gone;
+  `Library::remove_permanent` deletes the entry without adding it to `ignored`.
 - Online-fix: detect markers/DLLs near the executable, parse
   `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
   win. Reference behaviour comes from `onlinefix-linux`.
@@ -183,7 +188,7 @@ accounts, no logins, no game installation/update management.
   switch and no size slider. The grid is a custom `GtkLayoutManager`
   (`card_grid.rs`, `CardGrid` + `GridLayout`), not a FlowBox: GTK has no
   `repeat(auto-fill, minmax(...))`. Cards use the selected cover-size minimum
-  (110-430 px; default 180) and stretch to absorb the slack, so the gap is
+  (110-350 px; default 180) and stretch to absorb the slack, so the gap is
   always exactly `GRID_GAP`; a new column resets them to that minimum.
   Positions use rounded column boundaries
   (`x_i = round(i * (W + GAP) / cols)`, width to the next boundary minus the
@@ -191,7 +196,7 @@ accounts, no logins, no game installation/update management.
   in measure/allocate: no timers, polling or debounce, and the grid width
   change is synchronous with the resize. Cards use an `AspectFrame` (2:3) plus
   the title for their height-for-width measurement, and thumbnails use one
-  canonical size per preset bucket (240x360 up to 540x810 for Titanic), so a
+  canonical size per preset bucket (240x360 up to 440x660 for Colossal), so a
   resize never re-decodes a cover; changing to another bucket reloads once.
   The container measures one card wide, so the window can always shrink.
   Saving a game or downloading one cover refreshes only that tile, never the

@@ -113,6 +113,14 @@ pub enum Job {
     CoverProgress(CoverProgress),
     /// Final cover update report.
     CoverSummary(CoverSummary),
+    /// A local game folder was removed (or failed to be removed). The library
+    /// entry is updated on the main thread only after the files are gone.
+    GameRemoved {
+        game_id: String,
+        name: String,
+        folder_error: Option<String>,
+        prefix_error: Option<String>,
+    },
     /// A game process was started (or failed to start).
     Launched {
         game_id: String,

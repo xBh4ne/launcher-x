@@ -344,6 +344,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     };
     let proton = state.proton.clone();
     let dirs = state.dirs.clone();
+    let settings = state.settings.clone();
     let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
     ui.pause_animations();
@@ -826,74 +827,150 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         actions.add(&open_row);
     }
 
-    let delete_row = action_row(
-        i18n::tr(lang, "remove_from_library"),
-        i18n::tr(lang, "remove_from_library_sub"),
-    );
-    let delete_button = gtk::Button::builder()
-        .label(i18n::tr(lang, "remove"))
-        .css_classes(["destructive-action"])
-        .valign(gtk::Align::Center)
+    let danger_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "danger_zone"))
         .build();
-    delete_row.add_suffix(&delete_button);
-    let ui_weak = ui.clone();
-    let game_id_owned = game.id.clone();
-    let name_owned = game.name.clone();
-    let dialog_weak = dialog.downgrade();
-    let dialog_for_present = dialog_weak.clone();
-    delete_button.connect_clicked(move |_| {
-        let body = match i18n::resolve(ui_weak.state.borrow().settings.language.as_deref()) {
-            Lang::It => {
-                format!("'{name_owned}' verrà nascosto dalla libreria. I file restano sul disco.")
-            }
-            Lang::En => {
-                format!("'{name_owned}' will be hidden from the library. Its files stay on disk.")
-            }
-        };
-        let alert = adw::AlertDialog::builder()
-            .heading(i18n::tr(
-                i18n::resolve(ui_weak.state.borrow().settings.language.as_deref()),
-                "remove_game_q",
-            ))
-            .body(body)
+    if game.source == launcherx_core::model::Source::Local {
+        let folder = game
+            .meta_path(meta::ROOT)
+            .or_else(|| game.location())
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+
+        let remove_row = action_row(
+            i18n::tr(lang, "remove_game"),
+            i18n::tr(lang, "remove_game_sub"),
+        );
+        let remove_button = gtk::Button::builder()
+            .label(i18n::tr(lang, "remove"))
+            .css_classes(["destructive-action"])
+            .valign(gtk::Align::Center)
             .build();
-        alert.add_responses(&[
-            ("cancel", i18n::tr(lang, "cancel")),
-            ("remove", i18n::tr(lang, "remove")),
-        ]);
-        alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        let ui = ui_weak.clone();
-        let id = game_id_owned.clone();
-        let name_for_remove = name_owned.clone();
-        let dialog_weak = dialog_weak.clone();
-        alert.connect_response(None, move |_, response| {
-            if response == "remove" {
-                let mut state = ui.state.borrow_mut();
-                state.library.remove(&id);
-                let _ = state.library.save();
-                drop(state);
-                ui.status_service.notify(
-                    crate::status::StatusLevel::Info,
-                    i18n::fill(
-                        ui.lang(),
-                        "status_game_removed",
-                        &[("name", &name_for_remove)],
-                    ),
-                );
-                ui.rebuild();
-                ui.sync_desktop_entries();
+        remove_row.add_suffix(&remove_button);
+        let ui_weak = ui.clone();
+        let id = game.id.clone();
+        let name = game.name.clone();
+        let folder_for_body = folder.clone();
+        let dialog_weak = dialog.downgrade();
+        let dialog_for_present = dialog_weak.clone();
+        remove_button.connect_clicked(move |_| {
+            let lang = i18n::resolve(ui_weak.state.borrow().settings.language.as_deref());
+            let body = i18n::fill(
+                lang,
+                "remove_game_confirm",
+                &[("name", &name), ("path", &folder_for_body)],
+            );
+            let switch = gtk::Switch::builder()
+                .active(false)
+                .valign(gtk::Align::Center)
+                .build();
+            let toggle_label = gtk::Label::builder()
+                .label(i18n::tr(lang, "remove_prefix_toggle"))
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .build();
+            let toggle = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(12)
+                .margin_top(8)
+                .build();
+            toggle.append(&toggle_label);
+            toggle.append(&switch);
+            let alert = adw::AlertDialog::builder()
+                .heading(i18n::tr(lang, "remove_game"))
+                .body(body)
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            alert.set_extra_child(Some(&toggle));
+            alert.add_responses(&[
+                ("cancel", i18n::tr(lang, "cancel")),
+                ("remove", i18n::tr(lang, "remove")),
+            ]);
+            alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+            let ui = ui_weak.clone();
+            let id = id.clone();
+            let dialog_weak = dialog_weak.clone();
+            alert.connect_response(None, move |_, response| {
+                if response != "remove" {
+                    return;
+                }
+                let delete_prefix = switch.is_active();
                 if let Some(dialog) = dialog_weak.upgrade() {
                     let _ = dialog.close();
                 }
+                ui.remove_local_game(&id, delete_prefix);
+            });
+            if let Some(dialog) = dialog_for_present.upgrade() {
+                cursors::apply_on_map(&alert);
+                alert.present(Some(&dialog));
             }
         });
-        if let Some(dialog) = dialog_for_present.upgrade() {
-            cursors::apply_on_map(&alert);
-            alert.present(Some(&dialog));
-        }
-    });
-    actions.add(&delete_row);
-    page.add(&actions);
+        danger_group.add(&remove_row);
+
+        let prefix = launcherx_core::launch::prefix_for(&game, &settings, &dirs);
+        let reset_row = action_row(
+            i18n::tr(lang, "reset_prefix"),
+            &format!(
+                "{} · {}",
+                i18n::tr(lang, "reset_prefix_sub"),
+                prefix.display()
+            ),
+        );
+        let reset_button = gtk::Button::builder()
+            .label(i18n::tr(lang, "reset_prefix_action"))
+            .css_classes(["destructive-action"])
+            .valign(gtk::Align::Center)
+            .build();
+        reset_row.add_suffix(&reset_button);
+        let ui_weak = ui.clone();
+        let id = game.id.clone();
+        let name = game.name.clone();
+        let prefix_for_body = prefix.display().to_string();
+        let dialog_weak = dialog.downgrade();
+        let dialog_for_present = dialog_weak.clone();
+        reset_button.connect_clicked(move |_| {
+            let lang = i18n::resolve(ui_weak.state.borrow().settings.language.as_deref());
+            let body = i18n::fill(
+                lang,
+                "reset_prefix_confirm",
+                &[("name", &name), ("path", &prefix_for_body)],
+            );
+            let alert = adw::AlertDialog::builder()
+                .heading(i18n::tr(lang, "reset_prefix"))
+                .body(body)
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            alert.add_responses(&[
+                ("cancel", i18n::tr(lang, "cancel")),
+                ("reset", i18n::tr(lang, "reset_prefix_action")),
+            ]);
+            alert.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+            let ui = ui_weak.clone();
+            let id = id.clone();
+            let dialog_weak = dialog_weak.clone();
+            alert.connect_response(None, move |_, response| {
+                if response != "reset" {
+                    return;
+                }
+                if let Some(dialog) = dialog_weak.upgrade() {
+                    let _ = dialog.close();
+                }
+                ui.reset_game_prefix(&id);
+            });
+            if let Some(dialog) = dialog_for_present.upgrade() {
+                cursors::apply_on_map(&alert);
+                alert.present(Some(&dialog));
+            }
+        });
+        danger_group.add(&reset_row);
+        page.add(&actions);
+        page.add(&danger_group);
+    } else {
+        page.add(&actions);
+    }
     dialog.add(&page);
     let ui_close = ui.clone();
     let editor_id = game_id.to_string();
@@ -2047,7 +2124,6 @@ pub fn open_settings(ui: Rc<Ui>) {
         i18n::tr(lang, "size_large"),
         i18n::tr(lang, "size_huge"),
         i18n::tr(lang, "size_colossal"),
-        i18n::tr(lang, "size_titan"),
     ];
     let size_model = gtk::StringList::new(&size_labels);
     let size_row = adw::ComboRow::builder()
