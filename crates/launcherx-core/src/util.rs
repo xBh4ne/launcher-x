@@ -242,7 +242,6 @@ pub fn process_running_with_marker(marker: &str) -> bool {
     if marker.is_empty() {
         return false;
     }
-    let needle = marker.as_bytes();
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -262,12 +261,25 @@ pub fn process_running_with_marker(marker: &str) -> bool {
             continue;
         }
         if let Ok(cmd) = std::fs::read(entry.path().join("cmdline"))
-            && contains_bytes(&cmd, needle)
+            && command_contains_marker(&cmd, marker)
         {
             return true;
         }
     }
     false
+}
+
+/// `AppId=1234` must not match another game's `AppId=12345`: the reaper
+/// argument is a full NUL-delimited argument, so compare it exactly. Executable
+/// markers still use a substring because wrappers may keep the path inside a
+/// longer argument.
+fn command_contains_marker(cmd: &[u8], marker: &str) -> bool {
+    if marker.starts_with("AppId=") {
+        cmd.split(|byte| *byte == 0)
+            .any(|arg| arg == marker.as_bytes())
+    } else {
+        contains_bytes(cmd, marker.as_bytes())
+    }
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -314,6 +326,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = ProcessRoot::new(dir.path());
         assert!(!process_running_under_root(&root));
+    }
+
+    #[test]
+    fn app_id_marker_matches_a_complete_argument_only() {
+        let cmd = b"/usr/bin/steam\0-applaunch\0AppId=12345\0";
+        assert!(!command_contains_marker(cmd, "AppId=1234"));
+        assert!(command_contains_marker(cmd, "AppId=12345"));
     }
 
     #[test]

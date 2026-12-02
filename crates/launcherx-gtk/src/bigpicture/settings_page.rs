@@ -505,6 +505,11 @@ impl SettingsPage {
         self.loading.set(false);
         self.set_controller_status(&bp.controller_status());
         self.update_dependencies(bp);
+        self.layout_changed(bp);
+    }
+
+    /// Keeps the right pane on the shared content axis after a window resize.
+    pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
         // The left column and its gap are fixed; give the right pane the rest
         // of the shared content axis. Setting it explicitly avoids the Box
         // leaving the extra space as a gap between the two panes.

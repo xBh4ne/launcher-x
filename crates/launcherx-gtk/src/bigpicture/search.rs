@@ -1604,6 +1604,13 @@ impl SearchOverlay {
     }
 
     pub(crate) fn confirm(&self) {
+        // The logical focus starts on the keyboard for the virtual keys, but
+        // physical typing leaves the GTK focus in the entry. Enter there must
+        // open the result rail, not type the first key ("q").
+        if self.entry_focused() {
+            self.go_to_results();
+            return;
+        }
         match self.focus.get() {
             Focus::Key(index) => self.press_key(index),
             Focus::Result(index) => {

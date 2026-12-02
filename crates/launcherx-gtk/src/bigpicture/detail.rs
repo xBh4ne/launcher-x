@@ -380,9 +380,11 @@ impl Detail {
         self.update_layout(bp.size.get());
         *self.game_id.borrow_mut() = Some(game_id.to_string());
         self.populate(bp, &game);
+        // Size the slot first: set_cover requests the thumbnail at the final
+        // resolution instead of the previous one.
+        self.update_cover_size(bp, bp.size.get());
         self.set_cover(bp, &game);
         self.update_status(bp);
-        self.update_cover_size(bp, bp.size.get());
         self.update_spotlight(bp);
         self.action_index.set(0);
         self.play.grab_focus();
@@ -462,7 +464,7 @@ impl Detail {
         self.cover.set_file(Some(&gio::File::for_path(path)));
     }
 
-    fn update_cover_size(&self, bp: &Rc<BigPicture>, size: BpSize) {
+    fn update_cover_size(&self, bp: &Rc<BigPicture>, size: BpSize) -> bool {
         // The cover must fit the viewport, not drive it: the stack allocates
         // its largest child to every page, so a cover taller than the screen
         // pushes the top bar and all other pages off the content axis.
@@ -480,7 +482,7 @@ impl Detail {
             .min((max_h as f64 * 2.0 / 3.0).round() as i32);
         let height = (width as f64 * 1.5).round() as i32;
         if width == self.cover_w.get() && height == self.cover_h.get() {
-            return;
+            return false;
         }
         self.cover_w.set(width);
         self.cover_h.set(height);
@@ -490,6 +492,7 @@ impl Detail {
         self.cover_placeholder.set_size_request(width, height);
         // The halo is a CSS box-shadow on the 1x1 box; it follows the cover
         // centre automatically and never contributes to the page size.
+        true
     }
 
     /// Adapts the local scrim to the cached artwork luminance. No decoding here.
@@ -532,7 +535,16 @@ impl Detail {
 
     pub(crate) fn layout_changed(&self, bp: &Rc<BigPicture>) {
         self.update_layout(bp.size.get());
-        self.update_cover_size(bp, bp.size.get());
+        if self.update_cover_size(bp, bp.size.get()) {
+            // The covered area changed: request a thumbnail at the new size
+            // instead of upscaling the old one.
+            let game = self
+                .current_id()
+                .and_then(|id| bp.ui.state.borrow().library.game(&id).cloned());
+            if let Some(game) = game {
+                self.set_cover(bp, &game);
+            }
+        }
     }
 
     fn update_layout(&self, size: BpSize) {
@@ -606,16 +618,19 @@ impl Detail {
         self.play.grab_focus();
     }
 
-    pub(crate) fn navigate(&self, _bp: &Rc<BigPicture>, direction: Direction) {
+    pub(crate) fn navigate(&self, bp: &Rc<BigPicture>, direction: Direction) {
         if self.actions.is_empty() {
             return;
         }
         // GIOCA and the secondary row are two levels, not one long strip:
         // Down enters the row, Up comes back to the Play pill, and Left/Right
-        // only move inside the row.
+        // only move inside the row. Up from the Play pill reaches the top bar,
+        // so Exit and Search stay reachable from Detail.
         if self.play.has_focus() {
-            if matches!(direction, Direction::Down | Direction::Right) {
-                self.focus_secondary(0);
+            match direction {
+                Direction::Up => bp.focus_topbar_from_content(),
+                Direction::Down | Direction::Right => self.focus_secondary(0),
+                Direction::Left => {}
             }
             return;
         }

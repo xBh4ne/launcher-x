@@ -1118,6 +1118,23 @@ impl Home {
     pub(crate) fn end_hover_info(&self, bp: &Rc<BigPicture>) {
         *self.hover_game.borrow_mut() = None;
         self.hover_token.set(self.hover_token.get() + 1);
+        if self.info_transition.get() {
+            // A navigation dissolve owns the panel right now; a preview call
+            // would be ignored and the hovered game would stay on screen.
+            // Commit the real selection once the dissolve has settled.
+            let weak = Rc::downgrade(bp);
+            glib::timeout_add_local_once(Duration::from_millis(280), move || {
+                let Some(bp) = weak.upgrade() else {
+                    return;
+                };
+                if !bp.home.info_transition.get()
+                    && let Some(id) = bp.home.selected_id()
+                {
+                    bp.home.preview_info(&bp, &id);
+                }
+            });
+            return;
+        }
         if let Some(id) = self.selected_id() {
             self.preview_info(bp, &id);
         }

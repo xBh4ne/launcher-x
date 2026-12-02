@@ -102,7 +102,9 @@ accounts, no logins, no game installation/update management.
 - Importers return `Game` values merged into the library, which preserves user
   edits and remembers removed ids.
 - Launch planning: Steam → `steam -applaunch`, Epic → launcher URI, Windows →
-  `umu-run`, Linux → direct exec. Steam is resolved from the configured path,
+  `umu-run`, Linux → direct exec. A Steam or Epic import with an online-fix is
+  switched to the direct Proton path instead of the store client. Steam is
+  resolved from the configured path,
   `PATH`, the known install directories, or the Flatpak/Snap wrapper, because a
   Flatpak Steam has no `steam` binary and used to fail with "Steam was not
   found". Online-fix scans again at launch time and merges

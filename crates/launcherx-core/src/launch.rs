@@ -90,30 +90,41 @@ impl LaunchPlan {
             }
             _ => None,
         };
+        // A fix found on disk is always applied: the files are the source of
+        // truth, not a stored flag the user could turn off. When an executable
+        // exists the fresh scan wins, so deleting the fix files also clears
+        // the native-only D3D overrides on the next launch.
+        let online_fix = fix_info
+            .as_ref()
+            .map_or(game.online_fix, |info| info.detected);
+        // Steam/Epic imports with an online fix must leave the store client and
+        // run through Proton, exactly like local fixes. This also repairs
+        // libraries imported before the importer stored the right mode.
+        let mode = if online_fix
+            && game.is_windows()
+            && game.executable.as_ref().is_some_and(|path| path.is_file())
+        {
+            LaunchMode::Umu
+        } else {
+            game.launch_mode
+        };
         let fix_overrides = fix_info
             .as_ref()
             .map(|info| info.overrides.clone())
             .unwrap_or_default();
-        if !fix_overrides.is_empty() && !env.contains_key("WINEDLLOVERRIDES") {
-            env.insert(
-                "WINEDLLOVERRIDES".to_string(),
-                fixes::merge_overrides(&fix_overrides, &game.overrides),
-            );
-        } else if !game.overrides.is_empty() {
-            let current = env
-                .get("WINEDLLOVERRIDES")
-                .cloned()
-                .unwrap_or_else(|| fix_overrides.clone());
-            env.insert(
-                "WINEDLLOVERRIDES".to_string(),
-                fixes::merge_overrides(&current, &game.overrides),
-            );
+        // Only the game process may see DLL overrides. Passing them to the
+        // Steam/Epic client process has no effect on the game and can break
+        // the client itself.
+        if !matches!(mode, LaunchMode::Steam | LaunchMode::Epic) {
+            let current = env.get("WINEDLLOVERRIDES").cloned().unwrap_or_default();
+            let merged = fixes::merge_overrides(&fix_overrides, &current);
+            let merged = fixes::merge_overrides(&merged, &game.overrides);
+            if !merged.is_empty() {
+                env.insert("WINEDLLOVERRIDES".to_string(), merged);
+            }
         }
 
-        // A fix found on disk is always applied: the files are the source of
-        // truth, not a stored flag the user could turn off.
-        let online_fix = game.online_fix || fix_info.as_ref().is_some_and(|info| info.detected);
-        if online_fix {
+        if online_fix && mode == LaunchMode::Umu {
             // Matches onlinefix-linux: disable Wine's DXVK builtins so the
             // fix's native DLLs are used, and keep Proton quiet.
             const DX_OVERRIDES: &str = "d3d11=n;d3d10=n;d3d10core=n;dxgi=n;openvr_api_dxvk=n;d3d12=n;d3d12core=n;d3d9=n;d3d8=n;";
@@ -156,7 +167,7 @@ impl LaunchPlan {
         }
 
         let arguments = split_arguments(&game.arguments)?;
-        let plan = match game.launch_mode {
+        let plan = match mode {
             LaunchMode::Steam => {
                 let app_id = game
                     .app_id
@@ -167,13 +178,14 @@ impl LaunchPlan {
                 let mut args = prefix_args;
                 args.push("-applaunch".to_string());
                 args.push(app_id);
+                args.extend(arguments);
                 Self {
                     game_id: game.id.clone(),
                     program: steam,
                     args,
                     env,
                     working_dir: game.working_dir.clone(),
-                    mode: game.launch_mode,
+                    mode,
                     fix: fix_info.clone(),
                 }
             }
@@ -197,7 +209,7 @@ impl LaunchPlan {
                     args,
                     env,
                     working_dir: None,
-                    mode: game.launch_mode,
+                    mode,
                     fix: fix_info.clone(),
                 }
             }
@@ -207,7 +219,6 @@ impl LaunchPlan {
                     .clone()
                     .filter(|path| path.is_file())
                     .ok_or(LaunchError::MissingExecutable)?;
-                let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
                 let installation = proton::resolve(settings, game)?;
                 let prefix = prefix_for(game, settings, dirs);
                 let mut args = Vec::new();
@@ -246,6 +257,9 @@ impl LaunchPlan {
                         proton_exe
                     }
                 } else {
+                    // An online-fix launch calls Proton directly and must not
+                    // require umu-run to be installed.
+                    let umu = tool_path(settings.umu_run.as_deref(), "umu-run")?;
                     let fix_id = fix_info
                         .as_ref()
                         .and_then(|info| info.fake_app_id.as_deref())
@@ -276,7 +290,7 @@ impl LaunchPlan {
                             .or_else(|| executable.parent().map(Path::to_path_buf))
                             .unwrap_or_else(|| dirs.data_dir.clone()),
                     ),
-                    mode: game.launch_mode,
+                    mode,
                     fix: fix_info.clone(),
                 }
             }
@@ -299,7 +313,7 @@ impl LaunchPlan {
                             .or_else(|| executable.parent().map(Path::to_path_buf))
                             .unwrap_or_else(|| dirs.data_dir.clone()),
                     ),
-                    mode: game.launch_mode,
+                    mode,
                     fix: fix_info.clone(),
                 }
             }
@@ -335,6 +349,19 @@ impl LaunchPlan {
             .try_clone()
             .map_err(|error| LaunchError::Log(error.to_string()))?;
         let mut command = Command::new(&self.program);
+        // The launcher inherits its own environment. Remove variables that
+        // would change Proton's behaviour for a game: a "false" value still
+        // counts as enabled, and a stale WINEPREFIX/GAMEID would override the
+        // plan. Explicit values in `self.env` are applied afterwards.
+        for name in [
+            "WINEPREFIX",
+            "GAMEID",
+            "PROTONPATH",
+            "PROTON_USE_WINED3D",
+            "PROTON_ENABLE_WAYLAND",
+        ] {
+            command.env_remove(name);
+        }
         command
             .args(&self.args)
             .envs(&self.env)
@@ -429,6 +456,11 @@ fn steam_command(settings: &Settings) -> Result<(PathBuf, Vec<String>), LaunchEr
 /// started with a minimal environment, or a self-contained install).
 fn steam_fallback() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = vec![
+        // A desktop entry or a compositor keybind can start the launcher with
+        // a minimal PATH. Check the standard binary directories explicitly so
+        // an installed Steam is still found in that case.
+        PathBuf::from("/usr/bin/steam"),
+        PathBuf::from("/usr/local/bin/steam"),
         PathBuf::from("/usr/games/steam"),
         PathBuf::from("/snap/bin/steam"),
     ];
@@ -564,6 +596,77 @@ mod tests {
             plan.env["WINEPREFIX"],
             prefixes.join("game").display().to_string()
         );
+    }
+
+    #[test]
+    fn online_fix_overrides_a_store_mode_and_needs_no_umu() {
+        let root = tempfile::tempdir().unwrap();
+        let proton = root.path().join("Proton");
+        fs::create_dir_all(&proton).unwrap();
+        fs::write(proton.join("proton"), b"").unwrap();
+        let exe = root.path().join("Game.exe");
+        fs::write(&exe, b"x").unwrap();
+        fs::write(root.path().join("OnlineFix64.dll"), b"x").unwrap();
+        fs::write(
+            root.path().join("OnlineFix.ini"),
+            b"[Main]\nRealAppId=123\nFakeAppId=480\n",
+        )
+        .unwrap();
+        let mut game = Game::new(
+            "steam:123",
+            "Game",
+            crate::model::Source::Steam,
+            LaunchMode::Steam,
+        );
+        game.app_id = Some("123".into());
+        game.executable = Some(exe.clone());
+        game.arguments = "-windowed".into();
+        let dirs = AppDirs::from_root(&root.path().join("app"));
+        let settings = Settings {
+            proton_path: Some(proton.clone()),
+            use_steam_runtime: false,
+            // Deliberately no umu-run: the online-fix path calls Proton.
+            umu_run: None,
+            ..Default::default()
+        };
+        let plan = LaunchPlan::build(&game, &settings, &dirs).unwrap();
+        assert_eq!(plan.mode, LaunchMode::Umu);
+        assert_eq!(plan.program, proton.join("proton"));
+        assert_eq!(plan.args[0], "run");
+        assert!(plan.args.iter().any(|arg| arg == "-windowed"));
+        assert!(!plan.args.iter().any(|arg| arg == "-applaunch"));
+        assert_eq!(plan.env["SteamOverlayGameId"], "480");
+        assert_eq!(plan.env["SteamAppId"], "480");
+        assert!(plan.env["WINEDLLOVERRIDES"].contains("onlinefix64=n"));
+    }
+
+    #[test]
+    fn a_removed_fix_no_longer_forces_the_proton_path() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("Game.exe");
+        fs::write(&exe, b"x").unwrap();
+        let steam = root.path().join("steam");
+        fs::write(&steam, b"").unwrap();
+        let mut game = Game::new(
+            "steam:123",
+            "Game",
+            crate::model::Source::Steam,
+            LaunchMode::Steam,
+        );
+        game.app_id = Some("123".into());
+        game.executable = Some(exe);
+        game.online_fix = true;
+        game.arguments = "-windowed".into();
+        let settings = Settings {
+            steam_binary: Some(steam.clone()),
+            ..Default::default()
+        };
+        let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
+        assert_eq!(plan.mode, LaunchMode::Steam);
+        assert_eq!(plan.program, steam);
+        assert_eq!(plan.args.last().map(String::as_str), Some("-windowed"));
+        assert!(!plan.env.contains_key("WINEDLLOVERRIDES"));
+        assert!(!plan.env.contains_key("SteamAppId"));
     }
 
     #[test]

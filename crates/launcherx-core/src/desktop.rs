@@ -282,13 +282,26 @@ pub fn entry_contents(game: &Game, launcher_exe: &Path, icon: &str) -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name={name}\n\
-         Exec={exe} --launch {id}\n\
+         Exec={} --launch {}\n\
          Icon={icon}\n\
          Terminal=false\n\
          Categories=Game;\n\
          Comment=Launched by {}\n",
+        exec_quote(&exe),
+        exec_quote(id),
         crate::APP_NAME
     )
+}
+
+/// Quotes one Exec argument. A launcher installed under a path with spaces
+/// otherwise produced an entry that the desktop environment could not run.
+/// `%` starts a field code even inside quotes, so it must be doubled.
+fn exec_quote(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    format!("\"{escaped}\"")
 }
 
 fn sanitize(value: &str) -> String {
@@ -383,7 +396,7 @@ mod tests {
         assert!(file.is_file());
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("Name=My Game"));
-        assert!(text.contains("--launch local:abc123"));
+        assert!(text.contains("--launch \"local:abc123\""));
 
         let again = sync_into(&apps, &icons, std::slice::from_ref(&game), &launcher);
         assert_eq!(again.created, 0);
@@ -401,6 +414,19 @@ mod tests {
         let game = local_game("local:1", "A\\B\nC", &exe);
         let text = entry_contents(&game, Path::new("/usr/bin/launcher-x"), "icon");
         assert!(text.contains("Name=A B C"));
+    }
+
+    #[test]
+    fn entry_contents_quotes_the_executable_and_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Game.exe");
+        let game = local_game("local:1", "Game", &exe);
+        let text = entry_contents(
+            &game,
+            Path::new("/home/user/My Apps/Rogue Launcher"),
+            "icon",
+        );
+        assert!(text.contains("Exec=\"/home/user/My Apps/Rogue Launcher\" --launch \"local:1\""));
     }
 
     #[test]

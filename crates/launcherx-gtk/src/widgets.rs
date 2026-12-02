@@ -100,6 +100,8 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .build();
     status_overlay.add_overlay(&status_label);
     status_overlay.add_overlay(&status_spinner);
+    // Start invisible with zero opacity so the first fade-in sees 0 -> 1.
+    status_overlay.set_opacity(0.0);
     status_overlay.set_visible(false);
 
     let cover_stack = gtk::Overlay::builder().child(&picture).build();

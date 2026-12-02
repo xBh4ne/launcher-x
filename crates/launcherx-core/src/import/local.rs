@@ -191,8 +191,8 @@ pub fn apply_executable(game: &mut Game, root: &Path, exe: &ExecutableCandidate)
     game.meta.remove(meta::EXE_CANDIDATES);
 
     let fix = fixes::detect(exe.path.parent().unwrap_or(root), Some(root));
+    game.online_fix = fix.detected;
     if fix.detected {
-        game.online_fix = true;
         if let Some(appid) = fix.app_id {
             game.app_id = Some(appid.clone());
             game.meta

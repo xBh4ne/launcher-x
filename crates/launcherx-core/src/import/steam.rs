@@ -165,6 +165,9 @@ pub fn import() -> Result<ImportReport, String> {
                 let info = fixes::detect(exe.path.parent().unwrap_or(&game_dir), Some(&game_dir));
                 if info.detected {
                     game.online_fix = true;
+                    // Leave the store client: the fix needs our own Proton
+                    // launch with its DLL overrides and overlay variables.
+                    game.launch_mode = LaunchMode::Umu;
                     game.executable = Some(exe.path);
                     if let Some(fix_appid) = info.app_id {
                         game.meta
@@ -216,7 +219,7 @@ pub fn is_tool_or_runtime(appid: &str, name: &str, install_dir: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()));
     unnamed
         || [&name, &dir].into_iter().any(|value| {
-            value.contains("proton")
+            is_proton_build(value)
                 || value.contains("steam linux runtime")
                 || value.contains("steam runtime")
                 || value.contains("steamworks common redistributables")
@@ -225,6 +228,30 @@ pub fn is_tool_or_runtime(appid: &str, name: &str, install_dir: &str) -> bool {
                 || value.contains("compatibilitytool")
                 || value.contains("compatibility tool")
         })
+}
+
+/// Proton builds are always named `Proton ...`, `proton-...` or
+/// `GE-Proton...`. A plain substring check also hid real games such as
+/// "Proton Bus Simulator".
+fn is_proton_build(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    if value.starts_with("ge-proton")
+        || value.starts_with("proton-")
+        || value.starts_with("proton_")
+    {
+        return true;
+    }
+    let Some(rest) = value.strip_prefix("proton ") else {
+        return false;
+    };
+    rest.starts_with('-')
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_digit())
+        || ["experimental", "hotfix", "easyanticheat", "battleye"]
+            .iter()
+            .any(|name| rest.starts_with(name))
 }
 
 fn steam_cover_cache() -> Vec<PathBuf> {
@@ -266,6 +293,15 @@ fn dedupe_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proton_build_filter_keeps_games_with_proton_in_the_name() {
+        assert!(is_proton_build("Proton - Experimental"));
+        assert!(is_proton_build("GE-Proton9-20"));
+        assert!(is_proton_build("proton-cachyos"));
+        assert!(!is_proton_build("Proton Bus Simulator"));
+        assert!(!is_proton_build("Super Proton Puzzle"));
+    }
 
     #[test]
     fn reads_library_folders() {

@@ -167,12 +167,22 @@ pub fn fetch_artwork(
     // Big Picture never shows animated covers, so Steam is the default artwork
     // source: it needs no key and gives every Steam game a hero and a logo.
     // SteamGridDB, when configured, only fills what Steam could not provide.
-    if let Ok(assets) = crate::providers::steam_assets(game) {
-        if let Some(url) = assets.hero.as_deref() {
-            paths.hero = download_url(url, &dir, "hero", paths.hero.as_deref());
+    match crate::providers::steam_assets(game) {
+        Ok(assets) => {
+            if let Some(url) = assets.hero.as_deref() {
+                paths.hero = download_url(url, &dir, "hero", paths.hero.as_deref());
+            }
+            if let Some(url) = assets.logo.as_deref() {
+                paths.logo = download_url(url, &dir, "logo", paths.logo.as_deref());
+            }
         }
-        if let Some(url) = assets.logo.as_deref() {
-            paths.logo = download_url(url, &dir, "logo", paths.logo.as_deref());
+        Err(error) if error.is_missing() => {}
+        Err(error) => {
+            // A transient Steam failure is not "this game has no artwork".
+            // Keep the previous files and retry next time instead of writing a
+            // three-day negative entry.
+            tracing::warn!("steam artwork for {}: {error}", game.name);
+            return old;
         }
     }
 

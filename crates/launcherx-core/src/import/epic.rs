@@ -135,6 +135,9 @@ pub fn import(settings: &Settings) -> Result<ImportReport, String> {
             let info = fixes::detect(exe.parent().unwrap_or(dir), Some(dir));
             if info.detected {
                 game.online_fix = true;
+                // An Epic online-fix must not go through the Epic launcher:
+                // it needs the same direct Proton path as a local fix.
+                game.launch_mode = LaunchMode::Umu;
                 if let Some(appid) = info.app_id {
                     game.meta
                         .insert("onlinefix_app_id".into(), Value::String(appid));
@@ -357,6 +360,7 @@ fn import_legacy(dir: &Path, report: &mut ImportReport) {
             let info = fixes::detect(exe.parent().unwrap_or(&location), Some(&location));
             if info.detected {
                 game.online_fix = true;
+                game.launch_mode = LaunchMode::Umu;
                 if let Some(appid) = info.app_id {
                     game.meta
                         .insert("onlinefix_app_id".into(), Value::String(appid));

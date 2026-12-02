@@ -695,6 +695,12 @@ impl Browser {
             return;
         }
         if self.items.borrow().is_empty() {
+            // With no results the chips are the only focusable content. Do not
+            // leave focus on a hidden page: Up/Down reach the header, and Up
+            // from the header then reaches the top bar.
+            if matches!(direction, Direction::Up | Direction::Down) {
+                self.focus_header(self.header_index.get());
+            }
             return;
         }
         let cols = self.cols.get().max(1) as usize;
@@ -721,6 +727,7 @@ impl Browser {
     pub(crate) fn focus_results(&self, bp: &Rc<BigPicture>) {
         let total = self.items.borrow().len();
         if total == 0 {
+            self.focus_header(self.header_index.get());
             return;
         }
         let selected = self.selected.get().min(total - 1);
@@ -774,6 +781,7 @@ impl Browser {
             self.refresh_items(bp);
         }
         if self.items.borrow().is_empty() {
+            self.focus_header(self.header_index.get());
             return;
         }
         let index = self.selected.get();

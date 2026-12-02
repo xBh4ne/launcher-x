@@ -256,6 +256,9 @@ pub struct Ui {
     /// Modal dialogs pause playback so they stay responsive and the GPU is not
     /// busy animating covers nobody can see.
     animations_paused: Cell<u32>,
+    /// One-shot wakeup that applies the offscreen grace even when the user
+    /// stops scrolling right after a cover leaves the prefetch area.
+    retune_pending: Rc<RefCell<Option<glib::SourceId>>>,
     pub(crate) anim_cache_dir: PathBuf,
     thumbs: thumbs::ThumbPool,
     /// The Big Picture page is built on first use and then kept for re-entry.
@@ -616,6 +619,7 @@ pub fn activate(
         animations: RefCell::new(AnimScheduler::default()),
         animations_ready: Cell::new(false),
         animations_paused: Cell::new(0),
+        retune_pending: Rc::new(RefCell::new(None)),
         anim_cache_dir,
         thumbs,
         big_picture: RefCell::new(None),
@@ -630,8 +634,13 @@ pub fn activate(
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
     ui.setup_monitors();
-    if !ui.state.borrow().settings.hide_setup_guide {
+    // When the app starts directly in Big Picture, the desktop tiles are not
+    // built until the user leaves it. This keeps startup and memory focused on
+    // the visible interface; the desktop is rebuilt on exit.
+    let start_in_bp = open_big_picture || ui.state.borrow().settings.big_picture_auto_start;
+    if !ui.state.borrow().settings.hide_setup_guide && !start_in_bp {
         // Wait for the window to paint, then explain what the system needs.
+        // A console-first start must not get a desktop modal on top of it.
         let ui_guide = ui.clone();
         glib::timeout_add_local_once(Duration::from_millis(450), move || {
             crate::setup_guide::show(ui_guide.clone());
@@ -640,10 +649,6 @@ pub fn activate(
     for warning in warnings {
         ui.toast(&warning);
     }
-    // When the app starts directly in Big Picture, the desktop tiles are not
-    // built until the user leaves it. This keeps startup and memory focused on
-    // the visible interface; the desktop is rebuilt on exit.
-    let start_in_bp = open_big_picture || ui.state.borrow().settings.big_picture_auto_start;
     ui.defer_desktop.set(start_in_bp);
     if !start_in_bp {
         ui.rebuild();
@@ -1385,6 +1390,11 @@ impl Ui {
         if renamed {
             self.content_generation
                 .set(self.content_generation.get() + 1);
+            // The desktop order uses the name as its last key. Move the tile
+            // now instead of waiting for the next filter or scan to rebuild.
+            if !self.defer_desktop.get() {
+                self.rebuild();
+            }
         }
         // Big Picture uses the same library: refresh the one affected card and
         // its backdrop, never the whole interface.
@@ -1757,6 +1767,21 @@ impl Ui {
             self.restore_static(&key);
             // Queue it again so it resumes as soon as it is visible.
             self.requeue_animation(&key);
+        }
+        // The grace is a timer, not a scroll event: without this one-shot the
+        // last retune happens before the grace elapses and an animation that
+        // left the viewport keeps streaming until the user scrolls again.
+        let waiting = !self.animations.borrow().away_since.is_empty();
+        if waiting && self.retune_pending.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            let pending = self.retune_pending.clone();
+            let id = glib::timeout_add_local_once(OFFSCREEN_GRACE, move || {
+                *pending.borrow_mut() = None;
+                if let Some(ui) = weak.upgrade() {
+                    ui.retune_animations();
+                }
+            });
+            *self.retune_pending.borrow_mut() = Some(id);
         }
         self.pump_animations();
     }
@@ -2253,11 +2278,17 @@ impl Ui {
                     }
                 }
             }
-            let mode = game.launch_mode;
             let root = game
                 .meta_path(meta::STEAM_INSTALL_DIR)
                 .or_else(|| game.location())
                 .map(|path| ProcessRoot::new(&path));
+            // The plan can override a stored store mode when an online-fix is
+            // detected, so session tracking must use the plan's real mode.
+            let built = LaunchPlan::build(&game, &settings, &dirs);
+            let mode = built
+                .as_ref()
+                .map(|plan| plan.mode)
+                .unwrap_or(game.launch_mode);
             let marker = match mode {
                 LaunchMode::Steam => game
                     .app_id
@@ -2271,8 +2302,7 @@ impl Ui {
             };
             let store_launch = matches!(mode, LaunchMode::Steam | LaunchMode::Epic);
             let direct = mode == LaunchMode::Native;
-            let result =
-                LaunchPlan::build(&game, &settings, &dirs).and_then(|plan| plan.spawn(&dirs));
+            let result = built.and_then(|plan| plan.spawn(&dirs));
             let (error, pid) = match result {
                 Ok((pid, child)) => {
                     tracing::info!("started {name} (pid {pid})");
@@ -2610,9 +2640,11 @@ impl Ui {
                         tracked.status = GameStatus::Error;
                     }
                     self.set_tile_status(&game_id, GameStatus::Error);
-                    if let Some(bp) = self.big_picture()
-                        && bp.is_active()
-                    {
+                    // No session monitor was started for a failed spawn, so
+                    // nothing else would ever clear this entry. The tile keeps
+                    // its error state; only the "running" flag must go.
+                    self.state.borrow_mut().running.remove(&game_id);
+                    if let Some(bp) = self.big_picture() {
                         bp.launch_failed(&game_id);
                     }
                     return;
@@ -2630,10 +2662,13 @@ impl Ui {
                     Lang::It => format!("Avvio di {name}"),
                     Lang::En => format!("Launching {name}"),
                 };
-                if let Some(bp) = self.big_picture()
-                    && bp.is_active()
-                {
+                if let Some(bp) = self.big_picture() {
+                    // Session tracking is independent of visibility: the pid
+                    // is needed to cancel after re-entering Big Picture.
                     bp.launch_spawned(&game_id, pid);
+                    if !bp.is_active() {
+                        self.toast(&message);
+                    }
                 } else {
                     self.toast(&message);
                 }
@@ -2865,6 +2900,7 @@ impl Ui {
         let missing_ids: Vec<String> = summary.missing.iter().map(|(id, _)| id.clone()).collect();
         dialog.connect_response(None, move |dialog, response| {
             dialog.close();
+            ui.resume_animations();
             if response != "retry" {
                 return;
             }
@@ -2877,6 +2913,7 @@ impl Ui {
             };
             ui.start_cover_download(games, true, false, false);
         });
+        self.pause_animations();
         dialog.present(Some(&self.window));
     }
 
@@ -2886,22 +2923,25 @@ impl Ui {
             .title("Select a folder containing games")
             .modal(true)
             .build();
+        let parent = ui.window.clone();
         dialog.select_folder(
-            None::<&gtk::Window>,
+            Some(&parent),
             gio::Cancellable::NONE,
             move |result| match result {
                 Ok(file) => {
                     if let Some(path) = file.path() {
                         let mut state = ui.state.borrow_mut();
-                        if state.settings.add_local_dir(&path)
-                            && let Err(error) = settings::save_settings(
-                                &state.dirs.settings_file(),
-                                &state.settings,
-                            )
+                        // Adding a folder is an explicit request to import it,
+                        // even if local sources were switched off before.
+                        state.settings.scan_local = true;
+                        state.settings.add_local_dir(&path);
+                        if let Err(error) =
+                            settings::save_settings(&state.dirs.settings_file(), &state.settings)
                         {
                             tracing::error!("could not save settings: {error}");
                         }
                         drop(state);
+                        ui.refresh_categories();
                         ui.setup_monitors();
                         ui.start_scan();
                     }

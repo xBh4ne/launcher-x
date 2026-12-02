@@ -40,9 +40,15 @@ fn cover_refresh_due(name_changed: bool, search_changed: bool, independent_searc
 }
 
 /// A preferences row with a visible description and an editable value.
-fn described_entry(title: &str, description: &str, text: &str) -> (adw::ActionRow, gtk::Entry) {
+fn described_entry(
+    title: &str,
+    description: &str,
+    text: &str,
+    placeholder: &str,
+) -> (adw::ActionRow, gtk::Entry) {
     let entry = gtk::Entry::builder()
         .text(text)
+        .placeholder_text(placeholder)
         .hexpand(true)
         .width_request(260)
         .valign(gtk::Align::Center)
@@ -57,9 +63,10 @@ fn described_entry(title: &str, description: &str, text: &str) -> (adw::ActionRo
 
 /// A preferences row with an editable value and no description: used where the
 /// title already says everything.
-fn plain_entry(title: &str, text: &str) -> (adw::ActionRow, gtk::Entry) {
+fn plain_entry(title: &str, text: &str, placeholder: &str) -> (adw::ActionRow, gtk::Entry) {
     let entry = gtk::Entry::builder()
         .text(text)
+        .placeholder_text(placeholder)
         .hexpand(true)
         .width_request(260)
         .valign(gtk::Align::Center)
@@ -95,20 +102,17 @@ fn path_button(label: &str) -> gtk::Button {
 fn file_chooser(ui: Rc<Ui>, title: &str, folder: bool, callback: impl Fn(PathBuf) + 'static) {
     let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
     let callback = Rc::new(callback);
+    let parent = ui.window.clone();
     if folder {
-        dialog.select_folder(
-            None::<&gtk::Window>,
-            gio::Cancellable::NONE,
-            move |result| {
-                if let Ok(file) = result
-                    && let Some(path) = file.path()
-                {
-                    callback(path);
-                }
-            },
-        );
+        dialog.select_folder(Some(&parent), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result
+                && let Some(path) = file.path()
+            {
+                callback(path);
+            }
+        });
     } else {
-        dialog.open(Some(&ui.window), gio::Cancellable::NONE, move |result| {
+        dialog.open(Some(&parent), gio::Cancellable::NONE, move |result| {
             if let Ok(file) = result
                 && let Some(path) = file.path()
             {
@@ -339,7 +343,6 @@ type EditorSave = Rc<dyn Fn()>;
 
 pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let started = std::time::Instant::now();
-    ui.pause_animations();
     let state = ui.state.borrow();
     let Some(game) = state.library.game(game_id).cloned() else {
         return;
@@ -348,6 +351,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let dirs = state.dirs.clone();
     let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
+    ui.pause_animations();
 
     let dialog = adw::PreferencesDialog::builder()
         .title(game.name.as_str())
@@ -360,7 +364,11 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
         .build();
-    let (name_row, name_entry) = plain_entry(i18n::tr(lang, "name"), &game.name);
+    let (name_row, name_entry) = plain_entry(
+        i18n::tr(lang, "name"),
+        &game.name,
+        i18n::tr(lang, "placeholder_name"),
+    );
     general.add(&name_row);
 
     let exe_value = Rc::new(RefCell::new(game.executable.clone()));
@@ -400,7 +408,11 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     });
     general.add(&exe_row);
 
-    let (args_row, args_entry) = plain_entry(i18n::tr(lang, "arguments"), &game.arguments);
+    let (args_row, args_entry) = plain_entry(
+        i18n::tr(lang, "arguments"),
+        &game.arguments,
+        i18n::tr(lang, "placeholder_arguments"),
+    );
     general.add(&args_row);
 
     let modes = [
@@ -583,6 +595,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let (game_verbs_row, game_verbs_entry) = plain_entry(
             i18n::tr(lang, "winetricks_game_verbs"),
             game.winetricks_verbs.as_deref().unwrap_or(""),
+            i18n::tr(lang, "placeholder_verbs"),
         );
         let preset_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> =
             Rc::new(RefCell::new(None));
@@ -1054,7 +1067,6 @@ pub fn open_cover_picker(
     cover_row: Option<glib::WeakRef<adw::ActionRow>>,
 ) {
     let started = std::time::Instant::now();
-    ui.pause_animations();
     let (game, dirs, lang) = {
         let state = ui.state.borrow();
         let Some(game) = state.library.game(game_id).cloned() else {
@@ -1077,6 +1089,7 @@ pub fn open_cover_picker(
         ui.toast(i18n::tr(lang, "cover_no_providers"));
         return;
     }
+    ui.pause_animations();
 
     let dialog = adw::Dialog::builder()
         .title(i18n::tr(lang, "choose_a_cover"))
@@ -1299,7 +1312,10 @@ pub fn open_cover_picker(
                             240,
                             0,
                             animated::next_token(),
-                            ui_for_cards.anim_cache_dir.clone(),
+                            // Previews use their own cache directory: the
+                            // decoding prune keeps only the current size and
+                            // would otherwise wipe the grid's tile-sized cache.
+                            ui_for_cards.anim_cache_dir.join("picker"),
                         );
                     }
                 }
@@ -1786,6 +1802,7 @@ pub fn open_settings(ui: Rc<Ui>) {
         i18n::tr(lang, "global_env"),
         i18n::tr(lang, "global_env_desc"),
         &settings::env_to_text(&settings.global_env),
+        i18n::tr(lang, "placeholder_env"),
     );
     {
         let ui = ui.clone();
@@ -1810,36 +1827,56 @@ pub fn open_settings(ui: Rc<Ui>) {
         .tooltip_text(i18n::tr(lang, "add_folder"))
         .build();
     library_group.set_header_suffix(Some(&add_folder));
+    let local_source_switch: Rc<RefCell<Option<glib::WeakRef<adw::SwitchRow>>>> =
+        Rc::new(RefCell::new(None));
     let ui_add = ui.clone();
     let library_group_weak = library_group.downgrade();
+    let local_switch_for_add = local_source_switch.clone();
     add_folder.connect_clicked(move |_| {
         let ui = ui_add.clone();
         let Some(group) = library_group_weak.upgrade() else {
             return;
         };
+        let local_switch_for_add = local_switch_for_add.clone();
         let dialog = gtk::FileDialog::builder()
             .title("Select a folder containing games")
             .modal(true)
             .build();
-        dialog.select_folder(
-            None::<&gtk::Window>,
-            gio::Cancellable::NONE,
-            move |result| {
-                if let Ok(file) = result
-                    && let Some(path) = file.path()
-                {
-                    let mut state = ui.state.borrow_mut();
-                    if state.settings.add_local_dir(&path) {
-                        persist(&ui);
+        let parent = ui.window.clone();
+        dialog.select_folder(Some(&parent), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result
+                && let Some(path) = file.path()
+            {
+                let mut state = ui.state.borrow_mut();
+                // Adding a folder is an explicit request to import local
+                // games, even when the source switch was off before.
+                state.settings.scan_local = true;
+                state.settings.add_local_dir(&path);
+                let paths = state.settings.local_library_dirs.clone();
+                drop(state);
+                persist(&ui);
+                rebuild_folder_rows(&group, &paths, ui.clone());
+                ui.setup_monitors();
+                // Keep the visible switch in sync. Enabling it runs the normal
+                // handler, which also scans; otherwise scan here.
+                let switch = local_switch_for_add
+                    .borrow()
+                    .as_ref()
+                    .and_then(|weak| weak.upgrade());
+                let activated = switch.as_ref().is_some_and(|switch| {
+                    if switch.is_active() {
+                        false
+                    } else {
+                        switch.set_active(true);
+                        true
                     }
-                    let paths = state.settings.local_library_dirs.clone();
-                    drop(state);
-                    rebuild_folder_rows(&group, &paths, ui.clone());
-                    ui.setup_monitors();
+                });
+                if !activated {
+                    ui.refresh_categories();
                     ui.start_scan();
                 }
-            },
-        );
+            }
+        });
     });
     let folders = settings.local_library_dirs.clone();
     rebuild_folder_rows(&library_group, &folders, ui.clone());
@@ -1866,19 +1903,16 @@ pub fn open_settings(ui: Rc<Ui>) {
             .title("Select the parent folder for local game prefixes")
             .modal(true)
             .build();
-        dialog.select_folder(
-            None::<&gtk::Window>,
-            gio::Cancellable::NONE,
-            move |result| {
-                if let Ok(file) = result
-                    && let Some(path) = file.path()
-                {
-                    ui.state.borrow_mut().settings.local_prefix_dir = Some(path.clone());
-                    row.set_subtitle(&path.display().to_string());
-                    persist(&ui);
-                }
-            },
-        );
+        let parent = ui.window.clone();
+        dialog.select_folder(Some(&parent), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result
+                && let Some(path) = file.path()
+            {
+                ui.state.borrow_mut().settings.local_prefix_dir = Some(path.clone());
+                row.set_subtitle(&path.display().to_string());
+                persist(&ui);
+            }
+        });
     });
     let prefix_row_weak = prefix_row.downgrade();
     let ui_reset = ui.clone();
@@ -1910,15 +1944,16 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     components_group.add(&auto_winetricks);
 
-    let verbs_row = adw::EntryRow::builder()
-        .title(i18n::tr(lang, "winetricks_verbs"))
-        .text(&settings.winetricks_verbs)
-        .build();
-    verbs_row.set_tooltip_text(Some(i18n::tr(lang, "winetricks_verbs_sub")));
+    let (verbs_row, verbs_entry) = plain_entry(
+        i18n::tr(lang, "winetricks_verbs"),
+        &settings.winetricks_verbs,
+        i18n::tr(lang, "placeholder_verbs"),
+    );
+    verbs_entry.set_tooltip_text(Some(i18n::tr(lang, "winetricks_verbs_sub")));
     {
         let ui = ui.clone();
-        verbs_row.connect_changed(move |row| {
-            ui.state.borrow_mut().settings.winetricks_verbs = row.text().to_string();
+        verbs_entry.connect_changed(move |entry| {
+            ui.state.borrow_mut().settings.winetricks_verbs = entry.text().to_string();
             persist(&ui);
         });
     }
@@ -1943,19 +1978,28 @@ pub fn open_settings(ui: Rc<Ui>) {
             .title(title)
             .active(active)
             .build();
+        if key == 2 {
+            *local_source_switch.borrow_mut() = Some(switch.downgrade());
+        }
         let ui = ui.clone();
         switch.connect_active_notify(move |row| {
+            let active = row.is_active();
             {
                 let mut state = ui.state.borrow_mut();
                 match key {
-                    0 => state.settings.scan_steam = row.is_active(),
-                    1 => state.settings.scan_epic = row.is_active(),
-                    _ => state.settings.scan_local = row.is_active(),
+                    0 => state.settings.scan_steam = active,
+                    1 => state.settings.scan_epic = active,
+                    _ => state.settings.scan_local = active,
                 }
             }
             persist(&ui);
             // Selecting the row rebuilds the grid with the surviving filter.
             ui.refresh_categories();
+            // A source that was just enabled should appear without asking the
+            // user to press reload as well.
+            if active {
+                ui.start_scan();
+            }
         });
         sources.add(&switch);
     }
@@ -2196,6 +2240,9 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
             }
             ui.setup_monitors();
             ui.rebuild();
+            // Pruning can remove a local game whose folder disappeared: its
+            // generated desktop entry must go too.
+            ui.sync_desktop_entries();
         });
         group.add(&row);
     }
@@ -2249,7 +2296,15 @@ fn provider_entry(
     field: ProviderField,
     ui: &Rc<Ui>,
 ) {
-    let (row, entry) = described_entry(title, description, value);
+    let lang = ui.lang();
+    let placeholder = match field {
+        ProviderField::ApiKey => i18n::tr(lang, "placeholder_api_key"),
+        ProviderField::ClientId => i18n::tr(lang, "placeholder_client_id"),
+        ProviderField::ClientSecret => i18n::tr(lang, "placeholder_client_secret"),
+        ProviderField::Username => i18n::tr(lang, "placeholder_username"),
+        ProviderField::Password => i18n::tr(lang, "placeholder_password"),
+    };
+    let (row, entry) = described_entry(title, description, value, placeholder);
     if matches!(
         field,
         ProviderField::ApiKey | ProviderField::ClientSecret | ProviderField::Password

@@ -69,8 +69,6 @@ const JUNK_EXE_PREFIXES: &[&str] = &[
     "ffmpeg",
     "python",
     "pythonw",
-    "steam",
-    "steamwebhelper",
 ];
 
 /// Maximum entries inspected per game. The walk visits files in each directory
@@ -88,6 +86,8 @@ const JUNK_EXE_NAMES: &[&str] = &[
     "update",
     "crashreport",
     "crashhandler",
+    "steam",
+    "steamwebhelper",
     "helper",
     "benchmark",
     "editor",
@@ -453,6 +453,16 @@ fn score(path: &Path, size: u64, depth: usize, folder_name: &str, kind: Executab
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steamworld_titles_are_not_steam_tools() {
+        assert!(!is_junk_executable(Path::new("/games/SteamWorld Dig.exe")));
+        assert!(!is_junk_executable(Path::new(
+            "/games/SteamWorld Heist.exe"
+        )));
+        assert!(is_junk_executable(Path::new("/games/steam.exe")));
+        assert!(is_junk_executable(Path::new("/games/steamwebhelper.exe")));
+    }
 
     #[test]
     fn finds_main_exe_and_skips_redist() {

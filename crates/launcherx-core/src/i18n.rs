@@ -160,6 +160,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Name",
             It => "Nome",
         },
+        "placeholder_name" => match lang {
+            En => "e.g. Game name",
+            It => "es. Nome del gioco",
+        },
         "name_desc" => match lang {
             En => {
                 "Title shown in the library. Local games start from the folder name; if the folder is generic a readable executable name is used. Changing it never renames files."
@@ -231,6 +235,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "arguments" => match lang {
             En => "Arguments",
             It => "Argomenti",
+        },
+        "placeholder_arguments" => match lang {
+            En => "e.g. -windowed -novid",
+            It => "es. -windowed -novid",
         },
         "working_directory" => match lang {
             En => "Working directory",
@@ -604,6 +612,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
                 "Variabili applicate a ogni avvio, nel formato CHIAVE=valore. Esempio: MANGOHUD=1"
             }
         },
+        "placeholder_env" => match lang {
+            En => "e.g. MANGOHUD=1",
+            It => "es. MANGOHUD=1",
+        },
         "game_folders" => match lang {
             En => "Game folders",
             It => "Cartelle dei giochi",
@@ -651,6 +663,30 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "winetricks_verbs" => match lang {
             En => "winetricks verbs",
             It => "Verbi winetricks",
+        },
+        "placeholder_verbs" => match lang {
+            En => "e.g. vcrun2022 d3dx9 d3dcompiler_47",
+            It => "es. vcrun2022 d3dx9 d3dcompiler_47",
+        },
+        "placeholder_api_key" => match lang {
+            En => "e.g. paste your API key",
+            It => "es. incolla qui la chiave API",
+        },
+        "placeholder_client_id" => match lang {
+            En => "e.g. client ID",
+            It => "es. ID client",
+        },
+        "placeholder_client_secret" => match lang {
+            En => "e.g. client secret",
+            It => "es. secret client",
+        },
+        "placeholder_username" => match lang {
+            En => "e.g. username",
+            It => "es. nome utente",
+        },
+        "placeholder_password" => match lang {
+            En => "e.g. password",
+            It => "es. password",
         },
         "winetricks_verbs_sub" => match lang {
             En => {

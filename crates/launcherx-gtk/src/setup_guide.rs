@@ -85,6 +85,9 @@ fn family_label(family: Family) -> &'static str {
 
 pub(crate) fn show(ui: Rc<Ui>) {
     let lang = ui.lang();
+    // The guide can stay open while the user installs packages: do not keep
+    // decoding animated covers behind it.
+    ui.pause_animations();
     let distro = detect();
     let window = adw::Window::builder()
         .transient_for(&ui.window)
@@ -226,6 +229,7 @@ pub(crate) fn show(ui: Rc<Ui>) {
         window.connect_close_request(move |_| {
             ui.state.borrow_mut().settings.hide_setup_guide = hide.is_active();
             ui.schedule_save_settings();
+            ui.resume_animations();
             glib::Propagation::Proceed
         });
     }

@@ -311,6 +311,11 @@ fn merge_imported(existing: &mut Game, mut new_game: Game) {
     if !fix_locked {
         if new_game.online_fix {
             existing.online_fix = true;
+        } else if new_game.executable.is_some() {
+            // A fresh scan that found an executable but no fix means the fix
+            // files were removed. Do not keep applying native-only D3D
+            // overrides to a normal game.
+            existing.online_fix = false;
         }
         if existing.app_id.is_none() {
             existing.app_id = new_game.app_id.clone();

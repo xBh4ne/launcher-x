@@ -269,6 +269,9 @@ pub(crate) struct BigPicture {
     session_hidden: Cell<bool>,
     session_store: Cell<bool>,
     session_pid: Cell<Option<u32>>,
+    /// B/Esc during winetricks or another pre-spawn step: kill the process as
+    /// soon as it exists instead of ignoring the request.
+    session_cancel_requested: Cell<bool>,
     session_started: Cell<Option<Instant>>,
     session_tick: RefCell<Option<glib::SourceId>>,
     session_token: Cell<u64>,
@@ -276,6 +279,9 @@ pub(crate) struct BigPicture {
     pub(crate) active: Cell<bool>,
     pub(crate) screen: Cell<Screen>,
     previous: Cell<Screen>,
+    /// Screen that opened the current Detail page. Settings opened from Detail
+    /// must not overwrite it, so Back still reaches Home/Library.
+    detail_origin: Cell<Screen>,
     size: Cell<BpSize>,
     lang: Cell<Lang>,
     seen_generation: Cell<u64>,
@@ -600,12 +606,14 @@ impl BigPicture {
             session_hidden: Cell::new(false),
             session_store: Cell::new(false),
             session_pid: Cell::new(None),
+            session_cancel_requested: Cell::new(false),
             session_started: Cell::new(None),
             session_tick: RefCell::new(None),
             session_token: Cell::new(0),
             active: Cell::new(false),
             screen: Cell::new(Screen::Home),
             previous: Cell::new(Screen::Home),
+            detail_origin: Cell::new(Screen::Home),
             size: Cell::new(size),
             lang: Cell::new(lang),
             seen_generation: Cell::new(ui.content_generation.get()),
@@ -869,6 +877,7 @@ impl BigPicture {
         self.session_hidden.set(false);
         self.session_store.set(store);
         self.session_pid.set(None);
+        self.session_cancel_requested.set(false);
         self.session_started.set(Some(Instant::now()));
         let token = self.session_token.get() + 1;
         self.session_token.set(token);
@@ -883,6 +892,14 @@ impl BigPicture {
             return;
         }
         self.session_pid.set(pid);
+        if self.session_cancel_requested.replace(false) {
+            if let Some(pid) = pid {
+                kill_process_group(pid);
+                self.ui.cancel_game_session(game_id);
+            }
+            self.clear_session();
+            self.reset_play_labels();
+        }
     }
 
     pub(crate) fn launch_failed(self: &Rc<Self>, game_id: &str) {
@@ -942,6 +959,10 @@ impl BigPicture {
         // overlay and let the store client finish its work.
         if !self.session_store.get() {
             let Some(pid) = self.session_pid.get() else {
+                // The launch thread is still preparing (winetricks, ensure
+                // Steam). Kill the process as soon as launch_spawned reports
+                // its pid instead of ignoring the request.
+                self.session_cancel_requested.set(true);
                 return;
             };
             kill_process_group(pid);
@@ -1122,6 +1143,7 @@ impl BigPicture {
         self.session_hidden.set(false);
         self.session_store.set(false);
         self.session_pid.set(None);
+        self.session_cancel_requested.set(false);
         self.session_started.set(None);
     }
 
@@ -1129,12 +1151,19 @@ impl BigPicture {
         let ui = self.ui.clone();
         self.was_fullscreen.set(ui.window.is_fullscreen());
         self.was_maximized.set(ui.window.is_maximized());
-        self.restore_size
-            .set((ui.window.width().max(1), ui.window.height().max(1)));
+        // With --big-picture/Auto-start the window is not allocated yet, so
+        // width/height are zero. Keep the default instead of restoring 1x1.
+        let (width, height) = (ui.window.width(), ui.window.height());
+        if width > 1 && height > 1 {
+            self.restore_size.set((width, height));
+        }
         let style = adw::StyleManager::default();
         self.color_scheme_before.set(style.color_scheme());
         style.set_color_scheme(adw::ColorScheme::ForceDark);
         self.active.set(true);
+        // The pad reader runs while the desktop is visible too. Drop any
+        // queued presses so re-entering does not activate random controls.
+        self.gamepads.drain();
         self.ui.defer_desktop.set(true);
         self.seen_generation.set(ui.content_generation.get());
         self.lang.set(ui.lang());
@@ -1168,6 +1197,15 @@ impl BigPicture {
     fn deactivate(self: &Rc<Self>) {
         if !self.active.replace(false) {
             return;
+        }
+        // Ctrl+B can leave Big Picture while the global search overlay is
+        // open. Tear it down, otherwise it stays latched over the desktop and
+        // re-entry starts with an insensitive content layer.
+        if self.search_open.get() {
+            self.search.hide();
+            self.search_open.set(false);
+            self.search_return.borrow_mut().take();
+            self.topbar_return.set(None);
         }
         self.stop_ticks();
         self.held.borrow_mut().clear();
@@ -1550,6 +1588,13 @@ impl BigPicture {
         if self.screen.get() == Screen::Detail
             && let Some(saved) = self.search_return.borrow_mut().take()
         {
+            // Restore the opener screen underneath the overlay. Leaving the
+            // stack on Detail made closing the restored search reveal a page
+            // with no active nav section.
+            let origin = self.detail_origin.get();
+            if origin != Screen::Detail {
+                self.show_screen(origin);
+            }
             self.search.restore(&saved);
             self.search_open.set(true);
             return;
@@ -1565,14 +1610,21 @@ impl BigPicture {
         match self.screen.get() {
             Screen::Home => self.deactivate(),
             Screen::Library => self.show_screen(Screen::Home),
-            Screen::Search | Screen::Settings | Screen::Detail => {
+            Screen::Settings | Screen::Search => {
                 let previous = self.previous.get();
-                if previous == self.screen.get() {
+                if previous == Screen::Detail {
+                    // Settings opened from a game: go back to that game.
+                    match self.detail.current_id() {
+                        Some(id) => self.open_detail(&id),
+                        None => self.show_screen(Screen::Home),
+                    }
+                } else if previous == self.screen.get() {
                     self.show_screen(Screen::Home);
                 } else {
                     self.show_screen(previous);
                 }
             }
+            Screen::Detail => self.show_screen(self.detail_origin.get()),
         }
     }
 
@@ -1604,6 +1656,7 @@ impl BigPicture {
         self.search_return.borrow_mut().take();
         self.search_open.set(true);
         self.search.show();
+        self.update_nav();
     }
 
     fn close_search(self: &Rc<Self>) {
@@ -1613,6 +1666,8 @@ impl BigPicture {
         self.search.hide();
         self.search_open.set(false);
         self.search_return.borrow_mut().take();
+        self.topbar_return.set(None);
+        self.update_nav();
         self.focus_topbar(2);
     }
 
@@ -1622,6 +1677,7 @@ impl BigPicture {
         *self.search_return.borrow_mut() = Some(self.search.snapshot());
         self.search.hide();
         self.search_open.set(false);
+        self.topbar_return.set(None);
         self.open_detail(game_id);
     }
 
@@ -1639,7 +1695,15 @@ impl BigPicture {
         if self.ui.state.borrow().library.game(game_id).is_none() {
             return;
         }
+        // A game opened from search (or before the Home background settled)
+        // never passed through card_focused, so request its hero/logo here.
+        self.ensure_artwork(game_id);
         if self.screen.get() != Screen::Detail {
+            // Entering Detail from Settings is a return trip: keep the screen
+            // that originally opened the game.
+            if self.screen.get() != Screen::Settings {
+                self.detail_origin.set(self.screen.get());
+            }
             self.previous.set(self.screen.get());
         }
         self.focus_zone.set(FocusZone::Content);
@@ -1679,6 +1743,12 @@ impl BigPicture {
     fn show_screen(self: &Rc<Self>, screen: Screen) {
         if screen == Screen::Detail {
             return;
+        }
+        // A search snapshot only belongs to the detail page it was opened
+        // from. Leaving that page any other way (Home, Library, Settings)
+        // must not make a later Back reopen an old search.
+        if self.screen.get() == Screen::Detail {
+            self.search_return.borrow_mut().take();
         }
         // A new screen always starts in its content; the top bar is only
         // entered explicitly with Up from the first content row.
@@ -1911,7 +1981,7 @@ impl BigPicture {
         let screen = self.screen.get();
         self.topbar.home.set_active(screen == Screen::Home);
         self.topbar.library.set_active(screen == Screen::Library);
-        self.topbar.search.set_active(screen == Screen::Search);
+        self.topbar.search.set_active(self.search_open.get());
         self.topbar.settings.set_active(screen == Screen::Settings);
     }
 
@@ -1932,10 +2002,18 @@ impl BigPicture {
         self.home.mark_dirty();
         if self.screen.get() == Screen::Home {
             self.home.ensure_built(self);
-            self.home.focus_selected(self);
+            if !self.search_open.get() {
+                self.home.focus_selected(self);
+            }
         }
         if self.screen.get().browser_mode().is_some() {
             self.browser.refresh_items(self);
+            // refresh_items unbinds and rebuilds every card. If the content
+            // had focus, put it back on the selected card so the controller
+            // does not look dead after a scan or library change.
+            if self.focus_zone.get() == FocusZone::Content && !self.search_open.get() {
+                self.browser.focus_selected(self);
+            }
         } else {
             self.browser.mark_dirty();
         }
@@ -1999,6 +2077,9 @@ impl BigPicture {
         // The Detail cover is capped by the viewport height, which can change
         // independently of the width-based metrics below.
         self.detail.layout_changed(self);
+        if self.screen.get() == Screen::Settings {
+            self.settings.layout_changed(self);
+        }
         let size = BpSize::compute(width, self.ui.window.height());
         self.last_width.set(width);
         // One content axis for the top bar, Home, Library, Detail and Settings.
@@ -2176,12 +2257,14 @@ impl BigPicture {
             dynamic && matches!(self.screen.get(), Screen::Library | Screen::Search);
         let cached = self.palette_cache.borrow().get(game_id).copied();
         if let Some(palette) = cached {
+            // A cached palette is complete (surface/primary containers
+            // included). Re-requesting it on every hover decoded the cover
+            // again and discarded the previous in-flight result.
             self.queue_palette(palette);
-        }
-        if self.colors_game.borrow().as_deref() == Some(game_id) && !needs_gradient {
+            *self.colors_game.borrow_mut() = Some(game_id.to_string());
             return;
         }
-        if cached.is_some() && !needs_gradient {
+        if self.colors_game.borrow().as_deref() == Some(game_id) && !needs_gradient {
             return;
         }
         let Some(game) = self.ui.state.borrow().library.game(game_id).cloned() else {
