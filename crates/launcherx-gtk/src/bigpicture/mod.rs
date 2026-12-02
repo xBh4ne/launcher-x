@@ -190,9 +190,8 @@ enum FocusZone {
 
 pub(crate) struct BigPicture {
     pub(crate) ui: Rc<Ui>,
-    /// Page placed in the window stack. Wrapping the interface in a toast
-    /// overlay lets notifications stay visible in both presentation modes.
-    pub(crate) page: adw::ToastOverlay,
+    /// Page placed in the window stack.
+    pub(crate) page: gtk::Overlay,
     pub(crate) root: gtk::Overlay,
     content: gtk::Box,
     stack: gtk::Stack,
@@ -487,13 +486,12 @@ impl BigPicture {
         root.add_overlay(&content);
         root.add_overlay(&search.root);
         root.add_css_class("bp-root");
-        let page = adw::ToastOverlay::new();
-        page.set_child(Some(&root));
+        let page = root.clone();
         install_css();
-        apply_tier(&root, size.tier);
+        apply_tier(&page, size.tier);
         let reduce = ui.state.borrow().settings.big_picture_reduce_motion;
         if reduce {
-            root.add_css_class("bp-reduce-motion");
+            page.add_css_class("bp-reduce-motion");
         }
         apply_margins(
             &content,
@@ -849,10 +847,6 @@ impl BigPicture {
         self.active.get()
     }
 
-    pub(crate) fn toast(&self, message: &str) {
-        self.page.add_toast(adw::Toast::new(message));
-    }
-
     /// Replaces the text under the launch overlay spinner, for long preparation
     /// steps such as installing winetricks components.
     pub(crate) fn launch_status(self: &Rc<Self>, game_id: &str, message: &str) {
@@ -1127,7 +1121,10 @@ impl BigPicture {
             self.restore_window();
         }
         self.reset_play_labels();
-        self.toast(i18n::tr(self.lang.get(), "bp_launch_slow"));
+        self.ui.status_service.notify(
+            crate::status::StatusLevel::Error,
+            i18n::tr(self.lang.get(), "bp_launch_slow"),
+        );
         match self.screen.get() {
             Screen::Home => self.home.focus_selected(self),
             Screen::Detail => self.detail.show(self, &game_id),
@@ -1161,6 +1158,9 @@ impl BigPicture {
         self.color_scheme_before.set(style.color_scheme());
         style.set_color_scheme(adw::ColorScheme::ForceDark);
         self.active.set(true);
+        // Cancel a pending desktop status expiry timer: Big Picture has no
+        // status bar and must not keep a hidden UI wakeup alive.
+        self.ui.refresh_status();
         // The pad reader runs while the desktop is visible too. Drop any
         // queued presses so re-entering does not activate random controls.
         self.gamepads.drain();
@@ -1250,6 +1250,8 @@ impl BigPicture {
         // visible. Populate it on the next frame, once the desktop page has
         // painted, instead of blocking the fullscreen transition.
         self.ui.defer_desktop.set(false);
+        // Paint whatever the desktop status model accumulated while hidden.
+        self.ui.refresh_status();
         let ui = self.ui.clone();
         glib::timeout_add_local_once(Duration::from_millis(16), move || {
             ui.rebuild();

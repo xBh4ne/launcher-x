@@ -26,23 +26,11 @@ pub struct CoverFrame {
     pub bytes: glib::Bytes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoverPhase {
-    Searching,
-    Downloading,
-}
-
 /// Live state of a cover update, sent after every meaningful step.
 #[derive(Debug, Clone)]
 pub struct CoverProgress {
     pub done: usize,
     pub total: usize,
-    pub found: usize,
-    pub not_found: usize,
-    pub errors: usize,
-    pub current_game: Option<String>,
-    pub current_provider: Option<String>,
-    pub phase: CoverPhase,
 }
 
 /// Final report of a cover update.
@@ -74,6 +62,8 @@ pub enum CoverTarget {
 pub enum Job {
     /// Library scan finished.
     Scanned(ImportReport),
+    /// One enabled import source finished (source-based progress).
+    ScanProgress { done: usize, total: usize },
     /// An animated cover frame was decoded in a worker thread.
     CoverFrame(CoverFrame),
     /// A frame worker finished preparing its frames and started playback.
@@ -131,8 +121,8 @@ pub enum Job {
     },
     /// Background game-session monitor transition.
     GameSession(SessionEvent),
-    /// A generic message to show as a toast (from background workers).
-    Message(String),
+    /// One-line desktop status event from any thread.
+    Status(crate::status::StatusEvent),
     /// Progress text for a launch that is still preparing (component install).
     LaunchStatus { game_id: String, message: String },
 }

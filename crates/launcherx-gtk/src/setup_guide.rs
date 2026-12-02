@@ -167,10 +167,8 @@ pub(crate) fn show(ui: Rc<Ui>) {
             .build();
         let window_copy = window.clone();
         let command_copy = command.to_string();
-        let ui_copy = ui.clone();
         copy.connect_clicked(move |_| {
             window_copy.clipboard().set_text(&command_copy);
-            ui_copy.toast(i18n::tr(lang, "setup_copied"));
         });
         row.append(&text);
         row.append(&copy);

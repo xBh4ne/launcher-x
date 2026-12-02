@@ -15,6 +15,7 @@ mod game_session;
 mod gamepad;
 mod jobs;
 mod setup_guide;
+mod status;
 mod thumbs;
 mod wakeup;
 mod widgets;

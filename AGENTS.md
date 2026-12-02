@@ -153,6 +153,16 @@ accounts, no logins, no game installation/update management.
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
+- The desktop has one reserved 28 px status line at the bottom of the window
+  (full width, one line, no spinner or progress bar). Toast overlays no longer
+  exist. Workers send status events through the job channel; `status.rs` owns
+  priorities (error > active > completion), 4 s/8 s expiry, a `+N` counter for
+  concurrent tasks, 120 ms progress coalescing and a 5 min stale-task timeout.
+  A task handle is RAII: dropping it cancels the row. The UI arms a one-shot
+  timer only while a deadline exists, so an empty bar has no idle wakeup. Big
+  Picture receives the same events but has no status bar; leaving it repaints
+  the current state. Long operations report source-based scan progress, cover
+  counts, launch/session state and component installation.
 - Every view loads covers through the same thumbnail service: decode once on a
   worker, write a static file to the cache (`cache/thumbs/tiles`, keyed by
   source path, mtime, size and tile size) and give `GtkPicture` only that file.
@@ -240,9 +250,9 @@ accounts, no logins, no game installation/update management.
   similarity score so a sequel or remaster cannot be picked by mistake.
   Missing results use a short negative cache that explicit refresh/retry always
   bypasses; errors are never cached as "not found". The GTK update runs on a
-  worker thread and reports processed/found/not-found/error counters, the
-  current game and source, a live progress bar, cancellation and a final summary
-  with a retry action. Diagnostics are also written to `logs/launcher-x.log`;
+  worker thread and reports its progress and final result in the shared
+  desktop status line; a manual refresh also opens a final summary with a retry
+  action. Diagnostics are also written to `logs/launcher-x.log`;
   secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.
   The manual cover picker queries all enabled providers in parallel, shows
@@ -281,7 +291,7 @@ accounts, no logins, no game installation/update management.
   (unfiltered icon rail with every visible game, most recently played first;
   SteamGridDB hero, transparent title logo fitted to a max size and aligned
   with the Play pill, Play pill), virtualized library grid, search, cinematic
-  detail with GIOCA, Big Picture settings and a toast/banner surface. The top
+  detail with GIOCA and Big Picture settings. The top
   bar has Home and Library sections only. Every screen change is a single 240 ms
   crossfade (`SCREEN_FADE_MS`) with no slide, including Home ↔ Library ↔
   Detail ↔ Settings and the desktop ↔ Big Picture switch; reduce motion makes
@@ -495,7 +505,8 @@ accounts, no logins, no game installation/update management.
   focus and cover it, while the process and the window stay alive. When the
   session ends the window is presented and fullscreen again with the same
   screen, game and focus selected, and the Play pill returns to "GIOCA". A 30 s
-  fallback restores the launcher with a localized slow toast. Closing the
+  fallback restores the launcher and logs a localized slow-launch warning.
+  Closing the
   launcher while a game runs never kills the game. Cancel (B/Esc) only
   terminates direct launches (their own process group, SIGTERM); Steam and
   Epic launches are left alone. Gamepad input is drained while a session is

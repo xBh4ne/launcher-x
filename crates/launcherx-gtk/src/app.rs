@@ -36,7 +36,7 @@ use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
 use crate::game_session;
-use crate::jobs::{self, CoverPhase, CoverProgress, CoverSummary, CoverTarget, Job};
+use crate::jobs::{self, CoverProgress, CoverSummary, CoverTarget, Job};
 use crate::thumbs;
 use crate::widgets::{cover_dims, icon_name, make_tile};
 
@@ -198,7 +198,6 @@ pub struct Ui {
     /// Swaps the desktop view and the Big Picture presentation layer in the
     /// same window, so both share every backend and every process.
     pub app_stack: gtk::Stack,
-    pub overlay: adw::ToastOverlay,
     pub grid: card_grid::CardGrid,
     pub grid_scroller: gtk::ScrolledWindow,
     pub stack: gtk::Stack,
@@ -217,20 +216,23 @@ pub struct Ui {
     pub about_button: gtk::Button,
     pub quit_button: gtk::Button,
     pub menu_popover: gtk::Popover,
-    pub cover_progress: gtk::Revealer,
-    pub cover_progress_counts: gtk::Label,
-    pub cover_progress_stats: gtk::Label,
-    pub cover_progress_bar: gtk::ProgressBar,
-    pub cover_progress_current: gtk::Label,
-    pub cover_progress_source: gtk::Label,
-    pub cover_cancel_button: gtk::Button,
+    pub(crate) status_service: crate::status::StatusService,
+    status_model: Rc<RefCell<crate::status::StatusModel>>,
+    status_label: gtk::Label,
+    /// One-shot expiry/throttle timer; `None` whenever the bar is at rest.
+    status_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    status_fade: Rc<RefCell<Option<adw::TimedAnimation>>>,
+    /// Prevents a progress tick every 120 ms from flooding a screen reader.
+    status_announced: Cell<Option<Instant>>,
+    scan_task: RefCell<Option<crate::status::TaskHandle>>,
+    cover_task: RefCell<Option<crate::status::TaskHandle>>,
+    launch_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
     cover_running: Cell<bool>,
     /// Automatic cover searches stay quiet: they must not steal the progress
     /// panel or show a summary while the user is just adding games.
     cover_quiet: Cell<bool>,
     /// Scans that arrive while another update runs are replayed afterwards.
     pending_auto_covers: RefCell<Vec<Game>>,
-    cover_cancel: RefCell<Arc<AtomicBool>>,
     /// Single asset worker, shared with Big Picture so newly imported games
     /// get heroes/logos/icons even before the console view is opened.
     pub(crate) artwork_fetcher: ArtworkFetcher,
@@ -316,6 +318,7 @@ pub fn activate(
     };
 
     let (tx, rx) = jobs::channel();
+    let status_service = crate::status::StatusService::new(tx.clone());
     let window = adw::ApplicationWindow::builder()
         .application(application)
         .title(APP_NAME)
@@ -483,63 +486,24 @@ pub fn activate(
         .vexpand(true)
         .build();
 
-    // Live cover update panel. It sits below the header and above the grid and
-    // is hidden whenever no update is running.
-    let cover_progress_counts = gtk::Label::builder()
+    // One reserved line at the bottom of the desktop. It is always present,
+    // so showing a message never moves the grid or changes the window size.
+    let status_label = gtk::Label::builder()
         .xalign(0.0)
-        .css_classes(["caption"])
-        .build();
-    let cover_progress_stats = gtk::Label::builder()
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    let cover_progress_bar = gtk::ProgressBar::builder().show_text(false).build();
-    let cover_progress_current = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["caption"])
-        .build();
-    let cover_progress_source = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    let cover_progress_title = gtk::Label::builder()
-        .label(i18n::tr(lang, "updating_covers"))
-        .halign(gtk::Align::Start)
         .hexpand(true)
-        .css_classes(["heading"])
-        .build();
-    let cover_cancel_button = gtk::Button::builder()
-        .icon_name("process-stop-symbolic")
-        .tooltip_text(i18n::tr(lang, "cancel"))
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .valign(gtk::Align::Center)
-        .css_classes(["flat"])
+        .css_classes(["status-bar-label"])
         .build();
-    let cover_progress_header = gtk::Box::builder()
+    status_label.set_accessible_role(gtk::AccessibleRole::Status);
+    let status_bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
+        .height_request(28)
+        .valign(gtk::Align::End)
+        .css_classes(["status-bar"])
         .build();
-    cover_progress_header.append(&cover_progress_title);
-    cover_progress_header.append(&cover_cancel_button);
-    let cover_progress_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(5)
-        .css_classes(["cover-progress"])
-        .build();
-    cover_progress_box.append(&cover_progress_header);
-    cover_progress_box.append(&cover_progress_counts);
-    cover_progress_box.append(&cover_progress_bar);
-    cover_progress_box.append(&cover_progress_stats);
-    cover_progress_box.append(&cover_progress_current);
-    cover_progress_box.append(&cover_progress_source);
-    let cover_progress = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::SlideDown)
-        .transition_duration(160)
-        .reveal_child(false)
-        .child(&cover_progress_box)
-        .build();
-    main_box.append(&cover_progress);
+    status_bar.append(&status_label);
     main_box.append(&stack);
     stack.set_vexpand(true);
 
@@ -551,12 +515,18 @@ pub fn activate(
     content.append(&sidebar_revealer);
     content.append(&main_box);
 
+    let content_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    content_box.append(&content);
+    content_box.append(&status_bar);
+
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&content));
+    toolbar.set_content(Some(&content_box));
 
-    let overlay = adw::ToastOverlay::new();
-    overlay.set_child(Some(&toolbar));
     // Same simple fade as every Big Picture screen change.
     let app_stack = gtk::Stack::builder()
         .hexpand(true)
@@ -564,7 +534,7 @@ pub fn activate(
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(240)
         .build();
-    app_stack.add_named(&overlay, Some("desktop"));
+    app_stack.add_named(&toolbar, Some("desktop"));
     window.set_content(Some(&app_stack));
 
     install_css();
@@ -576,7 +546,6 @@ pub fn activate(
     let ui = Rc::new(Ui {
         state: RefCell::new(state),
         window,
-        overlay,
         grid,
         grid_scroller: scrolled,
         stack,
@@ -593,17 +562,18 @@ pub fn activate(
         about_button,
         quit_button,
         menu_popover: popover,
-        cover_progress,
-        cover_progress_counts,
-        cover_progress_stats,
-        cover_progress_bar,
-        cover_progress_current,
-        cover_progress_source,
-        cover_cancel_button,
+        status_service,
+        status_model: Rc::new(RefCell::new(crate::status::StatusModel::default())),
+        status_label,
+        status_timer: Rc::new(RefCell::new(None)),
+        status_fade: Rc::new(RefCell::new(None)),
+        status_announced: Cell::new(None),
+        scan_task: RefCell::new(None),
+        cover_task: RefCell::new(None),
+        launch_tasks: RefCell::new(HashMap::new()),
         cover_running: Cell::new(false),
         cover_quiet: Cell::new(false),
         pending_auto_covers: RefCell::new(Vec::new()),
-        cover_cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
         artwork_fetcher,
         exe_prompt_queue: RefCell::new(Vec::new()),
         exe_prompt_open: Cell::new(false),
@@ -647,8 +617,10 @@ pub fn activate(
         });
     }
     for warning in warnings {
-        ui.toast(&warning);
+        ui.status_service
+            .notify(crate::status::StatusLevel::Error, warning);
     }
+    ui.refresh_status();
     ui.defer_desktop.set(start_in_bp);
     if !start_in_bp {
         ui.rebuild();
@@ -785,18 +757,106 @@ pub fn activate(
 }
 
 impl Ui {
-    pub fn toast(&self, message: &str) {
-        if let Some(bp) = self.big_picture()
-            && bp.is_active()
-        {
-            bp.toast(message);
+    /// Applies pending status events and refreshes the one reserved line.
+    /// A one-shot timer is armed only when the model has a real deadline:
+    /// an empty bar keeps no source and therefore no idle wakeup.
+    pub(crate) fn refresh_status(self: &Rc<Self>) {
+        // Big Picture has no status bar. Keep applying events to the model
+        // (so tasks still expire and drop cleanly) but do not paint, animate
+        // or announce anything while the console page is visible.
+        if self.big_picture().is_some_and(|bp| bp.is_active()) {
+            if let Some(id) = self.status_timer.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(animation) = self.status_fade.borrow_mut().take() {
+                animation.pause();
+            }
             return;
         }
-        self.overlay.add_toast(adw::Toast::new(message));
+        let now = Instant::now();
+        let view = {
+            let mut model = self.status_model.borrow_mut();
+            model.view(self.lang(), now)
+        };
+        let text = view
+            .as_ref()
+            .map(|view| view.text.clone())
+            .unwrap_or_default();
+        let level = view
+            .as_ref()
+            .map(|view| view.level)
+            .unwrap_or(crate::status::StatusLevel::Info);
+        let changed = self.status_label.label().as_str() != text;
+        if changed {
+            self.status_label.set_label(&text);
+            if level == crate::status::StatusLevel::Error {
+                self.status_label.add_css_class("status-bar-error");
+            } else {
+                self.status_label.remove_css_class("status-bar-error");
+            }
+            if !text.is_empty() {
+                let error = level == crate::status::StatusLevel::Error;
+                let due = self.status_announced.get().is_none_or(|last| {
+                    now.saturating_duration_since(last) >= Duration::from_secs(1)
+                });
+                if error || due {
+                    let priority = if error {
+                        gtk::AccessibleAnnouncementPriority::High
+                    } else {
+                        gtk::AccessibleAnnouncementPriority::Medium
+                    };
+                    self.status_label.announce(&text, priority);
+                    self.status_announced.set(Some(now));
+                }
+            }
+            self.animate_status_label(!text.is_empty());
+        }
+        if let Some(id) = self.status_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let deadline = self.status_model.borrow().next_deadline(now);
+        if let Some(deadline) = deadline {
+            let delay = deadline.saturating_duration_since(now).as_millis().max(1) as u64;
+            let weak = Rc::downgrade(self);
+            let timer = self.status_timer.clone();
+            let id = glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+                // The source is firing: forget it without removing itself.
+                *timer.borrow_mut() = None;
+                if let Some(ui) = weak.upgrade() {
+                    ui.refresh_status();
+                }
+            });
+            *self.status_timer.borrow_mut() = Some(id);
+        }
+    }
+
+    fn animate_status_label(self: &Rc<Self>, visible: bool) {
+        if let Some(animation) = self.status_fade.borrow_mut().take() {
+            animation.pause();
+        }
+        if !visible || self.state.borrow().settings.big_picture_reduce_motion {
+            self.status_label.set_opacity(1.0);
+            return;
+        }
+        self.status_label.set_opacity(0.0);
+        let label = self.status_label.clone();
+        let target = adw::CallbackAnimationTarget::new(move |value| label.set_opacity(value));
+        let animation = adw::TimedAnimation::new(&self.status_label, 0.0, 1.0, 150, target);
+        animation.play();
+        *self.status_fade.borrow_mut() = Some(animation);
     }
 
     pub fn lang(&self) -> Lang {
         i18n::resolve(self.state.borrow().settings.language.as_deref())
+    }
+
+    fn game_name(&self, game_id: &str) -> String {
+        self.state
+            .borrow()
+            .library
+            .game(game_id)
+            .map(|game| game.name.clone())
+            .unwrap_or_else(|| game_id.to_string())
     }
 
     /// The Big Picture page, if it was opened at least once.
@@ -854,60 +914,6 @@ impl Ui {
     /// a window created before realization still gets crisp covers on HiDPI.
     pub(crate) fn thumb_scale(&self) -> i32 {
         self.window.scale_factor().max(1)
-    }
-
-    fn update_cover_progress(&self, progress: &CoverProgress) {
-        let lang = self.lang();
-        let percent = (progress.done * 100)
-            .checked_div(progress.total)
-            .unwrap_or(0)
-            .min(100);
-        let (counts, stats, searching, source_none, downloading) = match lang {
-            Lang::It => (
-                format!(
-                    "Copertine elaborate: {}/{}  ·  Completamento: {}%",
-                    progress.done, progress.total, percent
-                ),
-                format!(
-                    "Trovate: {}  ·  Non trovate: {}  ·  Errori: {}",
-                    progress.found, progress.not_found, progress.errors
-                ),
-                "Ricerca in corso:",
-                "-",
-                "Scaricamento copertina:",
-            ),
-            Lang::En => (
-                format!(
-                    "Covers processed: {}/{}  ·  Completion: {}%",
-                    progress.done, progress.total, percent
-                ),
-                format!(
-                    "Found: {}  ·  Not found: {}  ·  Errors: {}",
-                    progress.found, progress.not_found, progress.errors
-                ),
-                "Searching for:",
-                "-",
-                "Downloading cover:",
-            ),
-        };
-        self.cover_progress_counts.set_label(&counts);
-        self.cover_progress_stats.set_label(&stats);
-        self.cover_progress_bar
-            .set_fraction((progress.done as f64 / progress.total.max(1) as f64).min(1.0));
-        let phase = match progress.phase {
-            CoverPhase::Searching => searching,
-            CoverPhase::Downloading => downloading,
-        };
-        self.cover_progress_current.set_label(&format!(
-            "{phase} {}",
-            progress.current_game.as_deref().unwrap_or("-")
-        ));
-        let source = progress.current_provider.as_deref().unwrap_or(source_none);
-        let source_label = match lang {
-            Lang::It => format!("Fonte attuale: {source}"),
-            Lang::En => format!("Current source: {source}"),
-        };
-        self.cover_progress_source.set_label(&source_label);
     }
 
     /// One-way sync of `launcher-x-*.desktop` entries for local games.
@@ -984,14 +990,6 @@ impl Ui {
             .connect_clicked(move |_| ui.add_library_folder());
         let ui = self.clone();
         self.scan_button.connect_clicked(move |_| ui.start_scan());
-
-        let ui = self.clone();
-        self.cover_cancel_button.connect_clicked(move |button| {
-            ui.cover_cancel.borrow().store(true, Ordering::Relaxed);
-            button.set_sensitive(false);
-            ui.cover_progress_current
-                .set_label(i18n::tr(ui.lang(), "cancelling_covers"));
-        });
 
         let ui = self.clone();
         self.sidebar_toggle.connect_toggled(move |button| {
@@ -2060,9 +2058,19 @@ impl Ui {
     pub fn start_scan(&self) {
         let settings = self.state.borrow().settings.clone();
         let tx = self.tx.clone();
+        let total = usize::from(settings.scan_steam)
+            + usize::from(settings.scan_epic)
+            + usize::from(settings.scan_local);
+        *self.scan_task.borrow_mut() = Some(self.status_service.begin(
+            crate::status::StatusKind::Scan,
+            crate::status::scanning(self.lang()),
+            (total > 0).then_some(total),
+        ));
         std::thread::spawn(move || {
             tracing::info!("scanning Steam, Epic and local libraries");
-            let report = import::scan_all(&settings);
+            let report = import::scan_all_with_progress(&settings, |done, total| {
+                let _ = tx.send(Job::ScanProgress { done, total });
+            });
             let _ = tx.send(Job::Scanned(report));
         });
     }
@@ -2080,10 +2088,13 @@ impl Ui {
         if self.cover_running.get() {
             if quiet {
                 // A manual update is already using the worker. Replay these
-                // games as soon as it finishes instead of showing a toast.
+                // games as soon as it finishes instead of showing a status message.
                 self.pending_auto_covers.borrow_mut().extend(games);
             } else {
-                self.toast(i18n::tr(self.lang(), "cover_update_running"));
+                self.status_service.notify(
+                    crate::status::StatusLevel::Info,
+                    i18n::tr(self.lang(), "cover_update_running"),
+                );
             }
             return;
         }
@@ -2106,7 +2117,10 @@ impl Ui {
             .collect();
         if games.is_empty() {
             if !quiet {
-                self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+                self.status_service.notify(
+                    crate::status::StatusLevel::Info,
+                    i18n::tr(self.lang(), "cover_update_nothing"),
+                );
             }
             return;
         }
@@ -2115,7 +2129,10 @@ impl Ui {
             .any(|config| config.enabled && config.has_credentials());
         if !prune && !providers_ready && games.iter().all(|game| game.cover_url.is_none()) {
             if !quiet {
-                self.toast(i18n::tr(self.lang(), "cover_no_providers"));
+                self.status_service.notify(
+                    crate::status::StatusLevel::Error,
+                    i18n::tr(self.lang(), "cover_no_providers"),
+                );
             }
             return;
         }
@@ -2124,20 +2141,12 @@ impl Ui {
         self.cover_quiet.set(quiet);
         self.cover_running.set(true);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cover_cancel.replace(cancel.clone());
         if !quiet {
-            self.cover_cancel_button.set_sensitive(true);
-            self.cover_progress.set_reveal_child(true);
-            self.update_cover_progress(&CoverProgress {
-                done: 0,
-                total,
-                found: 0,
-                not_found: 0,
-                errors: 0,
-                current_game: None,
-                current_provider: None,
-                phase: CoverPhase::Searching,
-            });
+            *self.cover_task.borrow_mut() = Some(self.status_service.begin(
+                crate::status::StatusKind::Covers,
+                crate::status::covers(self.lang()),
+                Some(total),
+            ));
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -2188,6 +2197,15 @@ impl Ui {
         drop(state);
 
         tracing::info!("launch requested: {} ({})", game.name, game.id);
+        let launch_label = crate::status::launching(self.lang(), &game.name);
+        if let Some(previous) = self.launch_tasks.borrow_mut().insert(
+            game.id.clone(),
+            self.status_service
+                .begin(crate::status::StatusKind::Launch, launch_label, None),
+        ) {
+            // Replacing a stale handle sends its cancellation.
+            drop(previous);
+        }
         // A previous cancelled launch may never have reported its terminal
         // event (for example when the game ignored SIGTERM); do not let that
         // stale flag suppress a real failure now.
@@ -2363,6 +2381,11 @@ impl Ui {
 
     fn handle_job(self: &Rc<Self>, job: Job) {
         match job {
+            Job::ScanProgress { done, total } => {
+                if let Some(task) = self.scan_task.borrow().as_ref() {
+                    task.progress(done, Some(total));
+                }
+            }
             Job::Scanned(report) => {
                 let mut state = self.state.borrow_mut();
                 let before: HashSet<String> = state
@@ -2400,24 +2423,22 @@ impl Ui {
                     tracing::error!("could not save library: {error}");
                 }
                 let lang = i18n::resolve(state.settings.language.as_deref());
-                let message = match lang {
-                    Lang::It => format!(
-                        "Scansione completata: {} aggiunti, {} aggiornati, {} rimossi",
-                        stats.added,
-                        stats.updated,
-                        stats.removed + removed
-                    ),
-                    Lang::En => format!(
-                        "Scan complete: {} added, {} updated, {} removed",
-                        stats.added,
-                        stats.updated,
-                        stats.removed + removed
-                    ),
-                };
+                let message = crate::status::scan_done(
+                    lang,
+                    stats.added,
+                    stats.updated,
+                    stats.removed + removed,
+                );
                 drop(state);
-                self.toast(&message);
+                if let Some(task) = self.scan_task.borrow_mut().take() {
+                    task.finish(message);
+                } else {
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Info, message);
+                }
                 for warning in report.warnings.iter().take(2) {
-                    self.toast(warning);
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Error, warning);
                 }
                 self.rebuild();
                 self.sync_desktop_entries();
@@ -2437,14 +2458,18 @@ impl Ui {
                 self.setup_monitors();
                 self.auto_fetch_new_games(added);
             }
-            Job::Message(message) => self.toast(&message),
+            Job::Status(event) => {
+                self.status_model.borrow_mut().apply(event, Instant::now());
+                self.refresh_status();
+            }
             Job::LaunchStatus { game_id, message } => {
                 if let Some(bp) = self.big_picture()
                     && bp.is_active()
                 {
                     bp.launch_status(&game_id, &message);
                 } else {
-                    self.toast(&message);
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Info, message);
                 }
             }
             Job::CoverFrame(frame) => {
@@ -2552,11 +2577,13 @@ impl Ui {
                 }
                 if let Some(error) = error {
                     tracing::warn!("cover download for {game_id} failed: {error}");
-                    let message = match self.lang() {
-                        Lang::It => format!("Impossibile scaricare la copertina: {error}"),
-                        Lang::En => format!("Could not download the cover: {error}"),
-                    };
-                    self.toast(&message);
+                    let message = i18n::fill(
+                        self.lang(),
+                        "status_cover_error",
+                        &[("error", &error.to_string())],
+                    );
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Error, message);
                 }
                 if updated {
                     // The file name only depends on game id + cover kind, so a
@@ -2606,17 +2633,28 @@ impl Ui {
                 }
             }
             Job::CoverProgress(progress) => {
-                if !self.cover_quiet.get() {
-                    self.update_cover_progress(&progress);
+                if let Some(task) = self.cover_task.borrow().as_ref() {
+                    task.progress(progress.done, Some(progress.total));
                 }
             }
             Job::CoverSummary(summary) => {
                 let quiet = self.cover_quiet.replace(false);
                 self.cover_running.set(false);
-                self.cover_cancel_button.set_sensitive(true);
-                // Always collapse the progress panel: a quiet run must never
-                // leave a stale "searching" bar from an earlier update.
-                self.cover_progress.set_reveal_child(false);
+                if let Some(task) = self.cover_task.borrow_mut().take() {
+                    let lang = self.lang();
+                    if summary.cancelled {
+                        task.finish(i18n::tr(lang, "status_covers_cancelled"));
+                    } else {
+                        let missing = summary.not_found + summary.errors;
+                        if missing > 0 {
+                            task.fail(crate::status::covers_missing(lang, missing));
+                        } else if summary.found > 0 {
+                            task.finish(crate::status::covers_done(lang, summary.found));
+                        } else {
+                            task.finish(i18n::tr(lang, "status_covers_none"));
+                        }
+                    }
+                }
                 if !quiet {
                     self.show_cover_summary(&summary);
                 }
@@ -2631,11 +2669,15 @@ impl Ui {
                 pid,
             } => {
                 if let Some(error) = error {
-                    let message = match self.lang() {
-                        Lang::It => format!("Impossibile avviare il gioco: {error}"),
-                        Lang::En => format!("Could not launch game: {error}"),
-                    };
-                    self.toast(&message);
+                    tracing::warn!("launch failed for {game_id}: {error}");
+                    let name = self.game_name(&game_id);
+                    let message = crate::status::launch_failed(self.lang(), &name);
+                    if let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id) {
+                        task.fail(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Error, message);
+                    }
                     if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
                         tracked.status = GameStatus::Error;
                     }
@@ -2658,19 +2700,17 @@ impl Ui {
                 state.library.mark_played(&game_id);
                 let _ = state.library.save();
                 drop(state);
-                let message = match self.lang() {
-                    Lang::It => format!("Avvio di {name}"),
-                    Lang::En => format!("Launching {name}"),
-                };
                 if let Some(bp) = self.big_picture() {
                     // Session tracking is independent of visibility: the pid
                     // is needed to cancel after re-entering Big Picture.
                     bp.launch_spawned(&game_id, pid);
-                    if !bp.is_active() {
-                        self.toast(&message);
-                    }
-                } else {
-                    self.toast(&message);
+                }
+                // An early cancel may have killed the process while the
+                // preparation thread was still running.
+                if self.cancelled_sessions.borrow().contains(&game_id)
+                    && let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id)
+                {
+                    task.finish(crate::status::launch_cancelled(self.lang(), &name));
                 }
                 self.rebuild();
                 // Desktop only: Big Picture has its own hide/restore flow and
@@ -2693,6 +2733,14 @@ impl Ui {
                     tracked.status = GameStatus::Running;
                 }
                 self.set_tile_status(&game_id, GameStatus::Running);
+                let name = self.game_name(&game_id);
+                let message = crate::status::running(self.lang(), &name);
+                if let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id) {
+                    task.finish(message);
+                } else {
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Info, message);
+                }
                 if let Some(bp) = self.big_picture() {
                     bp.session_running(&game_id);
                 }
@@ -2708,8 +2756,17 @@ impl Ui {
                 let cancelled = self.cancelled_sessions.borrow_mut().remove(&game_id);
                 self.state.borrow_mut().running.remove(&game_id);
                 self.set_tile_status(&game_id, GameStatus::Idle);
-                if cancelled {
-                    self.toast(i18n::tr(self.lang(), "bp_launch_cancelled"));
+                let name = self.game_name(&game_id);
+                let message = if cancelled {
+                    crate::status::launch_cancelled(self.lang(), &name)
+                } else {
+                    crate::status::exited(self.lang(), &name)
+                };
+                if let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id) {
+                    task.finish(message);
+                } else {
+                    self.status_service
+                        .notify(crate::status::StatusLevel::Info, message);
                 }
                 if let Some(bp) = self.big_picture() {
                     bp.session_exited(&game_id);
@@ -2720,7 +2777,14 @@ impl Ui {
                 if cancelled {
                     self.state.borrow_mut().running.remove(&game_id);
                     self.set_tile_status(&game_id, GameStatus::Idle);
-                    self.toast(i18n::tr(self.lang(), "bp_launch_cancelled"));
+                    let name = self.game_name(&game_id);
+                    let message = crate::status::launch_cancelled(self.lang(), &name);
+                    if let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id) {
+                        task.finish(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Info, message);
+                    }
                 } else {
                     if let Some(tracked) = self.state.borrow_mut().running.get_mut(&game_id) {
                         tracked.status = GameStatus::Error;
@@ -2730,7 +2794,13 @@ impl Ui {
                         game_session::SessionFailure::EarlyExit => "bp_launch_early_exit",
                         game_session::SessionFailure::Timeout => "bp_launch_timeout",
                     };
-                    self.toast(i18n::tr(self.lang(), key));
+                    let message = i18n::tr(self.lang(), key).to_string();
+                    if let Some(task) = self.launch_tasks.borrow_mut().remove(&game_id) {
+                        task.fail(message);
+                    } else {
+                        self.status_service
+                            .notify(crate::status::StatusLevel::Error, message);
+                    }
                 }
                 if let Some(bp) = self.big_picture() {
                     bp.session_failed(&game_id);
@@ -2740,7 +2810,7 @@ impl Ui {
     }
 
     /// Marks a launch as intentionally cancelled so the session monitor's
-    /// failure event does not show an error toast.
+    /// failure event does not show an error status.
     pub(crate) fn cancel_game_session(&self, game_id: &str) {
         self.cancelled_sessions
             .borrow_mut()
@@ -2798,15 +2868,23 @@ impl Ui {
             (games, manual)
         };
         if games.is_empty() {
-            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            self.status_service.notify(
+                crate::status::StatusLevel::Info,
+                i18n::tr(self.lang(), "cover_update_nothing"),
+            );
             return;
         }
         if manual > 0 {
-            let message = match self.lang() {
-                Lang::It => format!("{manual} copertine scelte manualmente verranno conservate"),
-                Lang::En => format!("{manual} manually chosen covers will be preserved"),
-            };
-            self.toast(&message);
+            let lang = self.lang();
+            let template = i18n::trn(
+                lang,
+                "status_manual_covers_one",
+                "status_manual_covers_many",
+                manual,
+            );
+            let message = i18n::fill(lang, template, &[("n", &manual.to_string())]);
+            self.status_service
+                .notify(crate::status::StatusLevel::Info, message);
         }
         self.start_cover_download(games, true, false, true);
     }
@@ -2824,7 +2902,10 @@ impl Ui {
             .cloned()
             .collect();
         if games.is_empty() {
-            self.toast(i18n::tr(self.lang(), "cover_update_nothing"));
+            self.status_service.notify(
+                crate::status::StatusLevel::Info,
+                i18n::tr(self.lang(), "cover_update_nothing"),
+            );
             return;
         }
         self.start_cover_download(games, true, false, false);
@@ -2948,7 +3029,13 @@ impl Ui {
                 }
                 Err(error) => {
                     if !error.message().to_lowercase().contains("cancel") {
-                        ui.toast(&format!("Could not select folder: {error}"));
+                        let message = i18n::fill(
+                            ui.lang(),
+                            "status_folder_error",
+                            &[("error", error.message())],
+                        );
+                        ui.status_service
+                            .notify(crate::status::StatusLevel::Error, message);
                     }
                 }
             },
@@ -2964,22 +3051,10 @@ struct CoverTally {
     errors: usize,
 }
 
-fn emit_cover_progress(
-    tx: &jobs::Sender,
-    tally: &CoverTally,
-    current_game: Option<&str>,
-    current_provider: Option<&str>,
-    phase: CoverPhase,
-) {
+fn emit_cover_progress(tx: &jobs::Sender, tally: &CoverTally) {
     let _ = tx.send(Job::CoverProgress(CoverProgress {
         done: tally.done,
         total: tally.total,
-        found: tally.found,
-        not_found: tally.not_found,
-        errors: tally.errors,
-        current_game: current_game.map(str::to_string),
-        current_provider: current_provider.map(str::to_string),
-        phase,
     }));
 }
 
@@ -3034,7 +3109,7 @@ fn run_cover_update(
         tracing::warn!("cover update started without any usable provider");
     }
 
-    emit_cover_progress(&tx, &tally, None, None, CoverPhase::Searching);
+    emit_cover_progress(&tx, &tally);
     // Keep the source metadata in memory for the whole run: opening and
     // rewriting the whole JSON file for every game made a large refresh
     // needlessly slow. The file is only reloaded when the manual picker wrote
@@ -3052,11 +3127,11 @@ fn run_cover_update(
         sources.reload_if_changed();
         if sources.is_manual(&game.id) {
             tally.done += 1;
-            emit_cover_progress(&tx, &tally, Some(&game.name), None, CoverPhase::Searching);
+            emit_cover_progress(&tx, &tally);
             continue;
         }
         let mut active_provider: Option<String> = None;
-        emit_cover_progress(&tx, &tally, Some(&game.name), None, CoverPhase::Searching);
+        emit_cover_progress(&tx, &tally);
         let search_game = providers::cover_search_game(&game);
         let result = providers::fetch_with_fallback_for_grid(
             &search_game,
@@ -3069,13 +3144,7 @@ fn run_cover_update(
             |event| {
                 if let ProviderEvent::Started(kind) = event {
                     active_provider = Some(kind.label().to_string());
-                    emit_cover_progress(
-                        &tx,
-                        &tally,
-                        Some(&game.name),
-                        active_provider.as_deref(),
-                        CoverPhase::Searching,
-                    );
+                    emit_cover_progress(&tx, &tally);
                 }
             },
         );
@@ -3097,13 +3166,7 @@ fn run_cover_update(
                 // A manual cover was chosen during the search: keep it.
                 got_cover = true;
             } else {
-                emit_cover_progress(
-                    &tx,
-                    &tally,
-                    Some(&game.name),
-                    Some(candidate.provider.label()),
-                    CoverPhase::Downloading,
-                );
+                emit_cover_progress(&tx, &tally);
                 match providers::download_candidate(candidate, &game, &dirs) {
                     Ok(path) => {
                         tally.found += 1;
@@ -3206,13 +3269,7 @@ fn run_cover_update(
             }
         }
         tally.done += 1;
-        emit_cover_progress(
-            &tx,
-            &tally,
-            Some(&game.name),
-            active_provider.as_deref(),
-            CoverPhase::Searching,
-        );
+        emit_cover_progress(&tx, &tally);
 
         // Stay polite with public APIs without ever blocking the GTK main loop.
         // The exposed providers allow several requests per second; 350 ms per

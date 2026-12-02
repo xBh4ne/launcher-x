@@ -29,7 +29,20 @@ impl ImportReport {
 
 /// Runs the importers enabled in the settings.
 pub fn scan_all(settings: &Settings) -> ImportReport {
+    scan_all_with_progress(settings, |_, _| {})
+}
+
+/// Same scan, reporting one step per enabled source. The number of games is
+/// only known at the end, so the progress unit is the source, not a game.
+pub fn scan_all_with_progress(
+    settings: &Settings,
+    mut progress: impl FnMut(usize, usize),
+) -> ImportReport {
     let started = std::time::Instant::now();
+    let total = usize::from(settings.scan_steam)
+        + usize::from(settings.scan_epic)
+        + usize::from(settings.scan_local);
+    let mut done = 0usize;
     let mut report = ImportReport::default();
     if settings.scan_steam {
         match steam::import() {
@@ -45,6 +58,8 @@ pub fn scan_all(settings: &Settings) -> ImportReport {
                 .warnings
                 .push(format!("Steam import skipped: {error}")),
         }
+        done += 1;
+        progress(done, total);
     }
     if settings.scan_epic {
         match epic::import(settings) {
@@ -53,9 +68,13 @@ pub fn scan_all(settings: &Settings) -> ImportReport {
                 .warnings
                 .push(format!("Epic import skipped: {error}")),
         }
+        done += 1;
+        progress(done, total);
     }
     if settings.scan_local {
         report.extend(local::import(&settings.local_library_dirs));
+        done += 1;
+        progress(done, total);
     }
     report.games = dedupe(report.games);
     tracing::info!(

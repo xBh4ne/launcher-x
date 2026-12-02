@@ -809,7 +809,6 @@ impl Browser {
         } else {
             self.focus_results(bp);
         }
-        bp.ui.toast(i18n::tr(bp.lang(), "bp_sort_changed"));
     }
 
     pub(crate) fn shift_filter(&self, bp: &Rc<BigPicture>, delta: i32) {

@@ -191,11 +191,6 @@ fn apply_executable_to_library(
     let _ = state.library.save();
     drop(state);
     ui.update_tile(game_id);
-    let message = match ui.lang() {
-        Lang::It => format!("Eseguibile impostato: {}", candidate.display_name()),
-        Lang::En => format!("Executable set: {}", candidate.display_name()),
-    };
-    ui.toast(&message);
 }
 
 fn open_executable_dialog(
@@ -471,10 +466,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let root = root_for_detect.clone();
         exe_detect.connect_clicked(move |_| {
             let Some(root) = root.as_ref() else {
-                ui.toast(match lang {
-                    Lang::It => "Cartella del gioco non disponibile",
-                    Lang::En => "Game folder is not available",
-                });
+                ui.status_service.notify(
+                    crate::status::StatusLevel::Error,
+                    i18n::tr(lang, "status_game_folder_missing"),
+                );
                 return;
             };
             let selection = executables::select_executable(root);
@@ -493,10 +488,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                     );
                 }
                 ExecutableSelection::None => {
-                    ui.toast(match lang {
-                        Lang::It => "Nessun eseguibile trovato nella cartella",
-                        Lang::En => "No executable found in the folder",
-                    });
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Error,
+                        i18n::tr(lang, "status_no_executable"),
+                    );
                 }
             }
         });
@@ -689,47 +684,42 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 };
                 let verbs = winetricks::effective_verbs(&game, &settings);
                 if verbs.is_empty() {
-                    ui.toast(match lang {
-                        Lang::It => "Nessun verbo winetricks configurato",
-                        Lang::En => "No winetricks verbs configured",
-                    });
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Info,
+                        i18n::tr(lang, "status_no_verbs"),
+                    );
                     return;
                 }
                 let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs, true);
                 if pending.is_empty() {
-                    ui.toast(match lang {
-                        Lang::It => "Nessun componente da installare per questo gioco",
-                        Lang::En => "No components to install for this game",
-                    });
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Info,
+                        i18n::tr(lang, "status_no_components"),
+                    );
                     return;
                 }
                 if winetricks::find().is_none() {
-                    ui.toast(match lang {
-                        Lang::It => "winetricks non trovato",
-                        Lang::En => "winetricks was not found",
-                    });
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Error,
+                        i18n::tr(lang, "status_winetricks_missing"),
+                    );
                     return;
                 }
                 button.set_sensitive(false);
-                let tx = ui.tx.clone();
                 let name = game.name.clone();
-                let _ = tx.send(Job::Message(match lang {
-                    Lang::It => format!("Installazione dei componenti Windows per {name}..."),
-                    Lang::En => format!("Installing Windows components for {name}..."),
-                }));
+                let task = ui.status_service.begin(
+                    crate::status::StatusKind::Components,
+                    crate::status::components_installing(lang, &name),
+                    None,
+                );
                 std::thread::spawn(move || {
                     let report = winetricks::install(&game, &settings, &dirs, &pending, true);
-                    let message = match report.error {
-                        Some(error) => match lang {
-                            Lang::It => format!("Componenti Windows per {name}: {error}"),
-                            Lang::En => format!("Windows components for {name}: {error}"),
-                        },
-                        None => match lang {
-                            Lang::It => format!("Componenti Windows pronti per {name}"),
-                            Lang::En => format!("Windows components ready for {name}"),
-                        },
-                    };
-                    let _ = tx.send(Job::Message(message));
+                    match report.error {
+                        Some(error) => {
+                            task.fail(crate::status::components_error(lang, &name, &error))
+                        }
+                        None => task.finish(crate::status::components_ready(lang, &name)),
+                    }
                 });
             });
         }
@@ -873,6 +863,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         let ui = ui_weak.clone();
         let id = game_id_owned.clone();
+        let name_for_remove = name_owned.clone();
         let dialog_weak = dialog_weak.clone();
         alert.connect_response(None, move |_, response| {
             if response == "remove" {
@@ -880,6 +871,14 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 state.library.remove(&id);
                 let _ = state.library.save();
                 drop(state);
+                ui.status_service.notify(
+                    crate::status::StatusLevel::Info,
+                    i18n::fill(
+                        ui.lang(),
+                        "status_game_removed",
+                        &[("name", &name_for_remove)],
+                    ),
+                );
                 ui.rebuild();
                 ui.sync_desktop_entries();
                 if let Some(dialog) = dialog_weak.upgrade() {
@@ -979,7 +978,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                     launcherx_core::cover_sources::sources_file(&ui.state.borrow().dirs),
                 );
                 if sources.is_manual(&game_id) {
-                    ui.toast(i18n::tr(ui.lang(), "manual_cover_kept"));
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Info,
+                        i18n::tr(ui.lang(), "manual_cover_kept"),
+                    );
                 } else {
                     ui.start_cover_download(vec![game], true, false, false);
                 }
@@ -1086,7 +1088,10 @@ pub fn open_cover_picker(
         .iter()
         .any(|config| config.enabled && config.has_credentials());
     if !providers_enabled {
-        ui.toast(i18n::tr(lang, "cover_no_providers"));
+        ui.status_service.notify(
+            crate::status::StatusLevel::Error,
+            i18n::tr(lang, "cover_no_providers"),
+        );
         return;
     }
     ui.pause_animations();
@@ -2493,7 +2498,7 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
             let ui = ui.clone();
             let kind = cfg.kind;
             test.connect_clicked(move |_| {
-                let tx = ui.tx.clone();
+                let service = ui.status_service.clone();
                 let config = ui
                     .state
                     .borrow()
@@ -2503,16 +2508,28 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                     .find(|config| config.kind == kind)
                     .cloned();
                 let Some(config) = config else {
-                    let _ = tx.send(Job::Message(format!("{kind}: not configured")));
+                    service.notify(
+                        crate::status::StatusLevel::Error,
+                        i18n::fill(
+                            ui.lang(),
+                            "status_provider_not_configured",
+                            &[("provider", kind.label())],
+                        ),
+                    );
                     return;
                 };
                 std::thread::spawn(move || {
                     let result = launcherx_core::providers::test_connection(&config);
-                    let message = match result {
-                        Ok(summary) => format!("{}: {summary}", config.kind.label()),
-                        Err(error) => format!("{}: {error}", config.kind.label()),
-                    };
-                    let _ = tx.send(Job::Message(message));
+                    match result {
+                        Ok(summary) => service.notify(
+                            crate::status::StatusLevel::Info,
+                            format!("{}: {summary}", config.kind.label()),
+                        ),
+                        Err(error) => service.notify(
+                            crate::status::StatusLevel::Error,
+                            format!("{}: {error}", config.kind.label()),
+                        ),
+                    }
                 });
             });
         }

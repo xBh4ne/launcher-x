@@ -304,10 +304,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Copy command",
             It => "Copia comando",
         },
-        "setup_copied" => match lang {
-            En => "Command copied",
-            It => "Comando copiato",
-        },
         "setup_dont_show" => match lang {
             En => "Do not show again",
             It => "Non mostrare più",
@@ -462,14 +458,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
 
         // Cover update progress and summary.
-        "updating_covers" => match lang {
-            En => "UPDATING COVERS",
-            It => "AGGIORNAMENTO COPERTINE",
-        },
-        "cancelling_covers" => match lang {
-            En => "Cancelling after the current request…",
-            It => "Annullamento al termine della richiesta in corso…",
-        },
         "cover_update_running" => match lang {
             En => "A cover update is already running",
             It => "Un aggiornamento delle copertine è già in corso",
@@ -1318,10 +1306,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "The game did not start in time",
             It => "Il gioco non si è avviato in tempo",
         },
-        "bp_launch_cancelled" => match lang {
-            En => "Launch cancelled",
-            It => "Avvio annullato",
-        },
         "bp_stopping" => match lang {
             En => "CLOSING",
             It => "CHIUSURA",
@@ -1329,10 +1313,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "bp_error" => match lang {
             En => "LAUNCH ERROR",
             It => "ERRORE DI AVVIO",
-        },
-        "bp_sort_changed" => match lang {
-            En => "Sort order updated",
-            It => "Ordinamento aggiornato",
         },
         "bp_keyboard_hint" => match lang {
             En => "Arrows navigate · Enter confirm · Esc back · Ctrl+B desktop",
@@ -1343,7 +1323,144 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Collega un controller per navigare dal divano",
         },
 
+        // Desktop status bar.
+        "status_scanning" => match lang {
+            En => "Scanning library",
+            It => "Scansione libreria",
+        },
+        "status_scan_progress" => match lang {
+            En => "Scanning library {done}/{total}",
+            It => "Scansione libreria {done}/{total}",
+        },
+        "status_covers" => match lang {
+            En => "Downloading covers",
+            It => "Scarico copertine",
+        },
+        "status_covers_progress" => match lang {
+            En => "Downloading covers {done}/{total}",
+            It => "Scarico copertine {done}/{total}",
+        },
+        "status_scan_done" => match lang {
+            En => "Scan complete · added: {added} · updated: {updated} · removed: {removed}",
+            It => {
+                "Scansione completata · nuovi: {added} · aggiornati: {updated} · rimossi: {removed}"
+            }
+        },
+        "status_launching" => match lang {
+            En => "Launching {name}…",
+            It => "Avvio di {name} in corso…",
+        },
+        "status_running" => match lang {
+            En => "{name} is running",
+            It => "{name} in esecuzione",
+        },
+        "status_exited" => match lang {
+            En => "{name} closed",
+            It => "{name} chiuso",
+        },
+        "status_launch_failed" => match lang {
+            En => "Could not launch {name}",
+            It => "Impossibile avviare {name}",
+        },
+        "status_launch_cancelled" => match lang {
+            En => "Launch of {name} cancelled",
+            It => "Avvio di {name} annullato",
+        },
+        "status_game_removed" => match lang {
+            En => "{name} removed from the library",
+            It => "{name} rimosso dalla libreria",
+        },
+        "status_covers_done" => match lang {
+            En => "Covers updated: {found}",
+            It => "Copertine aggiornate: {found}",
+        },
+        "status_covers_none" => match lang {
+            En => "No cover found",
+            It => "Nessuna copertina trovata",
+        },
+        "status_cover_missing_one" => match lang {
+            En => "{n} cover was not downloaded",
+            It => "{n} copertina non scaricata",
+        },
+        "status_cover_missing_many" => match lang {
+            En => "{n} covers were not downloaded",
+            It => "{n} copertine non scaricate",
+        },
+        "status_covers_cancelled" => match lang {
+            En => "Cover update cancelled",
+            It => "Aggiornamento copertine annullato",
+        },
+        "status_manual_covers_one" => match lang {
+            En => "{n} manually chosen cover will be kept",
+            It => "{n} copertina scelta manualmente verrà conservata",
+        },
+        "status_manual_covers_many" => match lang {
+            En => "{n} manually chosen covers will be kept",
+            It => "{n} copertine scelte manualmente verranno conservate",
+        },
+        "status_components_installing" => match lang {
+            En => "Installing Windows components for {name}…",
+            It => "Installo componenti Windows per {name}…",
+        },
+        "status_components_ready" => match lang {
+            En => "Windows components ready for {name}",
+            It => "Componenti Windows pronti per {name}",
+        },
+        "status_components_error" => match lang {
+            En => "Windows components for {name}: {error}",
+            It => "Componenti Windows per {name}: {error}",
+        },
+        "status_folder_error" => match lang {
+            En => "Could not select the folder: {error}",
+            It => "Impossibile selezionare la cartella: {error}",
+        },
+        "status_game_folder_missing" => match lang {
+            En => "Game folder is not available",
+            It => "Cartella del gioco non disponibile",
+        },
+        "status_no_executable" => match lang {
+            En => "No executable found in the folder",
+            It => "Nessun eseguibile trovato nella cartella",
+        },
+        "status_no_verbs" => match lang {
+            En => "No winetricks verbs configured",
+            It => "Nessun verbo winetricks configurato",
+        },
+        "status_no_components" => match lang {
+            En => "No components to install for this game",
+            It => "Nessun componente da installare per questo gioco",
+        },
+        "status_winetricks_missing" => match lang {
+            En => "winetricks was not found",
+            It => "winetricks non trovato",
+        },
+        "status_cover_error" => match lang {
+            En => "Could not download the cover: {error}",
+            It => "Impossibile scaricare la copertina: {error}",
+        },
+        "status_provider_not_configured" => match lang {
+            En => "{provider} is not configured",
+            It => "{provider} non configurato",
+        },
         _ => "",
+    }
+}
+
+/// Replaces `{name}`-style placeholders in a translated message.
+pub fn fill(lang: Lang, key: &str, pairs: &[(&str, &str)]) -> String {
+    let mut text = tr(lang, key).to_string();
+    for (name, value) in pairs {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+/// Tiny `ngettext` equivalent for the singular/plural key pairs.
+pub fn trn(lang: Lang, one: &str, many: &str, count: usize) -> &'static str {
+    if count == 1 {
+        tr(lang, one)
+    } else {
+        tr(lang, many)
     }
 }
 
