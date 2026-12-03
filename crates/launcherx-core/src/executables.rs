@@ -219,11 +219,47 @@ impl ExecutableSelection {
     }
 }
 
+/// Best native Linux candidate when the folder also contains a Windows exe.
+fn preferred_native(
+    candidates: &[ExecutableCandidate],
+    folder: &str,
+) -> Option<ExecutableCandidate> {
+    if folder.is_empty() || !candidates.iter().any(|c| c.kind == ExecutableKind::Windows) {
+        return None;
+    }
+    candidates
+        .iter()
+        .filter(|c| c.kind == ExecutableKind::Linux && c.score > 0)
+        .filter(|c| {
+            let stem = normalized_name(
+                c.path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default(),
+            );
+            stem == folder || stem.contains(folder) || folder.contains(&stem)
+        })
+        .max_by_key(|c| c.score)
+        .cloned()
+}
+
 /// Picks the executable when the choice is unambiguous, otherwise returns the
 /// plausible candidates so the UI can ask the user. The first executable in a
 /// folder is never selected blindly.
 pub fn select_executable(root: &Path) -> ExecutableSelection {
-    let mut candidates: Vec<ExecutableCandidate> = find_executables(root)
+    let all = find_executables(root);
+    let folder = normalized_name(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    );
+    // A dual build must launch the native Linux binary, not its .exe. Only a
+    // native candidate named after the game counts, so a helper ELF cannot
+    // steal the game from the real Windows executable.
+    if let Some(native) = preferred_native(&all, &folder) {
+        return ExecutableSelection::Unique(native);
+    }
+    let mut candidates: Vec<ExecutableCandidate> = all
         .into_iter()
         .filter(|candidate| candidate.score > 0)
         .take(8)
@@ -236,11 +272,6 @@ pub fn select_executable(root: &Path) -> ExecutableSelection {
     }
     let top = &candidates[0];
     let second = &candidates[1];
-    let folder = normalized_name(
-        root.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default(),
-    );
     let top_stem = normalized_name(
         top.path
             .file_stem()
@@ -501,6 +532,27 @@ mod tests {
                 .file_name()
                 .is_some_and(|name| name == std::ffi::OsStr::new("GTAIV.exe"))
         }));
+    }
+
+    #[test]
+    fn dual_build_prefers_the_native_linux_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Dual Game");
+        fs::create_dir_all(game.join("BinLinux")).unwrap();
+        fs::create_dir_all(game.join("Bin64")).unwrap();
+        let exe = game.join("Bin64/Dual Game.x64.exe");
+        fs::write(&exe, vec![0u8; 4_000_000]).unwrap();
+        let native = game.join("BinLinux/Dual Game.x64");
+        fs::write(&native, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let selection = select_executable(&game);
+        let chosen = selection.first().expect("a candidate");
+        assert_eq!(chosen.kind, ExecutableKind::Linux);
+        assert_eq!(chosen.path, native);
     }
 
     #[test]

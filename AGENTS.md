@@ -102,7 +102,9 @@ accounts, no logins, no game installation/update management.
 - Importers return `Game` values merged into the library, which preserves user
   edits and remembers removed ids.
 - Launch planning: Steam → `steam -applaunch`, Epic → launcher URI, Windows →
-  `umu-run`, Linux → direct exec. A Steam or Epic import with an online-fix is
+  `umu-run`, Linux → direct exec. The mode is derived, never a user choice:
+  store games use their client, local dual builds prefer the native Linux
+  executable over the `.exe`, and a Steam or Epic import with an online-fix is
   switched to the direct Proton path instead of the store client. Steam is
   resolved from the configured path,
   `PATH`, the known install directories, or the Flatpak/Snap wrapper, because a
@@ -301,12 +303,15 @@ accounts, no logins, no game installation/update management.
   switches and the winetricks location are not exposed; Epic games always go
   through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
-  are no manual Save or Play buttons inside it. It edits name, executable,
-  arguments, launch mode, Proton (Global or a specific install), WINEPREFIX and
-  cover. The cover search title, working directory, command preview, per-game
-  environment and extra DLL overrides are not exposed; the working directory is
-  derived from the executable when missing. Rows whose title is enough carry no
-  description.
+  are no manual Save or Play buttons inside it. It opens with a read-only Info
+  strip (type, derived engine, platform, online fix), then edits name,
+  executable, arguments and cover. There is no launch-mode choice. Proton,
+  WINEPREFIX and Windows components appear only for Windows Proton launches,
+  never for native Linux or plain store launches. The prefix row's Reset is
+  disabled without a custom prefix and asks for confirmation. The cover search
+  title, working directory, command preview, per-game environment and extra DLL
+  overrides are not exposed; the working directory is derived from the
+  executable when missing. Rows whose title is enough carry no description.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
   created if missing and removed when the game leaves the library. The entry
   icon is the executable icon when `icoextract` and `ffmpeg` are available,

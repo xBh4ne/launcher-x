@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.28-brightgreen?style=flat-square" alt="Download 1.0.28"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.29-brightgreen?style=flat-square" alt="Download 1.0.29"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -84,15 +84,15 @@ path.
   with `steam -applaunch <appid>`.
 - **Epic import** from the official native launcher's `installations.jsonl`,
   `library-cache.json` and `catalog-cache.json`. Games launch through the
-  `com.epicgames.launcher://` URI handler, or directly through Proton/umu if
-  preferred. Rescans drop Steam/Epic games whose install folder disappeared;
+  `com.epicgames.launcher://` URI handler; an online-fix switches to the direct
+  Proton path. Rescans drop Steam/Epic games whose install folder disappeared;
   a disabled source or an unmounted drive keeps its entries.
 - **Game folders.** Pick one or more folders; every direct subfolder becomes a
   game. Installers, crash handlers, updaters and redistributables are ignored
-  and the remaining executables are ranked. A clear winner is selected
-  automatically; when several plausible executables remain the game is imported
-  without guessing and a dialog asks which one starts it. The choice is saved
-  and reused. Display names come from the folder, then from a readable
+  and the remaining executables are ranked; a dual native Linux build is
+  preferred over its `.exe`. A clear winner is selected automatically; when
+  several plausible executables remain the game is imported without guessing
+  and a dialog asks which one starts it. The choice is saved and reused. Display names come from the folder, then from a readable
   executable name for generic folders (`Game`, `bin`, `Win64`, ...). Folder,
   display name and executable stay separate;
   ids are stable across rescans. Local games also get a one-way `.desktop`
@@ -150,10 +150,12 @@ path.
   on later launches; **Install Windows components** in the editor retries them.
   Microsoft files are downloaded by winetricks at runtime and are never stored
   in the repository; cabextract and curl or wget must be installed.
-- **Per-game editor** with autosave on focus loss / switch changes: name,
-  executable, arguments, launch mode, Proton (Global or a specific install),
-  WINEPREFIX and cover. **Remove** only hides a game from the library; it never deletes
-  files.
+- **Per-game editor** with autosave on focus loss / switch changes. A read-only
+  Info strip shows the game type, the engine chosen automatically, the platform
+  and whether an online-fix is active; there is no engine picker. It edits name,
+  executable, arguments and cover. Proton, WINEPREFIX and Windows components
+  appear only for Windows Proton launches. **Remove game** deletes the local
+  folder after confirmation; Steam and Epic entries have no remove action.
 - **First-run guide**: a short modal with what the system must provide, the
   install command for Arch, Debian/Ubuntu or Fedora detected from the system,
   a copy button and a "do not show again" switch.
@@ -295,14 +297,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.28-x86_64.AppImage`).
+(`RogueLauncher-1.0.29-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.28-x86_64.AppImage
-./RogueLauncher-1.0.28-x86_64.AppImage
+chmod +x RogueLauncher-1.0.29-x86_64.AppImage
+./RogueLauncher-1.0.29-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -314,7 +316,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.28-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.29-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source

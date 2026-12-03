@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adw::prelude::*;
 
 use launcherx_core::covers;
-use launcherx_core::executables::{self, ExecutableCandidate, ExecutableKind, ExecutableSelection};
+use launcherx_core::executables::{self, ExecutableCandidate, ExecutableSelection};
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import::local as local_import;
 use launcherx_core::model::{Game, LaunchMode, meta};
@@ -336,6 +336,66 @@ fn winetricks_preset_index(text: Option<&str>) -> u32 {
 
 type EditorSave = Rc<dyn Fn()>;
 
+fn info_cell(label: &str, value: &str, icon: Option<&str>, pill: Option<bool>) -> gtk::Box {
+    let cell = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .hexpand(true)
+        .css_classes(["info-cell"])
+        .build();
+    let caption = gtk::Label::builder()
+        .label(label.to_uppercase())
+        .xalign(0.0)
+        .css_classes(["info-caption"])
+        .build();
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    if let Some(icon) = icon {
+        let image = gtk::Image::from_icon_name(icon);
+        image.set_pixel_size(16);
+        image.add_css_class("info-icon");
+        row.append(&image);
+    }
+    if let Some(yes) = pill {
+        let pill = gtk::Label::builder()
+            .label(value)
+            .css_classes([
+                "info-pill",
+                if yes { "info-pill-on" } else { "info-pill-off" },
+            ])
+            .build();
+        row.append(&pill);
+    } else {
+        let value = gtk::Label::builder()
+            .label(value)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["info-value"])
+            .build();
+        row.append(&value);
+    }
+    cell.append(&caption);
+    cell.append(&row);
+    cell
+}
+
+/// Libadwaita caps AdwPreferencesPage content at 600 px. Let both the per-game
+/// editor and the global Preferences dialog use the full content width; the
+/// CSS rules below then apply one consistent 16 px lateral gutter.
+fn fill_preferences_page(widget: &gtk::Widget) {
+    if let Some(clamp) = widget.downcast_ref::<adw::Clamp>() {
+        clamp.set_maximum_size(1600);
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        fill_preferences_page(&next);
+        child = next.next_sibling();
+    }
+}
+
 pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let started = std::time::Instant::now();
     let state = ui.state.borrow();
@@ -350,11 +410,84 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     let dialog = adw::PreferencesDialog::builder()
         .title(game.name.as_str())
+        .content_width(720)
         .build();
     let page = adw::PreferencesPage::builder().build();
 
     // Filled in once all fields exist; path pickers call it after choosing.
     let save_holder: Rc<RefCell<Option<EditorSave>>> = Rc::new(RefCell::new(None));
+
+    let launch = game.effective_launch_mode();
+    let uses_proton = game.is_windows() && launch == LaunchMode::Umu;
+    let source_label = match game.source {
+        launcherx_core::model::Source::Steam => i18n::tr(lang, "steam"),
+        launcherx_core::model::Source::Epic => i18n::tr(lang, "epic"),
+        launcherx_core::model::Source::Local => i18n::tr(lang, "local_single"),
+    };
+    let platform_label = if game.is_windows() {
+        i18n::tr(lang, "windows")
+    } else {
+        i18n::tr(lang, "linux_native")
+    };
+    let engine_label = match launch {
+        LaunchMode::Steam => i18n::tr(lang, "engine_steam"),
+        LaunchMode::Epic => i18n::tr(lang, "engine_epic"),
+        LaunchMode::Native => i18n::tr(lang, "engine_native"),
+        LaunchMode::Umu => i18n::tr(lang, "engine_proton"),
+    };
+    let info_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "info"))
+        .build();
+    let info_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .homogeneous(true)
+        .spacing(0)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+    let source_icon = match game.source {
+        launcherx_core::model::Source::Steam => Some("steam-symbolic"),
+        launcherx_core::model::Source::Epic => Some("epic-symbolic"),
+        launcherx_core::model::Source::Local => Some("folder-symbolic"),
+    };
+    let mut info_cells = 0;
+    let mut add_info = |cell: gtk::Box| {
+        if info_cells > 0 {
+            cell.add_css_class("info-divider");
+        }
+        info_row.append(&cell);
+        info_cells += 1;
+    };
+    add_info(info_cell(
+        i18n::tr(lang, "game_type"),
+        source_label,
+        source_icon,
+        None,
+    ));
+    add_info(info_cell(
+        i18n::tr(lang, "engine"),
+        engine_label,
+        None,
+        None,
+    ));
+    add_info(info_cell(
+        i18n::tr(lang, "platform"),
+        platform_label,
+        None,
+        None,
+    ));
+    if game.is_windows() {
+        add_info(info_cell(
+            i18n::tr(lang, "online_fix"),
+            i18n::tr(lang, if game.online_fix { "yes" } else { "no" }),
+            None,
+            Some(game.online_fix),
+        ));
+    }
+    info_group.add(&info_row);
+    page.add(&info_group);
 
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
@@ -401,7 +534,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             },
         );
     });
-    general.add(&exe_row);
+    if game.source == launcherx_core::model::Source::Local {
+        general.add(&exe_row);
+    }
 
     let (args_row, args_entry) = plain_entry(
         i18n::tr(lang, "arguments"),
@@ -409,20 +544,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         i18n::tr(lang, "placeholder_arguments"),
     );
     general.add(&args_row);
-
-    let modes = [
-        LaunchMode::Steam,
-        LaunchMode::Epic,
-        LaunchMode::Umu,
-        LaunchMode::Native,
-    ];
-    let labels: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
-    let mode_index = modes
-        .iter()
-        .position(|mode| *mode == game.launch_mode)
-        .unwrap_or(2) as u32;
-    let mode_combo = combo_row(i18n::tr(lang, "launch_with"), &labels, mode_index);
-    general.add(&mode_combo);
 
     // Re-detect candidate executables inside the game folder.
     let exe_detect = path_button(i18n::tr(lang, "detect_executables"));
@@ -433,7 +554,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let game_id = game_id.to_string();
         let exe_row = exe_row.downgrade();
         let exe_value = exe_value.clone();
-        let mode_combo = mode_combo.clone();
         let holder = save_holder.clone();
         let root = root_for_detect.clone();
         move |candidate: ExecutableCandidate| {
@@ -441,11 +561,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 row.set_subtitle(&candidate.path.display().to_string());
             }
             *exe_value.borrow_mut() = Some(candidate.path.clone());
-            let mode = match candidate.kind {
-                ExecutableKind::Windows => 2,
-                ExecutableKind::Linux => 3,
-            };
-            mode_combo.set_selected(mode);
             if let Some(root) = root.as_ref() {
                 let mut state = ui.state.borrow_mut();
                 if let Some(game) = state.library.game_mut(&game_id) {
@@ -529,9 +644,11 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     // A picked prefix was a one-way choice: this restores the automatic
     // per-game prefix without closing the editor.
     let prefix_reset = path_button(i18n::tr(lang, "reset"));
+    prefix_reset.set_sensitive(game.prefix.is_some());
     prefix_row.add_suffix(&prefix_reset);
     let prefix_row_weak = prefix_row.downgrade();
     let prefix_value_weak = prefix_value.clone();
+    let prefix_reset_for_pick = prefix_reset.clone();
     let ui_for_prefix = ui.clone();
     let holder = save_holder.clone();
     prefix_pick.connect_clicked(move |_| {
@@ -539,11 +656,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             return;
         };
         let value = prefix_value_weak.clone();
+        let reset = prefix_reset_for_pick.clone();
         let ui = ui_for_prefix.clone();
         let holder = holder.clone();
         file_chooser(ui, "Select the WINEPREFIX directory", true, move |path| {
             row.set_subtitle(&path.display().to_string());
             *value.borrow_mut() = Some(path);
+            reset.set_sensitive(true);
             if let Some(save) = holder.borrow().as_ref() {
                 save();
             }
@@ -552,23 +671,62 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     {
         let prefix_row_weak = prefix_row.downgrade();
         let prefix_value = prefix_value.clone();
+        let prefix_reset_weak = prefix_reset.downgrade();
         let holder = save_holder.clone();
+        let ui_reset = ui.clone();
+        let game_name = game.name.clone();
+        let dialog_weak = dialog.downgrade();
         prefix_reset.connect_clicked(move |_| {
-            *prefix_value.borrow_mut() = None;
-            if let Some(row) = prefix_row_weak.upgrade() {
-                row.set_subtitle(i18n::tr(lang, "automatic_per_game"));
-            }
-            if let Some(save) = holder.borrow().as_ref() {
-                save();
+            let lang = i18n::resolve(ui_reset.state.borrow().settings.language.as_deref());
+            let alert = adw::AlertDialog::builder()
+                .heading(i18n::tr(lang, "reset_prefix_automatic"))
+                .body(i18n::tr(lang, "reset_prefix_automatic_body"))
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            alert.add_responses(&[
+                ("cancel", i18n::tr(lang, "cancel")),
+                ("reset", i18n::tr(lang, "reset")),
+            ]);
+            let prefix_row_weak = prefix_row_weak.clone();
+            let prefix_value = prefix_value.clone();
+            let prefix_reset_weak = prefix_reset_weak.clone();
+            let holder = holder.clone();
+            let ui_reset = ui_reset.clone();
+            let game_name = game_name.clone();
+            alert.connect_response(None, move |_, response| {
+                if response != "reset" {
+                    return;
+                }
+                *prefix_value.borrow_mut() = None;
+                if let Some(row) = prefix_row_weak.upgrade() {
+                    row.set_subtitle(i18n::tr(lang, "automatic_per_game"));
+                }
+                if let Some(button) = prefix_reset_weak.upgrade() {
+                    button.set_sensitive(false);
+                }
+                if let Some(save) = holder.borrow().as_ref() {
+                    save();
+                }
+                ui_reset.status_service.notify(
+                    crate::status::StatusLevel::Info,
+                    i18n::fill(lang, "status_prefix_automatic", &[("name", &game_name)]),
+                );
+            });
+            if let Some(dialog) = dialog_weak.upgrade() {
+                cursors::apply_on_map(&alert);
+                alert.present(Some(&dialog));
             }
         });
     }
     proton_group.add(&prefix_row);
 
-    page.add(&proton_group);
+    if uses_proton {
+        page.add(&proton_group);
+    }
 
     let redist_value = Rc::new(RefCell::new(game.winetricks_verbs.clone()));
-    if game.is_windows() && game.launch_mode == LaunchMode::Umu {
+    if uses_proton {
         let components_group = adw::PreferencesGroup::builder()
             .title(i18n::tr(lang, "windows_components"))
             .build();
@@ -908,6 +1066,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         page.add(&actions);
     }
     dialog.add(&page);
+    fill_preferences_page(page.upcast_ref());
     let ui_close = ui.clone();
     let editor_id = game_id.to_string();
     let holder = save_holder.clone();
@@ -929,7 +1088,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let game_id = game_id.to_string();
         let name_entry = name_entry.clone();
         let args_entry = args_entry.clone();
-        let mode_combo = mode_combo.clone();
         let proton_combo = proton_combo.clone();
         let installed = installed.clone();
         let exe_value = exe_value.clone();
@@ -939,7 +1097,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         move || {
             let name = name_entry.text().trim().to_string();
             let name_changed = !name.is_empty() && name != *last_name.borrow();
-            let mode = modes[mode_combo.selected() as usize];
             let proton_selected = proton_combo.selected() as usize;
             let proton_path = proton_selected
                 .checked_sub(1)
@@ -948,7 +1105,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             let mut structure_changed = false;
             let mut state = ui.state.borrow_mut();
             if let Some(game) = state.library.game_mut(&game_id) {
-                let mode_changed = mode != game.launch_mode;
                 if !name.is_empty() {
                     game.name = name.clone();
                 }
@@ -961,15 +1117,35 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                     );
                 }
                 game.arguments = args_entry.text().to_string();
-                game.launch_mode = mode;
-                if mode_changed {
-                    game.meta
-                        .insert("launch_mode_user_set".into(), serde_json::Value::Bool(true));
-                }
                 game.executable = exe_value.borrow().clone();
-                game.proton = proton_path;
-                game.prefix = prefix_value.borrow().clone();
-                game.winetricks_verbs = redist_value.borrow().clone();
+                if let Some(exe) = &game.executable {
+                    let windows = exe
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+                    if game.source == launcherx_core::model::Source::Local {
+                        game.meta.insert(
+                            meta::PLATFORM.into(),
+                            serde_json::Value::String(
+                                if windows { "windows" } else { "linux" }.to_string(),
+                            ),
+                        );
+                    }
+                }
+                game.launch_mode = game.effective_launch_mode();
+                let use_proton = game.is_windows() && game.launch_mode == LaunchMode::Umu;
+                if use_proton {
+                    game.proton = proton_path;
+                    game.prefix = prefix_value.borrow().clone();
+                    game.winetricks_verbs = redist_value.borrow().clone();
+                } else {
+                    game.proton = None;
+                    game.prefix = None;
+                    game.winetricks_verbs = None;
+                    if game.launch_mode == LaunchMode::Native {
+                        game.online_fix = false;
+                    }
+                }
                 structure_changed = name_changed;
             }
             drop(state);
@@ -1011,10 +1187,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let save_focus = save.clone();
         focus.connect_leave(move |_| save_focus());
         entry.add_controller(focus);
-    }
-    {
-        let save = save.clone();
-        mode_combo.connect_selected_notify(move |_| save());
     }
     {
         let save = save.clone();
@@ -2183,6 +2355,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     page.add(&interface_group);
 
     dialog.add(&page);
+    fill_preferences_page(page.upcast_ref());
     let ui_close = ui.clone();
     dialog.connect_closed(move |_| {
         persist(&ui_close);

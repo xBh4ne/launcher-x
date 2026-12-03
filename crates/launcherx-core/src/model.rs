@@ -181,6 +181,24 @@ impl Game {
             .unwrap_or(&self.name)
     }
 
+    /// The engine the launcher must use. This is derived, never a user
+    /// preference: stores stay on their client, local games prefer a native
+    /// Linux build and fall back to Proton for Windows executables.
+    pub fn effective_launch_mode(&self) -> LaunchMode {
+        match self.source {
+            Source::Steam if !self.online_fix => LaunchMode::Steam,
+            Source::Epic if !self.online_fix => LaunchMode::Epic,
+            Source::Local => {
+                if self.is_windows() || self.executable.is_none() {
+                    LaunchMode::Umu
+                } else {
+                    LaunchMode::Native
+                }
+            }
+            _ => LaunchMode::Umu,
+        }
+    }
+
     pub fn is_windows(&self) -> bool {
         self.meta_str(meta::PLATFORM)
             .map(|platform| platform.eq_ignore_ascii_case("windows"))
@@ -220,6 +238,34 @@ pub struct MergeStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_mode_is_derived_from_source_and_platform() {
+        let steam = Game::new("steam:1", "Steam", Source::Steam, LaunchMode::Umu);
+        assert_eq!(steam.effective_launch_mode(), LaunchMode::Steam);
+        let mut steam_fix = steam.clone();
+        steam_fix.online_fix = true;
+        assert_eq!(steam_fix.effective_launch_mode(), LaunchMode::Umu);
+
+        let epic = Game::new("epic:1:1", "Epic", Source::Epic, LaunchMode::Steam);
+        assert_eq!(epic.effective_launch_mode(), LaunchMode::Epic);
+
+        let mut native = Game::new("local:1", "Native", Source::Local, LaunchMode::Umu);
+        native.meta.insert(
+            meta::PLATFORM.into(),
+            serde_json::Value::String("linux".into()),
+        );
+        native.executable = Some(std::path::PathBuf::from("/games/native"));
+        assert_eq!(native.effective_launch_mode(), LaunchMode::Native);
+
+        let mut windows = Game::new("local:2", "Windows", Source::Local, LaunchMode::Native);
+        windows.meta.insert(
+            meta::PLATFORM.into(),
+            serde_json::Value::String("windows".into()),
+        );
+        windows.executable = Some(std::path::PathBuf::from("/games/game.exe"));
+        assert_eq!(windows.effective_launch_mode(), LaunchMode::Umu);
+    }
 
     #[test]
     fn search_title_falls_back_to_display_name() {

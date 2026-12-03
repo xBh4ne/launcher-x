@@ -300,7 +300,10 @@ pub fn activate(
     let _ = std::fs::create_dir_all(dirs.logs_dir());
 
     let loaded_settings = settings::load_settings(&dirs.settings_file());
-    let loaded_library = Library::open(dirs.library_file());
+    let mut loaded_library = Library::open(dirs.library_file());
+    if loaded_library.library.normalize_launch_modes() > 0 {
+        let _ = loaded_library.library.save();
+    }
     let lang = i18n::resolve(loaded_settings.settings.language.as_deref());
     let mut warnings = Vec::new();
     if let Some(warning) = loaded_settings.warning {
@@ -2548,6 +2551,7 @@ impl Ui {
                     .map(|game| game.id.clone())
                     .collect();
                 let stats = state.library.upsert_imported(report.games);
+                state.library.normalize_launch_modes();
                 let roots = state.settings.local_library_dirs.clone();
                 let removed = if state.settings.scan_local {
                     state.library.prune_missing_local(&roots)

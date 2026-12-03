@@ -66,6 +66,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Epic Games",
             It => "Epic Games",
         },
+        "local_single" => match lang {
+            En => "Local",
+            It => "Locale",
+        },
         "local" => match lang {
             En => "Local games",
             It => "Giochi locali",
@@ -155,6 +159,64 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "game" => match lang {
             En => "Game",
             It => "Gioco",
+        },
+        "info" => match lang {
+            En => "Info",
+            It => "Info",
+        },
+        "game_type" => match lang {
+            En => "Game type",
+            It => "Tipo di gioco",
+        },
+        "platform" => match lang {
+            En => "Platform",
+            It => "Piattaforma",
+        },
+        "windows" => match lang {
+            En => "Windows",
+            It => "Windows",
+        },
+        "linux_native" => match lang {
+            En => "Linux native",
+            It => "Linux nativo",
+        },
+        "engine_steam" => match lang {
+            En => "Steam",
+            It => "Steam",
+        },
+        "engine_epic" => match lang {
+            En => "Epic Games",
+            It => "Epic Games",
+        },
+        "engine_native" => match lang {
+            En => "Native",
+            It => "Nativo",
+        },
+        "engine_proton" => match lang {
+            En => "Proton",
+            It => "Proton",
+        },
+        "yes" => match lang {
+            En => "Yes",
+            It => "Sì",
+        },
+        "no" => match lang {
+            En => "No",
+            It => "No",
+        },
+        "reset_prefix_automatic" => match lang {
+            En => "Reset prefix",
+            It => "Ripristina prefisso",
+        },
+        "reset_prefix_automatic_body" => match lang {
+            En => "Use the automatic per-game WINEPREFIX? The custom path will be forgotten.",
+            It => {
+                "Usare il WINEPREFIX automatico per gioco? Il percorso personalizzato verrà dimenticato."
+            }
+        },
+        "status_prefix_automatic" => match lang {
+            En => "{name}: automatic prefix restored",
+            It => "{name}: prefisso automatico ripristinato",
         },
         "name" => match lang {
             En => "Name",

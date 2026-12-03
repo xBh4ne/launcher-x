@@ -124,6 +124,23 @@ impl Library {
         }
     }
 
+    /// Recomputes the launch mode from the source, platform and online fix.
+    /// Older libraries may have a manual Steam/Epic/Proton choice stored.
+    pub fn normalize_launch_modes(&mut self) -> usize {
+        let mut changed = 0;
+        for game in &mut self.file.games {
+            let mode = game.effective_launch_mode();
+            if game.launch_mode != mode {
+                game.launch_mode = mode;
+                changed += 1;
+            }
+            if game.meta.remove("launch_mode_user_set").is_some() {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     pub fn upsert_imported(&mut self, incoming: Vec<Game>) -> MergeStats {
         use std::collections::HashMap;
 
@@ -311,6 +328,27 @@ fn merge_imported(existing: &mut Game, mut new_game: Game) {
         .unwrap_or(false);
     if !custom_name {
         existing.name = new_game.name.clone();
+    }
+
+    // A native Linux build wins over an older Windows choice. This also
+    // clears Windows-only settings that would otherwise stay in the editor.
+    let native_upgrade = existing.source == Source::Local
+        && existing.is_windows()
+        && !new_game.is_windows()
+        && new_game.executable.is_some();
+    if native_upgrade {
+        existing.executable = new_game.executable.take();
+        existing.working_dir = new_game.working_dir.take();
+        existing.meta.insert(
+            meta::PLATFORM.into(),
+            serde_json::Value::String("linux".to_string()),
+        );
+        existing.prefix = None;
+        existing.proton = None;
+        existing.winetricks_verbs = None;
+        existing.online_fix = false;
+        existing.overrides.clear();
+        existing.meta.remove("online_fix_user_set");
     }
 
     // Keep a working executable chosen by the user; otherwise take the newly
@@ -502,6 +540,19 @@ mod tests {
         assert!(!library.ignored().contains("local:1"));
         let stats = library.upsert_imported(vec![steam_game("local:1", "Game")]);
         assert_eq!(stats.added, 1);
+    }
+
+    #[test]
+    fn manual_launch_mode_choices_are_recomputed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = Game::new("steam:1", "Steam", Source::Steam, LaunchMode::Umu);
+        game.meta
+            .insert("launch_mode_user_set".into(), Value::Bool(true));
+        library.upsert_imported(vec![game]);
+        assert_eq!(library.normalize_launch_modes(), 2);
+        assert_eq!(library.games()[0].launch_mode, LaunchMode::Steam);
+        assert!(!library.games()[0].meta.contains_key("launch_mode_user_set"));
     }
 
     #[test]

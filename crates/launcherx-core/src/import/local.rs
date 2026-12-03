@@ -190,6 +190,20 @@ pub fn apply_executable(game: &mut Game, root: &Path, exe: &ExecutableCandidate)
     game.meta.remove(meta::NEEDS_EXE_CHOICE);
     game.meta.remove(meta::EXE_CANDIDATES);
 
+    if exe.kind == ExecutableKind::Linux {
+        // A native build has no Proton prefix and no Windows online fix.
+        game.prefix = None;
+        game.proton = None;
+        game.winetricks_verbs = None;
+        game.online_fix = false;
+        game.overrides.clear();
+        game.meta.remove(meta::FIX_DLLS);
+        game.meta.remove(meta::FIX_MARKERS);
+        game.meta.remove(meta::FIX_DIR);
+        game.meta.remove("onlinefix_app_id");
+        return;
+    }
+
     let fix = fixes::detect(exe.path.parent().unwrap_or(root), Some(root));
     game.online_fix = fix.detected;
     if fix.detected {
