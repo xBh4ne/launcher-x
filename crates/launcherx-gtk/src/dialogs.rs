@@ -340,17 +340,22 @@ fn info_cell(label: &str, value: &str, icon: Option<&str>, pill: Option<bool>) -
     let cell = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(3)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Center)
         .hexpand(true)
         .css_classes(["info-cell"])
         .build();
     let caption = gtk::Label::builder()
         .label(label.to_uppercase())
-        .xalign(0.0)
+        .xalign(0.5)
+        .halign(gtk::Align::Center)
+        .justify(gtk::Justification::Center)
         .css_classes(["info-caption"])
         .build();
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
+        .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .build();
     if let Some(icon) = icon {
@@ -371,7 +376,9 @@ fn info_cell(label: &str, value: &str, icon: Option<&str>, pill: Option<bool>) -
     } else {
         let value = gtk::Label::builder()
             .label(value)
-            .xalign(0.0)
+            .xalign(0.5)
+            .halign(gtk::Align::Center)
+            .justify(gtk::Justification::Center)
             .wrap(true)
             .css_classes(["info-value"])
             .build();
@@ -427,10 +434,12 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let platform_label = if game.is_windows() {
         i18n::tr(lang, "windows")
     } else {
-        i18n::tr(lang, "linux_native")
+        i18n::tr(lang, "linux")
     };
     let engine_label = match launch {
-        LaunchMode::Steam => i18n::tr(lang, "engine_steam"),
+        // Steam still launches through its client, but it runs the game with
+        // Proton; showing "Steam" here would just repeat the platform value.
+        LaunchMode::Steam => i18n::tr(lang, "engine_proton"),
         LaunchMode::Epic => i18n::tr(lang, "engine_epic"),
         LaunchMode::Native => i18n::tr(lang, "engine_native"),
         LaunchMode::Umu => i18n::tr(lang, "engine_proton"),
@@ -478,7 +487,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         None,
         None,
     ));
-    if game.is_windows() {
+    if game.source == launcherx_core::model::Source::Local && game.is_windows() {
         add_info(info_cell(
             i18n::tr(lang, "online_fix"),
             i18n::tr(lang, if game.online_fix { "yes" } else { "no" }),

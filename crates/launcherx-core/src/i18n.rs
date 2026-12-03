@@ -184,6 +184,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Windows",
             It => "Windows",
         },
+        "linux" => match lang {
+            En => "Linux",
+            It => "Linux",
+        },
         "linux_native" => match lang {
             En => "Linux native",
             It => "Linux nativo",
