@@ -295,6 +295,64 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .css_classes(["grid-title"])
         .build();
     title.append(&name_scroll);
+    if std::env::var_os("LX_SHOW_TITLES").is_some() {
+        title.add_css_class("force-visible");
+    }
+    if std::env::var_os("LX_TITLE_DIAG").is_some() {
+        let name_probe = name.clone();
+        let scroll_probe = name_scroll.clone();
+        let title_probe = title.clone();
+        let game_name = game.name.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            let layout = name_probe.layout();
+            let (logical, ink) = layout.pixel_extents();
+            let measure = name_probe.measure(gtk::Orientation::Vertical, name_probe.width().max(1));
+            let desc = layout
+                .font_description()
+                .or_else(|| name_probe.pango_context().font_description());
+            let (font_desc, ascent, descent, font_height) = match desc {
+                Some(desc) => match name_probe.pango_context().load_font(&desc) {
+                    Some(font) => {
+                        let metrics = font.metrics(None);
+                        (
+                            desc.to_string(),
+                            metrics.ascent(),
+                            metrics.descent(),
+                            metrics.height(),
+                        )
+                    }
+                    None => (desc.to_string(), 0, 0, 0),
+                },
+                None => ("<none>".to_string(), 0, 0, 0),
+            };
+            eprintln!(
+                "TITLE_DIAG name={:?} label={}x{} scroll={} title={} measure={:?} logical={:?} ink={:?} font={:?} ascent={} descent={} height={} mapped={} realized={}",
+                game_name,
+                name_probe.width(),
+                name_probe.height(),
+                scroll_probe.height(),
+                title_probe.height(),
+                measure,
+                logical,
+                ink,
+                font_desc,
+                ascent,
+                descent,
+                font_height,
+                name_probe.is_mapped(),
+                name_probe.is_realized(),
+            );
+            let slack = scroll_probe.height() - ink.height();
+            eprintln!(
+                "TITLE_CLIP name={:?} viewport={} ink={} slack={} ok={}",
+                game_name,
+                scroll_probe.height(),
+                ink.height(),
+                slack,
+                slack >= 2,
+            );
+        });
+    }
 
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
     cover_stack.add_overlay(&placeholder);

@@ -162,9 +162,11 @@ accounts, no logins, no game installation/update management.
   2:3 cover ratio and show only the game name: no source badge, no wrapping,
   and a marquee scroll on hover when the title is too long. The title is an
   overlay on the bottom of the cover, hidden until hover, over a dark gradient;
-  it is never measured, so the card height is exactly the cover, and its
-  scroller propagates the full title height so glyph tops are never clipped.
-  The cover width fixes the tile width so columns follow the cover
+  it is never measured, so the card height is exactly the cover. Its scroller
+  propagates the full title height and gives the label 3 px of top and bottom
+  safety padding; the gradient padding is reduced by the same amount, so text
+  position and card size stay unchanged while hinting differences cannot clip
+  glyph tops. The cover width fixes the tile width so columns follow the cover
   size slider. A game without a cover shows a transparent controller icon over
   the same rounded cover background, with no extra box or shadow. Game
   lifecycle states use a
@@ -593,7 +595,10 @@ A GUI smoke test is useful after UI changes: the window must open, scan local
 Steam/Epic data and keep running until closed. For Big Picture, start with
 `--big-picture`, verify entry/exit (`Esc`, controller B/Back, `Ctrl+B`), section
 switching, detail/play and settings. `LAUNCHERX_GAMEPAD_DEVICE` can point at a
-FIFO for self-contained controller navigation tests.
+FIFO for self-contained controller navigation tests. `LX_SHOW_TITLES=1
+LX_TITLE_DIAG=1` forces every grid title visible and prints `TITLE_CLIP` with
+viewport/ink/slack for each tile; every line must end with `ok=true`. Run it on
+the native build and the AppImage.
 
 ## Maintenance
 
