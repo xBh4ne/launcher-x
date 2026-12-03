@@ -156,11 +156,15 @@ accounts, no logins, no game installation/update management.
   cached on disk (`cache/animations`, pruned to 1 GiB) and warmed in the
   background, so a loop is decoded only when the cover is new and scrolling
   starts immediately. At most eight covers are decoded at once; a gdk-pixbuf
-  fallback streams frames for files the fast decoders reject. Grid tiles keep a 2:3
-  cover ratio and show only the game name: no source badge, no wrapping, and a
-  marquee scroll on hover when the title is too long (padding is around the
-  text only). The cover width fixes the tile width so columns follow the cover
-  size slider. A play icon fades in on hover. Game lifecycle states use a
+  fallback streams frames for files the fast decoders reject. Grid tiles keep a
+  2:3 cover ratio and show only the game name: no source badge, no wrapping,
+  and a marquee scroll on hover when the title is too long. The title is an
+  overlay on the bottom of the cover, hidden until hover, over a dark gradient;
+  it is never measured, so the card height is exactly the cover. The cover
+  width fixes the tile width so columns follow the cover
+  size slider. A game without a cover shows a transparent controller icon over
+  the same rounded cover background, with no extra box or shadow. Game
+  lifecycle states use a
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while
   running, orange stopping, red error, nothing when idle.
@@ -203,8 +207,9 @@ accounts, no logins, no game installation/update management.
   (`x_i = round(i * (W + GAP) / cols)`, width to the next boundary minus the
   gap), so the right edge lands on the pixel with no drift. All of it happens
   in measure/allocate: no timers, polling or debounce, and the grid width
-  change is synchronous with the resize. Cards use an `AspectFrame` (2:3) plus
-  the title for their height-for-width measurement, and thumbnails use one
+  change is synchronous with the resize. Cards use an `AspectFrame` (2:3) for
+  their height-for-width measurement; the title is a non-measured overlay.
+  Thumbnails use one
   canonical size per preset bucket (240x360 up to 440x660 for Colossal), so a
   resize never re-decodes a cover; changing to another bucket reloads once.
   The container measures one card wide, so the window can always shrink.

@@ -25,7 +25,7 @@ use launcherx_core::library::Library;
 use launcherx_core::model::{Game, LaunchMode, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
-use launcherx_core::settings::{self, CoverType, Settings};
+use launcherx_core::settings::{self, CoverSize, CoverType, Settings};
 use launcherx_core::util::{self, ProcessRoot};
 use launcherx_core::winetricks;
 
@@ -457,6 +457,7 @@ pub fn activate(
     grid.set_margin_start(16);
     grid.set_margin_end(16);
     grid.add_css_class("card-grid");
+    apply_cover_size_class(&grid, state.settings.cover_size);
     grid.set_min_width(state.settings.cover_size.width());
     let scrolled = gtk::ScrolledWindow::builder()
         .hexpand(true)
@@ -1254,8 +1255,9 @@ impl Ui {
     /// Applies the desktop cover preset. The grid lays itself out again in the
     /// same allocation pass, so the gap rule never changes.
     pub fn apply_cover_size(self: &Rc<Self>) {
-        let width = self.state.borrow().settings.cover_size.width();
-        self.grid.set_min_width(width);
+        let size = self.state.borrow().settings.cover_size;
+        apply_cover_size_class(&self.grid, size);
+        self.grid.set_min_width(size.width());
     }
 
     /// Visible game ids in display order, computed once per rebuild.
@@ -3299,6 +3301,30 @@ impl Ui {
             },
         );
     }
+}
+
+/// Applies the cover-size class used by the title font and gradient. Changing
+/// the preset updates the existing tiles without rebuilding or re-decoding
+/// their covers.
+fn apply_cover_size_class(grid: &card_grid::CardGrid, size: CoverSize) {
+    for class in [
+        "grid-size-tiny",
+        "grid-size-small",
+        "grid-size-medium",
+        "grid-size-large",
+        "grid-size-huge",
+        "grid-size-colossal",
+    ] {
+        grid.remove_css_class(class);
+    }
+    grid.add_css_class(match size {
+        CoverSize::Tiny => "grid-size-tiny",
+        CoverSize::Small => "grid-size-small",
+        CoverSize::Medium => "grid-size-medium",
+        CoverSize::Large => "grid-size-large",
+        CoverSize::Huge => "grid-size-huge",
+        CoverSize::Colossal => "grid-size-colossal",
+    });
 }
 
 fn removable_local_root(root: &Path, protected_roots: &[PathBuf]) -> bool {

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.25-brightgreen?style=flat-square" alt="Download 1.0.25"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.26-brightgreen?style=flat-square" alt="Download 1.0.26"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -124,9 +124,9 @@ path.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns
   follows the window width and the tiles stretch so every row ends flush. Tiles
-  show only the game name, scroll long titles on hover, fade in a play icon and
-  show a spinner while launching. Left-click a tile to play, right-click it to
-  edit.
+  are just the cover: the game name fades in on hover over a dark bottom
+  gradient and scrolls when too long, with a launching spinner during the
+  session. Left-click a tile to play, right-click it to edit.
 - **Big Picture.** A PS5-inspired, fullscreen, controller-first presentation of
   the same library. Home shows an unfiltered horizontal rail with every game
   (most recently played first), a full-bleed SteamGridDB hero, a transparent
@@ -295,14 +295,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.25-x86_64.AppImage`).
+(`RogueLauncher-1.0.26-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.25-x86_64.AppImage
-./RogueLauncher-1.0.25-x86_64.AppImage
+chmod +x RogueLauncher-1.0.26-x86_64.AppImage
+./RogueLauncher-1.0.26-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -314,7 +314,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.25-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.26-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source

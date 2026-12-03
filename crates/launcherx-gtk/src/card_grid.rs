@@ -89,7 +89,7 @@ mod imp {
 
     impl LayoutManagerImpl for GridLayout {
         fn request_mode(&self, _widget: &gtk::Widget) -> gtk::SizeRequestMode {
-            // The height depends on the width: cards are 2:3 plus the title.
+            // The height depends on the width: cards are exactly the 2:3 cover.
             gtk::SizeRequestMode::HeightForWidth
         }
 
@@ -268,7 +268,7 @@ impl CardGrid {
 }
 
 /// Natural height of the first visible card at `card_w`. Every card has the
-/// same height: a 2:3 cover plus a single-line title.
+/// same height: the 2:3 cover; the title is an overlay and never measured.
 fn card_height(widget: &gtk::Widget, card_w: i32) -> i32 {
     let mut child = widget.first_child();
     while let Some(current) = child {

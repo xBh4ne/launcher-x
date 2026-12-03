@@ -120,6 +120,78 @@ impl SpinWheel {
     }
 }
 
+/// Starts the hover marquee when the title is wider than its viewport.
+/// The range comes from the scroller adjustment, not the label's layout:
+/// inside an overlay GTK can allocate the label at the viewport width even
+/// when its text is longer, which previously made the range look like zero.
+fn start_marquee(scroll: &gtk::ScrolledWindow, marquee: &Rc<RefCell<Option<glib::SourceId>>>) {
+    if marquee.borrow().is_some() {
+        return;
+    }
+    let adjustment = scroll.hadjustment();
+    let range = (adjustment.upper() - adjustment.page_size()).max(0.0);
+    if range <= 2.0 {
+        return;
+    }
+    adjustment.set_value(0.0);
+
+    #[derive(Clone, Copy)]
+    enum Phase {
+        StartPause,
+        Scrolling,
+        EndPause,
+    }
+    const FRAME_MS: u64 = 33;
+    // One second at each end: first letters, then last letters.
+    const EDGE_PAUSE_TICKS: u32 = 30;
+
+    let phase = Rc::new(Cell::new(Phase::StartPause));
+    let ticks = Rc::new(Cell::new(0u32));
+    let scroll_weak = scroll.downgrade();
+    let slot = marquee.clone();
+    let id = glib::timeout_add_local(Duration::from_millis(FRAME_MS), move || {
+        let Some(scroll) = scroll_weak.upgrade() else {
+            *slot.borrow_mut() = None;
+            return glib::ControlFlow::Break;
+        };
+        let hadj = scroll.hadjustment();
+        let range = (hadj.upper() - hadj.page_size()).max(0.0);
+        if range <= 2.0 {
+            *slot.borrow_mut() = None;
+            return glib::ControlFlow::Break;
+        }
+        let tick = ticks.get() + 1;
+        ticks.set(tick);
+        match phase.get() {
+            Phase::StartPause => {
+                if tick >= EDGE_PAUSE_TICKS {
+                    phase.set(Phase::Scrolling);
+                    ticks.set(0);
+                }
+            }
+            Phase::Scrolling => {
+                let next = hadj.value() + 1.0;
+                if next >= range {
+                    hadj.set_value(range);
+                    phase.set(Phase::EndPause);
+                    ticks.set(0);
+                } else {
+                    hadj.set_value(next);
+                }
+            }
+            Phase::EndPause => {
+                if tick >= EDGE_PAUSE_TICKS {
+                    hadj.set_value(0.0);
+                    phase.set(Phase::StartPause);
+                    ticks.set(0);
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    *marquee.borrow_mut() = Some(id);
+}
+
 pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
     let lang = ui.lang();
     let button = gtk::Button::builder()
@@ -153,14 +225,7 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .pixel_size(56)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
-        .css_classes(["grid-cover"])
-        .build();
-    let play_icon = gtk::Image::builder()
-        .icon_name("media-playback-start-symbolic")
-        .pixel_size(56)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .css_classes(["hover-play"])
+        .css_classes(["placeholder-icon"])
         .build();
     let hover = gtk::Box::builder()
         .halign(gtk::Align::Fill)
@@ -206,10 +271,42 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
     status_overlay.set_opacity(0.0);
     status_overlay.set_visible(false);
 
+    // Title over the cover: hidden until hover, with a bottom shadow that
+    // keeps long white names readable on any artwork.
+    let name = gtk::Label::builder()
+        .label(&game.name)
+        .xalign(0.0)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .css_classes(["grid-title-label"])
+        .build();
+    let name_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hexpand(true)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .halign(gtk::Align::Fill)
+        .can_target(false)
+        .child(&name)
+        .build();
+    let title = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::End)
+        .hexpand(true)
+        .can_target(false)
+        .css_classes(["grid-title"])
+        .build();
+    title.append(&name_scroll);
+
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
     cover_stack.add_overlay(&placeholder);
     cover_stack.add_overlay(&hover);
-    cover_stack.add_overlay(&play_icon);
+    cover_stack.add_overlay(&title);
+    // The overlay must never widen the card: the scroller already caps the
+    // label's natural width, but an unmeasured overlay guarantees it.
+    cover_stack.set_measure_overlay(&title, false);
     cover_stack.add_overlay(&status_overlay);
     // Show the placeholder only while no cover has been decoded; GtkPicture
     // loads static files asynchronously and reports the result via `paintable`.
@@ -226,96 +323,20 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .build();
     box_.append(&aspect);
 
-    // Name: padded container with a scrolling title that only moves when the
-    // text does not fit inside the padded area.
-    let name = gtk::Label::builder()
-        .label(&game.name)
-        .xalign(0.0)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Center)
-        .css_classes(["dim-label"])
-        .build();
-    let name_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::External)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .hexpand(true)
-        .propagate_natural_width(false)
-        .child(&name)
-        .build();
-    let name_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .margin_top(4)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    name_box.append(&name_scroll);
-    box_.append(&name_box);
-
     button.set_child(Some(&box_));
 
-    // Marquee: scroll the title when it does not fit the tile.
+    // Marquee: scroll the title when it does not fit the tile. The title is
+    // only visible on hover, so the timer exists only while the pointer is
+    // over the card.
     let marquee = Rc::new(RefCell::new(None::<glib::SourceId>));
-    let name_weak = name.downgrade();
     let scroll_weak = name_scroll.downgrade();
     let motion = gtk::EventControllerMotion::new();
     {
         let marquee = marquee.clone();
         let scroll_weak = scroll_weak.clone();
         motion.connect_enter(move |_, _, _| {
-            let (Some(name), Some(scroll)) = (name_weak.upgrade(), scroll_weak.upgrade()) else {
-                return;
-            };
-            let range = (name.layout().pixel_size().0 - scroll.width()).max(0) as f64;
-            if range > 2.0 {
-                #[derive(Clone, Copy)]
-                enum Phase {
-                    Scrolling,
-                    EndPause,
-                    LoopPause,
-                }
-                const FRAME_MS: u64 = 33;
-                const END_PAUSE_TICKS: u32 = 60; // ~2 s reading the end
-                const LOOP_PAUSE_TICKS: u32 = 15; // ~0.5 s after the reset
-
-                let phase = Rc::new(Cell::new(Phase::Scrolling));
-                let ticks = Rc::new(Cell::new(0u32));
-                let scroll_weak = scroll_weak.clone();
-                let id = glib::timeout_add_local(Duration::from_millis(FRAME_MS), move || {
-                    let Some(scroll) = scroll_weak.upgrade() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    let hadj = scroll.hadjustment();
-                    let tick = ticks.get() + 1;
-                    ticks.set(tick);
-                    match phase.get() {
-                        Phase::Scrolling => {
-                            let next = hadj.value() + 1.0;
-                            if next >= range {
-                                hadj.set_value(range);
-                                phase.set(Phase::EndPause);
-                                ticks.set(0);
-                            } else {
-                                hadj.set_value(next);
-                            }
-                        }
-                        Phase::EndPause => {
-                            if tick >= END_PAUSE_TICKS {
-                                hadj.set_value(0.0);
-                                phase.set(Phase::LoopPause);
-                                ticks.set(0);
-                            }
-                        }
-                        Phase::LoopPause => {
-                            if tick >= LOOP_PAUSE_TICKS {
-                                phase.set(Phase::Scrolling);
-                                ticks.set(0);
-                            }
-                        }
-                    }
-                    glib::ControlFlow::Continue
-                });
-                *marquee.borrow_mut() = Some(id);
+            if let Some(scroll) = scroll_weak.upgrade() {
+                start_marquee(&scroll, &marquee);
             }
         });
     }
@@ -331,7 +352,6 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         });
     }
     button.add_controller(motion);
-
     // A legacy controller in the capture phase sees the raw button press
     // before GtkButton/GtkListBoxRow consume it, so mouse actions are reliable.
     let controller = gtk::EventControllerLegacy::new();
