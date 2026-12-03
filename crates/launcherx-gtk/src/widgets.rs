@@ -285,7 +285,6 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .vscrollbar_policy(gtk::PolicyType::Never)
         .hexpand(true)
         .propagate_natural_width(false)
-        .propagate_natural_height(false)
         .halign(gtk::Align::Fill)
         .can_target(false)
         .child(&name)

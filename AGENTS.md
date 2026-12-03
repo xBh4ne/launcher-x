@@ -160,8 +160,9 @@ accounts, no logins, no game installation/update management.
   2:3 cover ratio and show only the game name: no source badge, no wrapping,
   and a marquee scroll on hover when the title is too long. The title is an
   overlay on the bottom of the cover, hidden until hover, over a dark gradient;
-  it is never measured, so the card height is exactly the cover. The cover
-  width fixes the tile width so columns follow the cover
+  it is never measured, so the card height is exactly the cover, and its
+  scroller propagates the full title height so glyph tops are never clipped.
+  The cover width fixes the tile width so columns follow the cover
   size slider. A game without a cover shows a transparent controller icon over
   the same rounded cover background, with no extra box or shadow. Game
   lifecycle states use a
