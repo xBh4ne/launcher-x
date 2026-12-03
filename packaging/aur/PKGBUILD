@@ -1,8 +1,8 @@
 # Maintainer: Rogue Launcher maintainers
 pkgname=rogue-launcher
-pkgver=1.0.28
+pkgver=1.0.29
 pkgrel=1
-_commit=8d1dab1e89fce523a4d95624234babdce0a160f9
+_commit=396ee674df6e6a9ebd9373d17db581958c555b95
 pkgdesc="A minimal Linux game launcher for Steam, Epic and DRM-free games"
 arch=('x86_64')
 url="https://github.com/xBh4ne/rogue-launcher"
@@ -26,7 +26,7 @@ optdepends=(
   'icoextract: extract icons from Windows executables'
 )
 source=("$pkgname-$pkgver.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/$_commit")
-sha256sums=('8ebcc3919997393a0772649739b686fa5a932d5b0d8c804a1b81c9cfadd07b40')
+sha256sums=('134b6442fbe6d9c4dc7459652eee207f7ec2eb1b4a2e9c80055e2f06340e6166')
 
 build() {
   cd "$srcdir/rogue-launcher-$_commit"
