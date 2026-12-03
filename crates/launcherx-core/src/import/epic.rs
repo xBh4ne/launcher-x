@@ -411,6 +411,39 @@ mod tests {
     }
 
     #[test]
+    fn fake_install_log_imports_installed_games_and_skips_uninstalled_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let epic_dir = temp.path().join("epic");
+        let game_dir = temp.path().join("Fake Epic Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&epic_dir).unwrap();
+        let line = serde_json::json!({
+            "installationId": "A",
+            "dir": game_dir,
+            "namespace": "ns",
+            "itemId": "item",
+            "artifactId": "App",
+            "complete": true,
+        })
+        .to_string();
+        fs::write(epic_dir.join("installations.jsonl"), line).unwrap();
+
+        let settings = Settings {
+            epic_data_dir: Some(epic_dir.clone()),
+            ..Default::default()
+        };
+        let report = import(&settings).unwrap();
+        assert_eq!(report.games.len(), 1);
+        assert_eq!(report.games[0].id, "epic:ns:item");
+
+        // Uninstalling the game deletes its folder; the launcher log remains,
+        // but the importer must no longer report it.
+        fs::remove_dir_all(&game_dir).unwrap();
+        let report = import(&settings).unwrap();
+        assert!(report.games.is_empty());
+    }
+
+    #[test]
     fn replay_uses_last_event_per_install() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("installations.jsonl");

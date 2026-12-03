@@ -282,7 +282,10 @@ accounts, no logins, no game installation/update management.
 - Animated vs static covers are chosen with a switch in global Preferences.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
-- Steam import skips Proton builds, runtimes and redistributables.
+- Steam import skips Proton builds, runtimes and redistributables. Rescans drop
+  Steam/Epic entries whose install folder disappeared: a missing folder under an
+  existing parent is pruned, a missing parent is treated as an unmounted drive
+  and kept, and a disabled source is never pruned.
 - Preferences stay short: Proton choice, the desktop-only "close the launcher
   when a game starts" switch and global environment, local folders with the
   WINEPREFIX parent in one group, Windows components, import source switches,

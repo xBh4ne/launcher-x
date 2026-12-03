@@ -236,6 +236,38 @@ impl Library {
         self.file.last_scan
     }
 
+    /// Drops Steam/Epic games whose install folder disappeared. Only sources
+    /// that were scanned are considered. A missing parent folder usually means
+    /// an unmounted drive, so those games are kept; an imported game without a
+    /// recorded folder is always kept.
+    pub fn prune_uninstalled(&mut self, scan_steam: bool, scan_epic: bool) -> usize {
+        let before = self.file.games.len();
+        self.file.games.retain(|game| {
+            let scanned = match game.source {
+                Source::Steam => scan_steam,
+                Source::Epic => scan_epic,
+                Source::Local => return true,
+            };
+            if !scanned {
+                return true;
+            }
+            let Some(dir) = game
+                .meta_path(meta::STEAM_INSTALL_DIR)
+                .filter(|_| game.source == Source::Steam)
+                .or_else(|| game.working_dir.clone())
+            else {
+                return true;
+            };
+            if dir.is_dir() {
+                return true;
+            }
+            // Keep the entry when the parent is gone too: the drive or the
+            // whole store folder is probably not mounted right now.
+            !dir.parent().is_some_and(|parent| parent.is_dir())
+        });
+        before - self.file.games.len()
+    }
+
     /// Drops local games whose folder disappeared. Imported games are never
     /// pruned.
     ///
@@ -510,6 +542,57 @@ mod tests {
         // is gone.
         assert_eq!(library.prune_missing_local(&[]), 1);
         assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn uninstalled_store_games_are_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Library");
+        let steam_dir = base.join("steamapps/common/Steam Game");
+        let epic_dir = base.join("Epic Game");
+        fs::create_dir_all(&steam_dir).unwrap();
+        fs::create_dir_all(&epic_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut steam = Game::new("steam:1", "Steam Game", Source::Steam, LaunchMode::Steam);
+        steam.working_dir = Some(steam_dir.clone());
+        steam.meta.insert(
+            meta::STEAM_INSTALL_DIR.into(),
+            Value::String(steam_dir.display().to_string()),
+        );
+        let mut epic = Game::new("epic:1:1", "Epic Game", Source::Epic, LaunchMode::Epic);
+        epic.working_dir = Some(epic_dir.clone());
+        library.upsert_imported(vec![steam, epic]);
+        // Both folders exist: nothing is removed.
+        assert_eq!(library.prune_uninstalled(true, true), 0);
+        fs::remove_dir_all(&steam_dir).unwrap();
+        // Steam was scanned, Epic still exists: only the Steam entry goes.
+        assert_eq!(library.prune_uninstalled(true, true), 1);
+        assert_eq!(library.games().len(), 1);
+        assert_eq!(library.games()[0].source, Source::Epic);
+        fs::remove_dir_all(&epic_dir).unwrap();
+        // Epic was scanned too: the last entry goes.
+        assert_eq!(library.prune_uninstalled(true, true), 1);
+        assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn disabled_sources_or_missing_parents_keep_store_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Library");
+        let game_dir = base.join("Steam Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut steam = Game::new("steam:1", "Steam Game", Source::Steam, LaunchMode::Steam);
+        steam.working_dir = Some(game_dir.clone());
+        library.upsert_imported(vec![steam]);
+        fs::remove_dir_all(&game_dir).unwrap();
+        // Steam is not scanned: keep the old entry.
+        assert_eq!(library.prune_uninstalled(false, true), 0);
+        assert_eq!(library.games().len(), 1);
+        // The parent is missing too: treat it as an unmounted drive and keep.
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(library.prune_uninstalled(true, true), 0);
+        assert_eq!(library.games().len(), 1);
     }
 
     #[test]

@@ -2008,11 +2008,8 @@ impl Ui {
                     }
                 }
             }
-            for root in launcherx_core::import::steam::steam_roots() {
-                let steamapps = root.join("steamapps");
-                if steamapps.is_dir() {
-                    paths.push(steamapps);
-                }
+            for steamapps in launcherx_core::import::steam::find_steamapps_dirs() {
+                paths.push(steamapps);
             }
             if let Some(epic) = state.settings.epic_data_dir.clone() {
                 paths.push(epic);
@@ -2602,6 +2599,9 @@ impl Ui {
                 } else {
                     0
                 };
+                let scan_steam = state.settings.scan_steam;
+                let scan_epic = state.settings.scan_epic;
+                let uninstalled = state.library.prune_uninstalled(scan_steam, scan_epic);
                 // Drop Steam tools/runtimes that were imported before the filter
                 // existed; they must not linger in the library.
                 let tool_ids: Vec<String> = state
@@ -2628,7 +2628,7 @@ impl Ui {
                     lang,
                     stats.added,
                     stats.updated,
-                    stats.removed + removed,
+                    stats.removed + removed + uninstalled,
                 );
                 drop(state);
                 if let Some(task) = self.scan_task.borrow_mut().take() {

@@ -79,12 +79,15 @@ pub fn import() -> Result<ImportReport, String> {
     if steamapps_dirs.is_empty() {
         return Err("Steam is not installed or no library folder exists".to_string());
     }
+    Ok(import_from(&steamapps_dirs))
+}
 
+fn import_from(steamapps_dirs: &[PathBuf]) -> ImportReport {
     let mut report = ImportReport::default();
     let mut seen_appids = std::collections::HashSet::new();
     let cover_cache = steam_cover_cache();
 
-    for steamapps in &steamapps_dirs {
+    for steamapps in steamapps_dirs {
         let Ok(entries) = fs::read_dir(steamapps) else {
             continue;
         };
@@ -191,7 +194,7 @@ pub fn import() -> Result<ImportReport, String> {
         }
     }
     report.games = super::dedupe(report.games);
-    Ok(report)
+    report
 }
 
 fn manifest_state(text: &str) -> Option<KeyValues> {
@@ -320,6 +323,30 @@ mod tests {
         let state = manifest_state(text).unwrap();
         assert_eq!(state.str_ci("name"), Some("Counter-Strike"));
         assert_eq!(state.str_ci("StateFlags"), Some("4"));
+    }
+
+    #[test]
+    fn fake_library_imports_installed_games_and_skips_uninstalled_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let steamapps = temp.path().join("steamapps");
+        let game_dir = steamapps.join("common/Fake Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            steamapps.join("appmanifest_123.acf"),
+            r#""AppState" { "appid" "123" "name" "Fake Game" "installdir" "Fake Game" "StateFlags" "4" }"#,
+        )
+        .unwrap();
+
+        let report = import_from(std::slice::from_ref(&steamapps));
+        assert_eq!(report.games.len(), 1);
+        assert_eq!(report.games[0].id, "steam:123");
+        assert_eq!(report.games[0].name, "Fake Game");
+
+        // Uninstalling the game removes its folder; the manifest may linger,
+        // but the importer must no longer report it.
+        fs::remove_dir_all(&game_dir).unwrap();
+        let report = import_from(std::slice::from_ref(&steamapps));
+        assert!(report.games.is_empty());
     }
 
     #[test]

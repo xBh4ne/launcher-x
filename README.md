@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.24-brightgreen?style=flat-square" alt="Download 1.0.24"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.25-brightgreen?style=flat-square" alt="Download 1.0.25"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -85,7 +85,8 @@ path.
 - **Epic import** from the official native launcher's `installations.jsonl`,
   `library-cache.json` and `catalog-cache.json`. Games launch through the
   `com.epicgames.launcher://` URI handler, or directly through Proton/umu if
-  preferred.
+  preferred. Rescans drop Steam/Epic games whose install folder disappeared;
+  a disabled source or an unmounted drive keeps its entries.
 - **Game folders.** Pick one or more folders; every direct subfolder becomes a
   game. Installers, crash handlers, updaters and redistributables are ignored
   and the remaining executables are ranked. A clear winner is selected
@@ -294,14 +295,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.24-x86_64.AppImage`).
+(`RogueLauncher-1.0.25-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.24-x86_64.AppImage
-./RogueLauncher-1.0.24-x86_64.AppImage
+chmod +x RogueLauncher-1.0.25-x86_64.AppImage
+./RogueLauncher-1.0.25-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -313,7 +314,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.24-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.25-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
