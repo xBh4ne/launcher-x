@@ -188,6 +188,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Linux",
             It => "Linux",
         },
+        "unknown" => match lang {
+            En => "Unknown",
+            It => "Sconosciuto",
+        },
+        "engine_unknown" => match lang {
+            En => "Not selected",
+            It => "Da scegliere",
+        },
         "linux_native" => match lang {
             En => "Linux native",
             It => "Linux nativo",

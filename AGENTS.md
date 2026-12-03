@@ -311,7 +311,9 @@ accounts, no logins, no game installation/update management.
   disabled without a custom prefix and asks for confirmation. The cover search
   title, working directory, command preview, per-game environment and extra DLL
   overrides are not exposed; the working directory is derived from the
-  executable when missing. Rows whose title is enough carry no description.
+  executable when missing. A local game whose executable is still unresolved
+  shows `Sconosciuto` / `Da scegliere` instead of a guessed system and engine.
+  Rows whose title is enough carry no description.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
   created if missing and removed when the game leaves the library. The entry
   icon is the executable icon when `icoextract` and `ffmpeg` are available,

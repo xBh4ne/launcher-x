@@ -431,18 +431,29 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         launcherx_core::model::Source::Epic => i18n::tr(lang, "epic"),
         launcherx_core::model::Source::Local => i18n::tr(lang, "local_single"),
     };
+    let unresolved =
+        game.source == launcherx_core::model::Source::Local && game.executable.is_none();
+    let platform_known = game.meta_str(meta::PLATFORM).is_some() || game.executable.is_some();
     let platform_label = if game.is_windows() {
         i18n::tr(lang, "windows")
-    } else {
+    } else if platform_known {
         i18n::tr(lang, "linux")
+    } else {
+        i18n::tr(lang, "unknown")
     };
-    let engine_label = match launch {
-        // Steam still launches through its client, but it runs the game with
-        // Proton; showing "Steam" here would just repeat the platform value.
-        LaunchMode::Steam => i18n::tr(lang, "engine_proton"),
-        LaunchMode::Epic => i18n::tr(lang, "engine_epic"),
-        LaunchMode::Native => i18n::tr(lang, "engine_native"),
-        LaunchMode::Umu => i18n::tr(lang, "engine_proton"),
+    let engine_label = if unresolved {
+        // The executable is chosen by the import prompt; do not pretend the
+        // game is ready to launch with Proton or native until then.
+        i18n::tr(lang, "engine_unknown")
+    } else {
+        match launch {
+            // Steam still launches through its client, but it runs the game
+            // with Proton; showing "Steam" here would repeat the platform.
+            LaunchMode::Steam => i18n::tr(lang, "engine_proton"),
+            LaunchMode::Epic => i18n::tr(lang, "engine_epic"),
+            LaunchMode::Native => i18n::tr(lang, "engine_native"),
+            LaunchMode::Umu => i18n::tr(lang, "engine_proton"),
+        }
     };
     let info_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "info"))
@@ -487,7 +498,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         None,
         None,
     ));
-    if game.source == launcherx_core::model::Source::Local && game.is_windows() {
+    if game.source == launcherx_core::model::Source::Local && game.is_windows() && !unresolved {
         add_info(info_cell(
             i18n::tr(lang, "online_fix"),
             i18n::tr(lang, if game.online_fix { "yes" } else { "no" }),
