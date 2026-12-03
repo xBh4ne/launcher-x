@@ -25,9 +25,9 @@ use crate::jobs::CoverTarget;
 
 /// A small hand-drawn spinner used by the status pill and the tile overlay.
 ///
-/// It is driven by our own 70 ms timer, so it animates regardless of the
-/// theme's spinner style, and its dots scale with the requested size. A dark
-/// rim keeps it readable on light artwork.
+/// A faint track and a rotating bright arc, driven by our own 40 ms timer so
+/// it animates regardless of the theme's spinner style. The arc scales with
+/// the requested size.
 #[derive(Clone)]
 pub(crate) struct SpinWheel {
     area: gtk::DrawingArea,
@@ -43,38 +43,32 @@ impl SpinWheel {
             .height_request(size)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
+            .can_target(false)
             .visible(false)
             .build();
         let draw_phase = phase.clone();
         area.set_draw_func(move |area, cr, width, height| {
             let color = area.color();
-            let count = 8u32;
-            let step = std::f64::consts::TAU / count as f64;
+            let extent = width.min(height) as f64;
             let cx = width as f64 / 2.0;
             let cy = height as f64 / 2.0;
-            let extent = width.min(height) as f64;
-            let radius = extent * 0.35;
-            let dot = (extent * 0.13).max(1.2);
-            let active = draw_phase.get() % count;
-            for index in 0..count {
-                let behind = (active + count - index) % count;
-                let alpha = 0.1 + 0.9 * (1.0 - behind as f64 / count as f64);
-                let angle = index as f64 * step - std::f64::consts::FRAC_PI_2;
-                let x = cx + radius * angle.cos();
-                let y = cy + radius * angle.sin();
-                // A soft dark rim keeps the wheel readable on light artwork.
-                cr.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.45);
-                cr.arc(x, y, dot + 0.8, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-                cr.set_source_rgba(
-                    color.red() as f64,
-                    color.green() as f64,
-                    color.blue() as f64,
-                    alpha,
-                );
-                cr.arc(x, y, dot, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-            }
+            let radius = (extent * 0.32).max(3.0);
+            let line = (extent * 0.13).max(1.6);
+            let step = std::f64::consts::TAU / 24.0;
+            let start = draw_phase.get() as f64 * step - std::f64::consts::FRAC_PI_2;
+            let red = color.red() as f64;
+            let green = color.green() as f64;
+            let blue = color.blue() as f64;
+            cr.set_line_width(line);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            // Faint track and a rotating bright arc: smooth, unlike the
+            // discrete dots, and driven by our own timer so it always moves.
+            cr.set_source_rgba(red, green, blue, 0.18);
+            cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            cr.set_source_rgba(red, green, blue, 0.95);
+            cr.arc(cx, cy, radius, start, start + std::f64::consts::TAU * 0.72);
+            let _ = cr.stroke();
         });
         let tick = Rc::new(RefCell::new(None::<glib::SourceId>));
         let tick_unrealize = tick.clone();
@@ -101,7 +95,7 @@ impl SpinWheel {
         let area = self.area.clone();
         let phase = self.phase.clone();
         let tick = self.tick.clone();
-        let id = glib::timeout_add_local(Duration::from_millis(70), move || {
+        let id = glib::timeout_add_local(Duration::from_millis(40), move || {
             if !area.property::<bool>("visible") {
                 *tick.borrow_mut() = None;
                 return glib::ControlFlow::Break;
@@ -246,6 +240,7 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .label("")
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
+        .can_target(false)
         .css_classes(["status-label"])
         .build();
     let status_spinner = SpinWheel::new(20);
@@ -255,6 +250,7 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .valign(gtk::Align::Fill)
         .hexpand(true)
         .vexpand(true)
+        .can_target(false)
         .css_classes(["status-overlay"])
         .child(&tint)
         .build();
@@ -263,6 +259,7 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         .spacing(8)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
+        .can_target(false)
         .build();
     status_box.append(status_spinner.widget());
     status_box.append(&status_label);

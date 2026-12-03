@@ -1956,6 +1956,14 @@ impl Ui {
         if !css.is_empty() {
             tile.status_overlay.add_css_class(css);
         }
+        // A tile that is launching, running or stopping must not react to
+        // clicks: the cover is covered by the state overlay, so launching it
+        // again from underneath is never intended.
+        let busy = matches!(
+            status,
+            GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
+        );
+        tile.child.set_sensitive(!busy);
         tile.status_label.set_label(text.unwrap_or(""));
         if spinner {
             tile.status_spinner.set_visible(true);
@@ -2340,62 +2348,6 @@ impl Ui {
         });
     }
 
-    /// Deletes the game's WINEPREFIX without touching the game files or the
-    /// configured prefix path. The next launch recreates it there.
-    pub fn reset_game_prefix(self: &Rc<Self>, game_id: &str) {
-        let (game, settings, dirs, busy) = {
-            let state = self.state.borrow();
-            let Some(game) = state.library.game(game_id).cloned() else {
-                return;
-            };
-            let busy = state.running.get(game_id).is_some_and(|tracked| {
-                matches!(
-                    tracked.status,
-                    GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
-                )
-            });
-            (game, state.settings.clone(), state.dirs.clone(), busy)
-        };
-        if busy {
-            self.status_service.notify(
-                crate::status::StatusLevel::Error,
-                crate::status::game_running(self.lang(), &game.name),
-            );
-            return;
-        }
-        let prefix = launch::prefix_for(&game, &settings, &dirs);
-        if !prefix.is_dir() && !prefix.is_symlink() {
-            self.status_service.notify(
-                crate::status::StatusLevel::Info,
-                crate::status::prefix_missing(self.lang(), &game.name),
-            );
-            return;
-        }
-        if !safe_prefix_target(&prefix) {
-            self.status_service.notify(
-                crate::status::StatusLevel::Error,
-                crate::status::remove_not_allowed(self.lang(), &game.name),
-            );
-            return;
-        }
-        let task = self.status_service.begin(
-            crate::status::StatusKind::Remove,
-            crate::status::prefix_resetting(self.lang(), &game.name),
-            None,
-        );
-        std::thread::spawn(move || match remove_path(&prefix) {
-            Ok(()) => task.finish(crate::status::prefix_reset(
-                i18n::resolve(settings.language.as_deref()),
-                &game.name,
-            )),
-            Err(error) => task.fail(crate::status::prefix_reset_failed(
-                i18n::resolve(settings.language.as_deref()),
-                &game.name,
-                &error,
-            )),
-        });
-    }
-
     pub fn launch_game(&self, game_id: &str) {
         let state = self.state.borrow();
         let Some(game) = state.library.game(game_id).cloned() else {
@@ -2473,7 +2425,8 @@ impl Ui {
                                 &verbs_text,
                             ),
                         });
-                        let report = winetricks::install(&game, &settings, &dirs, &pending, false);
+                        let report =
+                            winetricks::install(&game, &settings, &dirs, &pending, false, false);
                         if let Some(error) = &report.error {
                             tracing::warn!("winetricks for {name}: {error}");
                             let _ = tx.send(Job::LaunchStatus {

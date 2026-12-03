@@ -519,7 +519,7 @@ fn launch_now(id: &str) {
         let pending = winetricks::pending_verbs(game, &settings, &dirs, &verbs, false);
         if !pending.is_empty() {
             println!("installing Windows components: {}", pending.join(" "));
-            let report = winetricks::install(game, &settings, &dirs, &pending, false);
+            let report = winetricks::install(game, &settings, &dirs, &pending, false, false);
             match report.error {
                 Some(error) => println!("components error: {error}"),
                 None => println!("components installed: {}", report.verbs.join(" ")),

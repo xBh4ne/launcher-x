@@ -128,6 +128,13 @@ window {
 
 .status-overlay {
   background-color: transparent;
+  border-radius: 10px;
+}
+
+/* Keep the tile readable while it is insensitive during a session: the state
+   overlay is the only thing that must stay visible. */
+.card:disabled {
+  opacity: 1;
 }
 
 .status-label {

@@ -197,6 +197,22 @@ pub fn pending_verbs(
         .collect()
 }
 
+fn verbs_to_install(
+    verbs: &[String],
+    installed: &BTreeSet<String>,
+    failed: &BTreeSet<String>,
+    retry_failed: bool,
+    force: bool,
+) -> Vec<String> {
+    verbs
+        .iter()
+        .filter(|verb| {
+            (force || !installed.contains(*verb)) && (retry_failed || !failed.contains(*verb))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Installs the pending verbs into the game's prefix. Blocks until winetricks
 /// exits or the timeout expires; call it from a worker thread.
 pub fn install(
@@ -205,6 +221,7 @@ pub fn install(
     dirs: &AppDirs,
     verbs: &[String],
     retry_failed: bool,
+    force: bool,
 ) -> WinetricksReport {
     let mut report = WinetricksReport::default();
     if game.launch_mode != LaunchMode::Umu || !game.is_windows() {
@@ -220,11 +237,7 @@ pub fn install(
     let failed_marker = wine_prefix.join(FAILED);
     let installed = read_marker(&marker);
     let mut failed_set = read_marker(&failed_marker);
-    let pending: Vec<String> = verbs
-        .iter()
-        .filter(|verb| !installed.contains(*verb) && (retry_failed || !failed_set.contains(*verb)))
-        .cloned()
-        .collect();
+    let pending = verbs_to_install(&verbs, &installed, &failed_set, retry_failed, force);
     report.skipped = verbs.len() - pending.len();
     if pending.is_empty() {
         return report;
@@ -598,6 +611,18 @@ mod tests {
         assert!(needs_cabextract(&["vcrun2022".to_string()]));
         assert!(needs_cabextract(&["d3dx9".to_string()]));
         assert!(!needs_cabextract(&["corefonts".to_string()]));
+    }
+
+    #[test]
+    fn manual_install_can_reinstall_an_installed_verb() {
+        let verbs = vec!["vcrun2022".to_string()];
+        let installed = BTreeSet::from(["vcrun2022".to_string()]);
+        let failed = BTreeSet::new();
+        assert!(verbs_to_install(&verbs, &installed, &failed, true, false).is_empty());
+        assert_eq!(
+            verbs_to_install(&verbs, &installed, &failed, true, true),
+            verbs
+        );
     }
 
     #[test]

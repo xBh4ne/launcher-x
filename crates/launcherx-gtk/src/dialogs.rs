@@ -344,7 +344,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     };
     let proton = state.proton.clone();
     let dirs = state.dirs.clone();
-    let settings = state.settings.clone();
     let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
     ui.pause_animations();
@@ -691,14 +690,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                     );
                     return;
                 }
-                let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs, true);
-                if pending.is_empty() {
-                    ui.status_service.notify(
-                        crate::status::StatusLevel::Info,
-                        i18n::tr(lang, "status_no_components"),
-                    );
-                    return;
-                }
                 if winetricks::find().is_none() {
                     ui.status_service.notify(
                         crate::status::StatusLevel::Error,
@@ -708,14 +699,16 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 }
                 button.set_sensitive(false);
                 let name = game.name.clone();
-                let verbs_text = pending.join(" ");
+                let verbs_text = verbs.join(" ");
                 let task = ui.status_service.begin(
                     crate::status::StatusKind::Components,
                     crate::status::components_installing_list(lang, &name, &verbs_text),
                     None,
                 );
                 std::thread::spawn(move || {
-                    let report = winetricks::install(&game, &settings, &dirs, &pending, true);
+                    // Manual install always runs the configured list again,
+                    // even when the marker says those verbs are already present.
+                    let report = winetricks::install(&game, &settings, &dirs, &verbs, true, true);
                     match report.error {
                         Some(error) => {
                             task.fail(crate::status::components_error(lang, &name, &error))
@@ -909,63 +902,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
         danger_group.add(&remove_row);
 
-        let prefix = launcherx_core::launch::prefix_for(&game, &settings, &dirs);
-        let reset_row = action_row(
-            i18n::tr(lang, "reset_prefix"),
-            &format!(
-                "{} · {}",
-                i18n::tr(lang, "reset_prefix_sub"),
-                prefix.display()
-            ),
-        );
-        let reset_button = gtk::Button::builder()
-            .label(i18n::tr(lang, "reset_prefix_action"))
-            .css_classes(["destructive-action"])
-            .valign(gtk::Align::Center)
-            .build();
-        reset_row.add_suffix(&reset_button);
-        let ui_weak = ui.clone();
-        let id = game.id.clone();
-        let name = game.name.clone();
-        let prefix_for_body = prefix.display().to_string();
-        let dialog_weak = dialog.downgrade();
-        let dialog_for_present = dialog_weak.clone();
-        reset_button.connect_clicked(move |_| {
-            let lang = i18n::resolve(ui_weak.state.borrow().settings.language.as_deref());
-            let body = i18n::fill(
-                lang,
-                "reset_prefix_confirm",
-                &[("name", &name), ("path", &prefix_for_body)],
-            );
-            let alert = adw::AlertDialog::builder()
-                .heading(i18n::tr(lang, "reset_prefix"))
-                .body(body)
-                .default_response("cancel")
-                .close_response("cancel")
-                .build();
-            alert.add_responses(&[
-                ("cancel", i18n::tr(lang, "cancel")),
-                ("reset", i18n::tr(lang, "reset_prefix_action")),
-            ]);
-            alert.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
-            let ui = ui_weak.clone();
-            let id = id.clone();
-            let dialog_weak = dialog_weak.clone();
-            alert.connect_response(None, move |_, response| {
-                if response != "reset" {
-                    return;
-                }
-                if let Some(dialog) = dialog_weak.upgrade() {
-                    let _ = dialog.close();
-                }
-                ui.reset_game_prefix(&id);
-            });
-            if let Some(dialog) = dialog_for_present.upgrade() {
-                cursors::apply_on_map(&alert);
-                alert.present(Some(&dialog));
-            }
-        });
-        danger_group.add(&reset_row);
         page.add(&actions);
         page.add(&danger_group);
     } else {
