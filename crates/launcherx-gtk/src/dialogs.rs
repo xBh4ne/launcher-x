@@ -461,7 +461,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         info_cells += 1;
     };
     add_info(info_cell(
-        i18n::tr(lang, "game_type"),
+        i18n::tr(lang, "game_platform"),
         source_label,
         source_icon,
         None,
@@ -473,7 +473,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         None,
     ));
     add_info(info_cell(
-        i18n::tr(lang, "platform"),
+        i18n::tr(lang, "system"),
         platform_label,
         None,
         None,

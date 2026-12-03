@@ -164,6 +164,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Info",
             It => "Info",
         },
+        "game_platform" => match lang {
+            En => "Platform",
+            It => "Piattaforma",
+        },
+        "system" => match lang {
+            En => "System",
+            It => "Sistema",
+        },
         "game_type" => match lang {
             En => "Game type",
             It => "Tipo di gioco",
