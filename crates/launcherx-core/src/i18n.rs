@@ -399,8 +399,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Chiudi il launcher quando avvii un gioco",
         },
         "wineprefix" => match lang {
-            En => "WINEPREFIX",
-            It => "WINEPREFIX",
+            En => "Prefix",
+            It => "Prefix",
         },
         "automatic_per_game" => match lang {
             En => "Automatic (per game)",
