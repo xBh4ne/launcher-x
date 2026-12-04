@@ -515,15 +515,32 @@ fn launch_now(id: &str) {
         && game.launch_mode == LaunchMode::Umu
         && game.is_windows()
     {
-        let verbs = winetricks::effective_verbs(game, &settings);
-        let pending = winetricks::pending_verbs(game, &settings, &dirs, &verbs, false);
-        if !pending.is_empty() {
-            println!("installing Windows components: {}", pending.join(" "));
-            let report = winetricks::install(game, &settings, &dirs, &pending, false, false);
-            match report.error {
-                Some(error) => println!("components error: {error}"),
-                None => println!("components installed: {}", report.verbs.join(" ")),
+        match winetricks::sync_plan(game, &settings, &dirs, false) {
+            Ok(plan) if !plan.stale.is_empty() || !plan.pending.is_empty() => {
+                if !plan.stale.is_empty() {
+                    println!(
+                        "rebuilding the prefix to remove Windows components: {}",
+                        plan.stale.join(" ")
+                    );
+                }
+                if !plan.pending.is_empty() {
+                    println!("installing Windows components: {}", plan.pending.join(" "));
+                }
+                let report = winetricks::sync(game, &settings, &dirs, false);
+                match report.error {
+                    Some(error) => println!("components error: {error}"),
+                    None => {
+                        if report.reset {
+                            println!("components removed: {}", report.removed.join(" "));
+                        }
+                        if report.ran {
+                            println!("components installed: {}", report.verbs.join(" "));
+                        }
+                    }
+                }
             }
+            Ok(_) => {}
+            Err(error) => println!("components error: {error}"),
         }
     }
     match LaunchPlan::build(game, &settings, &dirs).and_then(|plan| {

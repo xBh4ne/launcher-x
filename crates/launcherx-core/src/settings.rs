@@ -125,7 +125,8 @@ pub struct Settings {
     /// the first launch.
     #[serde(default = "default_true")]
     pub install_winetricks: bool,
-    /// Space separated winetricks verbs applied to Windows prefixes.
+    /// Space separated winetricks verbs applied to Windows prefixes. Empty
+    /// means None: no components are installed and there is no hidden fallback.
     #[serde(default = "default_winetricks_verbs")]
     pub winetricks_verbs: String,
     pub ensure_steam_for_onlinefix: bool,

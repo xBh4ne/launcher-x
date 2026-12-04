@@ -140,13 +140,22 @@ path.
   and square icons are downloaded on demand, cached under `data/artwork`, and
   never block the UI thread.
 - **Windows components.** The AppImage ships winetricks. On the first launch
-  of a local Windows game it installs the configured verbs (by default
-  `vcrun2022 d3dx9 d3dcompiler_47`) into that game's WINEPREFIX, so the common
-  VC++ and DirectX runtimes are ready without opening an installer. The global
-  list is in **Preferences → Windows components**; leave it empty to use the
-  built-in defaults. Each game can override it in its editor with a preset
-  (Minimal, Common, Moderate, Aggressive) or a custom list: a non-empty
-  per-game list replaces the global one. Failed verbs are recorded and skipped
+  of a local Windows game it installs the components chosen in
+  **Preferences → Windows components** into that game's WINEPREFIX, so the
+  common VC++ and DirectX runtimes are ready without opening an installer. The
+  global selector offers None, Minimal, Common, Moderate, Aggressive and a
+  custom list; None installs nothing, and a cleared list never falls back to
+  hidden defaults. Each game can override it in its editor with the same
+  presets: unless the game selects **Use global default**, its non-empty list
+  replaces the global one. Verbs already recorded as installed are skipped.
+  When the selection shrinks, the launcher rebuilds that game's prefix because
+  winetricks has no uninstall command, then installs the remaining selection.
+  The rebuild copies back the user profile (Documents, Saved Games, AppData),
+  ProgramData and the HKCU registry (with Wine DLL-override entries removed),
+  so saves and per-user settings survive;
+  files inside the game's own folder are never touched. **Install Windows
+  components** and the automatic pre-launch preparation both perform the same
+  sync. Failed verbs are recorded and skipped
   on later launches; **Install Windows components** in the editor retries them.
   Microsoft files are downloaded by winetricks at runtime and are never stored
   in the repository; cabextract and curl or wget must be installed.
@@ -368,12 +377,18 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    removed here, and there is no hide-only action.
 5. **Windows components.** For local Windows games, enable **Preferences →
    Windows components** to prepare each prefix once on first launch, or use
-   **Install Windows components** in the game editor. The global verb list can
-   be left empty to use the built-in defaults. In the editor, pick a preset
-   (Minimal, Common, Moderate, Aggressive) or edit the list for that game only;
-   a non-empty per-game list replaces the global one. Failed verbs are not
-   retried automatically on later launches, so use **Install now** to retry
-   them. The first run needs network access and `cabextract`.
+   **Install Windows components** in the game editor. The global selector offers
+   None, Minimal, Common, Moderate, Aggressive and a custom list; None installs
+   nothing and there are no hidden defaults. In the editor, leave the game on
+   **Use global default** to follow that selection, or pick a preset / edit the
+   list for that game only; a non-empty per-game list replaces the global one.
+   Already installed verbs are skipped. Deselecting a verb rebuilds the prefix
+   (winetricks cannot uninstall) while preserving the user profile, ProgramData
+   and HKCU registry, so saves survive; the remaining selection is then
+   installed. The same sync runs before launch while the automatic switch is on.
+   Failed verbs are not retried automatically on later launches, so use
+   **Install now** to retry them. The first run needs network access and
+   `cabextract`.
 6. **Covers.** **Preferences → Covers** switches between static and animated
    covers, picks the cover size for the desktop (from **Tiny** to
    **Colossal**) and offers **Missing** (only games

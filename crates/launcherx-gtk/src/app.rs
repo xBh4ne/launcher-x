@@ -2407,29 +2407,44 @@ impl Ui {
                 && game.launch_mode == LaunchMode::Umu
                 && game.is_windows()
             {
-                let verbs = winetricks::effective_verbs(&game, &settings);
-                let pending = winetricks::pending_verbs(&game, &settings, &dirs, &verbs, false);
-                if !pending.is_empty() {
-                    let lang = i18n::resolve(settings.language.as_deref());
+                let lang = i18n::resolve(settings.language.as_deref());
+                let plan = match winetricks::sync_plan(&game, &settings, &dirs, false) {
+                    Ok(plan) => Some(plan),
+                    Err(error) => {
+                        tracing::warn!("could not prepare the Windows prefix for {name}: {error}");
+                        let _ = tx.send(Job::LaunchStatus {
+                            game_id: id.clone(),
+                            message: crate::status::components_error(lang, &name, &error),
+                        });
+                        None
+                    }
+                };
+                if let Some(plan) = plan
+                    && (!plan.stale.is_empty() || !plan.pending.is_empty())
+                {
                     let mut components_failed = false;
-                    if winetricks::find().is_none() {
+                    let needs_install = !plan.desired.is_empty();
+                    if needs_install && winetricks::find().is_none() {
                         let _ = tx.send(Job::LaunchStatus {
                             game_id: id.clone(),
                             message: crate::status::components_missing(lang, &name),
                         });
                         components_failed = true;
                     } else {
-                        let verbs_text = pending.join(" ");
-                        let _ = tx.send(Job::LaunchStatus {
-                            game_id: id.clone(),
-                            message: crate::status::components_installing_list(
+                        let message = if plan.stale.is_empty() {
+                            crate::status::components_installing_list(
                                 lang,
                                 &name,
-                                &verbs_text,
-                            ),
+                                &plan.pending.join(" "),
+                            )
+                        } else {
+                            crate::status::components_rebuilding(lang, &name, &plan.stale.join(" "))
+                        };
+                        let _ = tx.send(Job::LaunchStatus {
+                            game_id: id.clone(),
+                            message,
                         });
-                        let report =
-                            winetricks::install(&game, &settings, &dirs, &pending, false, false);
+                        let report = winetricks::sync(&game, &settings, &dirs, false);
                         if let Some(error) = &report.error {
                             tracing::warn!("winetricks for {name}: {error}");
                             let _ = tx.send(Job::LaunchStatus {
@@ -2437,6 +2452,11 @@ impl Ui {
                                 message: crate::status::components_error(lang, &name, error),
                             });
                             components_failed = true;
+                        } else if report.reset {
+                            let _ = tx.send(Job::LaunchStatus {
+                                game_id: id.clone(),
+                                message: crate::status::components_reset_ready(lang, &name),
+                            });
                         } else if report.ran {
                             let _ = tx.send(Job::LaunchStatus {
                                 game_id: id.clone(),

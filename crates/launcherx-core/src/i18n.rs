@@ -708,10 +708,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "windows_components_desc" => match lang {
             En => {
-                "Installed into each game prefix with winetricks. Components are downloaded from Microsoft at runtime; cabextract and curl or wget are required. Leave the verbs empty to use the built-in defaults."
+                "Installed into each game prefix with winetricks. Components are downloaded from Microsoft at runtime; cabextract and curl or wget are required. Selecting None installs nothing. Removing components rebuilds the prefix while keeping the user profile and saves."
             }
             It => {
-                "Installati nel prefisso di ogni gioco con winetricks. I componenti vengono scaricati da Microsoft al momento; servono cabextract e curl o wget. Lascia i verbi vuoti per usare quelli predefiniti."
+                "Installati nel prefisso di ogni gioco con winetricks. I componenti vengono scaricati da Microsoft al momento; servono cabextract e curl o wget. Selezionando Nessuno non viene installato nulla. Rimuovere componenti ricrea il prefisso conservando il profilo utente e i salvataggi."
             }
         },
         "install_winetricks" => match lang {
@@ -719,8 +719,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Prepara i prefissi al primo avvio",
         },
         "install_winetricks_sub" => match lang {
-            En => "Run the verbs below once per Windows game prefix before the game starts",
-            It => "Esegue i verbi seguenti una volta per prefisso Windows prima del gioco",
+            En => "Keep the selected components in each Windows game prefix before the game starts",
+            It => {
+                "Mantiene i componenti selezionati nel prefisso di ogni gioco Windows prima dell'avvio"
+            }
         },
         "winetricks_verbs" => match lang {
             En => "winetricks verbs",
@@ -751,11 +753,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "es. password",
         },
         "winetricks_verbs_sub" => match lang {
-            En => {
-                "Space separated, without the winetricks command. Leave empty for the built-in defaults (vcrun2022 d3dx9 d3dcompiler_47)."
-            }
+            En => "Space separated, without the winetricks command. Empty means no components.",
             It => {
-                "Separati da spazio, senza il comando winetricks. Lascia vuoto per i predefiniti (vcrun2022 d3dx9 d3dcompiler_47)."
+                "Separati da spazio, senza il comando winetricks. Vuoto significa nessun componente."
             }
         },
         "winetricks_preset" => match lang {
@@ -765,6 +765,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "winetricks_preset_sub" => match lang {
             En => "Apply a curated dependency set, then edit the verbs if needed",
             It => "Applica un set di dipendenze curato, poi modifica i verbi se serve",
+        },
+        "winetricks_preset_none" => match lang {
+            En => "None",
+            It => "Nessuno",
         },
         "winetricks_preset_global" => match lang {
             En => "Use global default",
@@ -815,8 +819,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Installa componenti Windows",
         },
         "windows_components_hint" => match lang {
-            En => "Download and install the configured winetricks verbs into this game's prefix",
-            It => "Scarica e installa i verbi winetricks configurati nel prefisso di questo gioco",
+            En => "Install missing components and remove deselected ones from this game's prefix",
+            It => {
+                "Installa i componenti mancanti e rimuove quelli deselezionati dal prefisso di questo gioco"
+            }
         },
         "install_now" => match lang {
             En => "Install now",
@@ -1552,6 +1558,16 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Installing Windows components for {name}: {verbs}…",
             It => "Installo componenti Windows per {name}: {verbs}…",
         },
+        "status_components_rebuilding" => match lang {
+            En => "Rebuilding the Windows prefix for {name} to remove {verbs} (saves preserved)…",
+            It => {
+                "Ricreo il prefisso Windows per {name} per rimuovere {verbs} (salvataggi conservati)…"
+            }
+        },
+        "status_components_reset_ready" => match lang {
+            En => "Windows components updated for {name}; saves preserved",
+            It => "Componenti Windows aggiornati per {name}; salvataggi conservati",
+        },
         "status_components_missing_tool" => match lang {
             En => "winetricks not found: Windows components not installed for {name}",
             It => "winetricks non trovato: componenti Windows non installati per {name}",
@@ -1581,8 +1597,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Nessun verbo winetricks configurato",
         },
         "status_no_components" => match lang {
-            En => "No components to install for this game",
-            It => "Nessun componente da installare per questo gioco",
+            En => "No Windows components to install or remove for this game",
+            It => "Nessun componente Windows da installare o rimuovere per questo gioco",
         },
         "status_winetricks_missing" => match lang {
             En => "winetricks was not found",

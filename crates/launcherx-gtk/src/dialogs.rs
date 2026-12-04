@@ -26,7 +26,7 @@ use launcherx_core::util;
 use launcherx_core::winetricks;
 
 use crate::animated;
-use crate::app::Ui;
+use crate::app::{GameStatus, Ui};
 use crate::cursors;
 use crate::jobs::Job;
 
@@ -952,7 +952,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         components_group.add(&preset_row);
         components_group.add(&game_verbs_row);
 
-        let components_row = action_row(i18n::tr(lang, "install_windows_components"), "");
+        let components_row = action_row(
+            i18n::tr(lang, "install_windows_components"),
+            i18n::tr(lang, "windows_components_hint"),
+        );
         let install_button = gtk::Button::builder()
             .label(i18n::tr(lang, "install_now"))
             .valign(gtk::Align::Center)
@@ -965,22 +968,43 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 if let Some(save) = holder.borrow().as_ref() {
                     save();
                 }
-                let (game, settings, dirs) = {
+                let (game, settings, dirs, running) = {
                     let state = ui.state.borrow();
                     let Some(game) = state.library.game(&components_game_id).cloned() else {
                         return;
                     };
-                    (game, state.settings.clone(), state.dirs.clone())
+                    (
+                        game,
+                        state.settings.clone(),
+                        state.dirs.clone(),
+                        ui.game_status(&components_game_id) != GameStatus::Idle,
+                    )
                 };
-                let verbs = winetricks::effective_verbs(&game, &settings);
-                if verbs.is_empty() {
+                if running {
                     ui.status_service.notify(
                         crate::status::StatusLevel::Info,
-                        i18n::tr(lang, "status_no_verbs"),
+                        crate::status::game_running(lang, &game.name),
                     );
                     return;
                 }
-                if winetricks::find().is_none() {
+                let plan = match winetricks::sync_plan(&game, &settings, &dirs, true) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        ui.status_service.notify(
+                            crate::status::StatusLevel::Error,
+                            crate::status::components_error(lang, &game.name, &error),
+                        );
+                        return;
+                    }
+                };
+                if plan.stale.is_empty() && plan.pending.is_empty() {
+                    ui.status_service.notify(
+                        crate::status::StatusLevel::Info,
+                        crate::status::components_nothing(lang),
+                    );
+                    return;
+                }
+                if !plan.desired.is_empty() && winetricks::find().is_none() {
                     ui.status_service.notify(
                         crate::status::StatusLevel::Error,
                         i18n::tr(lang, "status_winetricks_missing"),
@@ -989,19 +1013,22 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 }
                 button.set_sensitive(false);
                 let name = game.name.clone();
-                let verbs_text = verbs.join(" ");
-                let task = ui.status_service.begin(
-                    crate::status::StatusKind::Components,
-                    crate::status::components_installing_list(lang, &name, &verbs_text),
-                    None,
-                );
+                let message = if plan.stale.is_empty() {
+                    crate::status::components_installing_list(lang, &name, &plan.pending.join(" "))
+                } else {
+                    crate::status::components_rebuilding(lang, &name, &plan.stale.join(" "))
+                };
+                let task =
+                    ui.status_service
+                        .begin(crate::status::StatusKind::Components, message, None);
                 std::thread::spawn(move || {
-                    // Manual install always runs the configured list again,
-                    // even when the marker says those verbs are already present.
-                    let report = winetricks::install(&game, &settings, &dirs, &verbs, true, true);
+                    let report = winetricks::sync(&game, &settings, &dirs, true);
                     match report.error {
                         Some(error) => {
                             task.fail(crate::status::components_error(lang, &name, &error))
+                        }
+                        None if report.reset => {
+                            task.finish(crate::status::components_reset_ready(lang, &name))
                         }
                         None => task.finish(crate::status::components_ready(lang, &name)),
                     }
@@ -2321,9 +2348,11 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     let components_group = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "windows_components"))
+        .description(i18n::tr(lang, "windows_components_desc"))
         .build();
     let auto_winetricks = adw::SwitchRow::builder()
         .title(i18n::tr(lang, "install_winetricks"))
+        .subtitle(i18n::tr(lang, "install_winetricks_sub"))
         .active(settings.install_winetricks)
         .build();
     {
@@ -2335,19 +2364,85 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     components_group.add(&auto_winetricks);
 
+    let preset_labels = [
+        i18n::tr(lang, "winetricks_preset_none"),
+        i18n::tr(lang, "winetricks_preset_minimal"),
+        i18n::tr(lang, "winetricks_preset_common"),
+        i18n::tr(lang, "winetricks_preset_moderate"),
+        i18n::tr(lang, "winetricks_preset_aggressive"),
+        i18n::tr(lang, "winetricks_preset_custom"),
+    ];
+    let preset_list = gtk::StringList::new(&preset_labels);
+    let global_preset_row = adw::ComboRow::builder()
+        .title(i18n::tr(lang, "winetricks_preset"))
+        .subtitle(i18n::tr(lang, "winetricks_preset_sub"))
+        .model(&preset_list)
+        .selected(winetricks_preset_index(Some(&settings.winetricks_verbs)))
+        .build();
     let (verbs_row, verbs_entry) = plain_entry(
         i18n::tr(lang, "winetricks_verbs"),
         &settings.winetricks_verbs,
         i18n::tr(lang, "placeholder_verbs"),
     );
     verbs_entry.set_tooltip_text(Some(i18n::tr(lang, "winetricks_verbs_sub")));
+    let preset_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    let entry_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
     {
         let ui = ui.clone();
-        verbs_entry.connect_changed(move |entry| {
-            ui.state.borrow_mut().settings.winetricks_verbs = entry.text().to_string();
+        let verbs_entry = verbs_entry.clone();
+        let entry_handler = entry_handler.clone();
+        let id = global_preset_row.connect_selected_notify(move |row| {
+            let entry_id = entry_handler.borrow();
+            if let Some(id) = entry_id.as_ref() {
+                verbs_entry.block_signal(id);
+            }
+            match row.selected() {
+                0 => {
+                    ui.state.borrow_mut().settings.winetricks_verbs.clear();
+                    verbs_entry.set_text("");
+                }
+                selected => {
+                    if let Some(preset) = selected
+                        .checked_sub(1)
+                        .and_then(|index| winetricks::Preset::ALL.get(index as usize))
+                    {
+                        ui.state.borrow_mut().settings.winetricks_verbs =
+                            preset.verbs().to_string();
+                        verbs_entry.set_text(preset.verbs());
+                    }
+                }
+            }
+            if let Some(id) = entry_id.as_ref() {
+                verbs_entry.unblock_signal(id);
+            }
             persist(&ui);
         });
+        *preset_handler.borrow_mut() = Some(id);
     }
+    {
+        let ui = ui.clone();
+        let global_preset_row = global_preset_row.clone();
+        let preset_handler = preset_handler.clone();
+        let id = verbs_entry.connect_changed(move |entry| {
+            let text = entry.text().trim().to_string();
+            ui.state.borrow_mut().settings.winetricks_verbs = text.clone();
+            let combo_id = preset_handler.borrow();
+            if let Some(id) = combo_id.as_ref() {
+                global_preset_row.block_signal(id);
+            }
+            global_preset_row.set_selected(winetricks_preset_index(if text.is_empty() {
+                None
+            } else {
+                Some(&text)
+            }));
+            if let Some(id) = combo_id.as_ref() {
+                global_preset_row.unblock_signal(id);
+            }
+            persist(&ui);
+        });
+        *entry_handler.borrow_mut() = Some(id);
+    }
+    components_group.add(&global_preset_row);
     components_group.add(&verbs_row);
 
     page.add(&components_group);

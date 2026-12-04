@@ -479,6 +479,22 @@ pub fn components_installing_list(lang: Lang, name: &str, verbs: &str) -> String
     )
 }
 
+pub fn components_rebuilding(lang: Lang, name: &str, verbs: &str) -> String {
+    i18n::fill(
+        lang,
+        "status_components_rebuilding",
+        &[("name", name), ("verbs", verbs)],
+    )
+}
+
+pub fn components_reset_ready(lang: Lang, name: &str) -> String {
+    i18n::fill(lang, "status_components_reset_ready", &[("name", name)])
+}
+
+pub fn components_nothing(lang: Lang) -> String {
+    i18n::tr(lang, "status_no_components").to_string()
+}
+
 pub fn removing_game(lang: Lang, name: &str) -> String {
     i18n::fill(lang, "status_removing_game", &[("name", name)])
 }

@@ -562,20 +562,29 @@ accounts, no logins, no game installation/update management.
   in its own process group and returns it to the caller.
 - Windows components are installed before the first launch of a local Windows
   game with `winetricks` (bundled) and the selected Proton's wine, targeting
-  the real Wine prefix: `<prefix>/pfx` for umu/Proton compat data, or a plain
-  prefix that already has `drive_c`. The effective verb list is the per-game
-  override from the editor, then the global setting, then the built-in defaults
-  (`vcrun2022 d3dx9 d3dcompiler_47`); the global field falls back to the
-  built-in defaults when empty. The game editor exposes Minimal, Common,
-  Moderate and Aggressive presets and a free-form per-game list. Pending verbs
-  are installed in one winetricks process; a failing batch is split recursively
-  to isolate the bad verb instead of restarting winetricks for every verb. The
-  Aggressive preset omits `wmp10`, which is 32-bit only and always fails in the
-  win64 prefixes used by Proton. A marker in the prefix stores installed verbs;
-  failed verbs are recorded and skipped by the automatic path, and the editor's
-  install action retries them. Long installs keep the verb list fixed in the
-  status pill and show its process spinner until winetricks exits. Failures are
-  logged to `logs/winetricks.log` and never block the launch.
+  the real Wine prefix: `<prefix>/pfx` for umu/Proton compat data, or the root
+  for `WINEPREFIX`-style prefixes (including `pfx -> .`). The effective verb
+  list is the per-game override from the editor, then the global selection in
+  Preferences (None, Minimal, Common, Moderate, Aggressive or a custom list).
+  An empty value means None: no components are installed and there is no hidden
+  built-in fallback. A per-game "Use global default" follows the global
+  selection exactly. Recorded verbs are skipped. When the selection shrinks,
+  winetricks cannot uninstall, so the prefix is rebuilt: the user profile
+  (`drive_c/users`), `drive_c/ProgramData`, `user.reg` and `userdef.reg` are
+  copied into the fresh prefix with the global Wine DLL-override key stripped,
+  then the remaining verbs are installed. The reset uses a journal plus backup
+  and rolls back on failure, so an interrupted rebuild restores the old prefix
+  on the next run. Both "Install now" and the automatic pre-launch switch run
+  this sync. The game editor exposes the same
+  presets and a free-form per-game list. Pending verbs are installed in one
+  winetricks process; a failing batch is split recursively to isolate the bad
+  verb instead of restarting winetricks for every verb. The Aggressive preset
+  omits `wmp10`, which is 32-bit only and always fails in the win64 prefixes
+  used by Proton. A marker in the prefix stores installed verbs; failed verbs
+  are recorded and skipped by the automatic path, and the editor's install
+  action retries them. Long installs keep the verb list fixed in the status pill
+  and show its process spinner until winetricks exits. Failures are logged to
+  `logs/winetricks.log` and never block the launch.
 - The desktop and Big Picture both use the bundled Nunito
   (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
   `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so
