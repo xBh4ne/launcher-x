@@ -179,52 +179,69 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   margin-right: 16px;
 }
 
-.info-cell {
-  padding: 2px 0;
+.app-info-group listbox.boxed-list {
+  background-color: alpha(@window_fg_color, 0.05);
+  border-radius: 16px;
 }
 
-.info-caption {
-  font-size: 10px;
-  letter-spacing: 0.6px;
-  color: alpha(@window_fg_color, 0.55);
+.app-info-icon {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 12px;
+  background-color: alpha(@accent_bg_color, 0.14);
+  color: @window_fg_color;
 }
 
-.info-value {
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-.info-icon {
-  color: alpha(@window_fg_color, 0.72);
-}
-
-.info-pill {
-  border-radius: 999px;
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.info-pill-on {
-  background-color: alpha(@success_color, 0.18);
-  color: @success_color;
-}
-
-.info-pill-off {
-  background-color: alpha(@window_fg_color, 0.08);
+.app-info-label {
+  font-size: 12px;
   color: alpha(@window_fg_color, 0.62);
 }
 
-.info-divider {
-  border-left-width: 1px;
-  border-left-style: solid;
-  border-left-color: alpha(@window_fg_color, 0.10);
-  padding-left: 14px;
-  margin-left: 14px;
+.app-info-value {
+  font-size: 16px;
+  font-weight: 600;
+  color: @window_fg_color;
 }
 
-/* Floating desktop status pill. It is not measured by the overlay, so it
+.app-info-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: alpha(@accent_bg_color, 0.18);
+  color: @window_fg_color;
+}
+
+.app-info-badge-label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.app-info-attention {
+  padding: 12px;
+  border-radius: 12px;
+  background-color: alpha(@warning_color, 0.14);
+}
+
+.app-info-attention-icon {
+  color: @warning_color;
+}
+
+.app-info-attention-text {
+  font-size: 14px;
+  color: @window_fg_color;
+}
+
+.app-info-action {
+  padding: 4px 14px;
+  border-radius: 999px;
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @window_fg_color;
+}
+
+.app-info-action:hover {
+  background-color: alpha(@accent_bg_color, 0.32);
+}
+
+/* Floating desktop status pill./* Floating desktop status pill. It is not measured by the overlay, so it
    never moves the grid or changes the window size. */
 .status-pill {
   background-color: @window_bg_color;

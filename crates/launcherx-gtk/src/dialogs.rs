@@ -15,6 +15,7 @@ use launcherx_core::covers;
 use launcherx_core::executables::{self, ExecutableCandidate, ExecutableSelection};
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import::local as local_import;
+use launcherx_core::info::{self, Attention, InfoView};
 use launcherx_core::model::{Game, LaunchMode, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::ProtonInstallation;
@@ -335,58 +336,170 @@ fn winetricks_preset_index(text: Option<&str>) -> u32 {
 }
 
 type EditorSave = Rc<dyn Fn()>;
+type InfoRefresh = Rc<dyn Fn()>;
+type InfoRefreshHolder = Rc<RefCell<Option<InfoRefresh>>>;
 
-fn info_cell(label: &str, value: &str, icon: Option<&str>, pill: Option<bool>) -> gtk::Box {
-    let cell = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(3)
-        .halign(gtk::Align::Fill)
+fn info_tile(lang: Lang, label: &str, value: &str, icon: &str) -> gtk::Box {
+    let tile = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
-        .hexpand(true)
-        .css_classes(["info-cell"])
+        .build();
+    let icon_box = gtk::Box::builder()
+        .width_request(40)
+        .height_request(40)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["app-info-icon"])
+        .build();
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(20);
+    image.set_halign(gtk::Align::Center);
+    image.set_valign(gtk::Align::Center);
+    icon_box.append(&image);
+
+    let labels = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .valign(gtk::Align::Center)
         .build();
     let caption = gtk::Label::builder()
-        .label(label.to_uppercase())
-        .xalign(0.5)
-        .halign(gtk::Align::Center)
-        .justify(gtk::Justification::Center)
-        .css_classes(["info-caption"])
+        .label(label)
+        .xalign(0.0)
+        .css_classes(["app-info-label"])
         .build();
-    let row = gtk::Box::builder()
+    let value_label = gtk::Label::builder()
+        .label(value)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(32)
+        .css_classes(["app-info-value"])
+        .build();
+    value_label.set_tooltip_text(Some(value));
+    labels.append(&caption);
+    labels.append(&value_label);
+    tile.append(&icon_box);
+    tile.append(&labels);
+
+    let accessible = i18n::fill(
+        lang,
+        "info_tile_a11y",
+        &[("label", label), ("value", value)],
+    );
+    tile.set_accessible_role(gtk::AccessibleRole::Group);
+    tile.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+    tile
+}
+
+fn online_fix_badge(lang: Lang) -> gtk::Box {
+    let badge = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
-        .halign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
+        .css_classes(["app-info-badge"])
         .build();
-    if let Some(icon) = icon {
-        let image = gtk::Image::from_icon_name(icon);
-        image.set_pixel_size(16);
-        image.add_css_class("info-icon");
-        row.append(&image);
+    let icon = gtk::Image::from_icon_name("online-fix-symbolic");
+    icon.set_pixel_size(16);
+    icon.set_valign(gtk::Align::Center);
+    badge.append(&icon);
+    let label = gtk::Label::new(Some(i18n::tr(lang, "online_fix")));
+    label.add_css_class("app-info-badge-label");
+    badge.append(&label);
+    badge.set_accessible_role(gtk::AccessibleRole::Status);
+    let text = i18n::tr(lang, "online_fix");
+    badge.update_property(&[gtk::accessible::Property::Label(text)]);
+    badge
+}
+
+fn attention_banner(lang: Lang, attention: Attention, exe_pick: &gtk::Button) -> gtk::Box {
+    let (message, action) = match attention {
+        Attention::ExecutableMissing => (
+            i18n::tr(lang, "info_executable_missing"),
+            i18n::tr(lang, "info_choose"),
+        ),
+        Attention::PlatformUnknown => (
+            i18n::tr(lang, "info_platform_unknown"),
+            i18n::tr(lang, "info_configure"),
+        ),
+    };
+    let banner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .halign(gtk::Align::Fill)
+        .hexpand(true)
+        .css_classes(["app-info-attention"])
+        .build();
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.set_pixel_size(20);
+    icon.set_valign(gtk::Align::Center);
+    icon.add_css_class("app-info-attention-icon");
+    let message_label = gtk::Label::builder()
+        .label(message)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .css_classes(["app-info-attention-text"])
+        .build();
+    let button = gtk::Button::builder()
+        .label(action)
+        .valign(gtk::Align::Center)
+        .css_classes(["app-info-action"])
+        .build();
+    let picker = exe_pick.clone();
+    button.connect_clicked(move |_| picker.emit_clicked());
+    banner.append(&icon);
+    banner.append(&message_label);
+    banner.append(&button);
+    banner.set_accessible_role(gtk::AccessibleRole::Alert);
+    banner.update_property(&[gtk::accessible::Property::Label(message)]);
+    banner
+}
+
+fn fill_info_body(body: &gtk::Box, lang: Lang, view: &InfoView, exe_pick: &gtk::Button) {
+    while let Some(child) = body.first_child() {
+        body.remove(&child);
     }
-    if let Some(yes) = pill {
-        let pill = gtk::Label::builder()
-            .label(value)
-            .css_classes([
-                "info-pill",
-                if yes { "info-pill-on" } else { "info-pill-off" },
-            ])
-            .build();
-        row.append(&pill);
-    } else {
-        let value = gtk::Label::builder()
-            .label(value)
-            .xalign(0.5)
-            .halign(gtk::Align::Center)
-            .justify(gtk::Justification::Center)
-            .wrap(true)
-            .css_classes(["info-value"])
-            .build();
-        row.append(&value);
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .max_children_per_line(3)
+        .min_children_per_line(1)
+        .column_spacing(32)
+        .row_spacing(16)
+        .homogeneous(false)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Start)
+        .build();
+    flow.append(&info_tile(
+        lang,
+        i18n::tr(lang, "info_origin"),
+        i18n::tr(lang, view.origin.i18n_key()),
+        view.origin.icon_name(),
+    ));
+    if let Some(runtime) = view.runtime {
+        let value = i18n::fill(
+            lang,
+            "info_runtime",
+            &[
+                ("system", i18n::tr(lang, runtime.system.i18n_key())),
+                ("engine", i18n::tr(lang, runtime.engine.i18n_key())),
+            ],
+        );
+        flow.append(&info_tile(
+            lang,
+            i18n::tr(lang, "info_execution"),
+            &value,
+            "system-run-symbolic",
+        ));
     }
-    cell.append(&caption);
-    cell.append(&row);
-    cell
+    if view.online_fix {
+        flow.append(&online_fix_badge(lang));
+    }
+    body.append(&flow);
+    if let Some(attention) = view.attention {
+        body.append(&attention_banner(lang, attention, exe_pick));
+    }
 }
 
 /// Libadwaita caps AdwPreferencesPage content at 600 px. Let both the per-game
@@ -423,91 +536,12 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     // Filled in once all fields exist; path pickers call it after choosing.
     let save_holder: Rc<RefCell<Option<EditorSave>>> = Rc::new(RefCell::new(None));
+    // Set after the executable controls exist; the Info card refreshes through
+    // it so choosing an executable immediately clears the attention banner.
+    let info_refresh_holder: InfoRefreshHolder = Rc::new(RefCell::new(None));
 
     let launch = game.effective_launch_mode();
     let uses_proton = game.is_windows() && launch == LaunchMode::Umu;
-    let source_label = match game.source {
-        launcherx_core::model::Source::Steam => i18n::tr(lang, "steam"),
-        launcherx_core::model::Source::Epic => i18n::tr(lang, "epic"),
-        launcherx_core::model::Source::Local => i18n::tr(lang, "local_single"),
-    };
-    let unresolved =
-        game.source == launcherx_core::model::Source::Local && game.executable.is_none();
-    let platform_known = game.meta_str(meta::PLATFORM).is_some() || game.executable.is_some();
-    let platform_label = if game.is_windows() {
-        i18n::tr(lang, "windows")
-    } else if platform_known {
-        i18n::tr(lang, "linux")
-    } else {
-        i18n::tr(lang, "unknown")
-    };
-    let engine_label = if unresolved {
-        // The executable is chosen by the import prompt; do not pretend the
-        // game is ready to launch with Proton or native until then.
-        i18n::tr(lang, "engine_unknown")
-    } else {
-        match launch {
-            // Steam still launches through its client, but it runs the game
-            // with Proton; showing "Steam" here would repeat the platform.
-            LaunchMode::Steam => i18n::tr(lang, "engine_proton"),
-            LaunchMode::Epic => i18n::tr(lang, "engine_epic"),
-            LaunchMode::Native => i18n::tr(lang, "engine_native"),
-            LaunchMode::Umu => i18n::tr(lang, "engine_proton"),
-        }
-    };
-    let info_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "info"))
-        .build();
-    let info_row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .homogeneous(true)
-        .spacing(0)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(4)
-        .margin_end(4)
-        .build();
-    let source_icon = match game.source {
-        launcherx_core::model::Source::Steam => Some("steam-symbolic"),
-        launcherx_core::model::Source::Epic => Some("epic-symbolic"),
-        launcherx_core::model::Source::Local => Some("folder-symbolic"),
-    };
-    let mut info_cells = 0;
-    let mut add_info = |cell: gtk::Box| {
-        if info_cells > 0 {
-            cell.add_css_class("info-divider");
-        }
-        info_row.append(&cell);
-        info_cells += 1;
-    };
-    add_info(info_cell(
-        i18n::tr(lang, "game_platform"),
-        source_label,
-        source_icon,
-        None,
-    ));
-    add_info(info_cell(
-        i18n::tr(lang, "engine"),
-        engine_label,
-        None,
-        None,
-    ));
-    add_info(info_cell(
-        i18n::tr(lang, "system"),
-        platform_label,
-        None,
-        None,
-    ));
-    if game.source == launcherx_core::model::Source::Local && game.is_windows() && !unresolved {
-        add_info(info_cell(
-            i18n::tr(lang, "online_fix"),
-            i18n::tr(lang, if game.online_fix { "yes" } else { "no" }),
-            None,
-            Some(game.online_fix),
-        ));
-    }
-    info_group.add(&info_row);
-    page.add(&info_group);
 
     let general = adw::PreferencesGroup::builder()
         .title(i18n::tr(lang, "game"))
@@ -534,6 +568,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     let exe_value_weak = exe_value.clone();
     let ui_weak = ui.clone();
     let holder = save_holder.clone();
+    let info_refresh_for_pick = info_refresh_holder.clone();
     exe_pick.connect_clicked(move |_| {
         let Some(row) = exe_row_weak.upgrade() else {
             return;
@@ -541,6 +576,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let value = exe_value_weak.clone();
         let ui = ui_weak.clone();
         let holder = holder.clone();
+        let refresh = info_refresh_for_pick.clone();
         file_chooser(
             ui,
             "Select the game executable (usually .exe)",
@@ -550,6 +586,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 *value.borrow_mut() = Some(path);
                 if let Some(save) = holder.borrow().as_ref() {
                     save();
+                }
+                if let Some(refresh) = refresh.borrow().as_ref() {
+                    refresh();
                 }
             },
         );
@@ -575,6 +614,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let exe_row = exe_row.downgrade();
         let exe_value = exe_value.clone();
         let holder = save_holder.clone();
+        let refresh = info_refresh_holder.clone();
         let root = root_for_detect.clone();
         move |candidate: ExecutableCandidate| {
             if let Some(row) = exe_row.upgrade() {
@@ -590,6 +630,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
             if let Some(save) = holder.borrow().as_ref() {
                 save();
+            }
+            if let Some(refresh) = refresh.borrow().as_ref() {
+                refresh();
             }
             ui.update_tile(&game_id);
         }
@@ -632,6 +675,47 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
     }
 
+    let info_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "info"))
+        .build();
+    info_group.add_css_class("app-info-group");
+    let info_body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(16)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+    info_group.add(&info_body);
+    let refresh_info: InfoRefresh = Rc::new({
+        let ui = ui.clone();
+        let game_id = game_id.to_string();
+        let body = info_body.clone();
+        let picker = exe_pick.downgrade();
+        let exe_row = exe_row.downgrade();
+        move || {
+            let game = ui.state.borrow().library.game(&game_id).cloned();
+            let Some(game) = game else {
+                return;
+            };
+            let Some(picker) = picker.upgrade() else {
+                return;
+            };
+            let input = info::GameInfoInput::from_game(&game);
+            let view = info::info_view(&input);
+            fill_info_body(&body, lang, &view, &picker);
+            if let Some(row) = exe_row.upgrade() {
+                // The attention banner is the single missing-executable UI;
+                // hide the duplicate editable row until it is resolved.
+                row.set_visible(view.attention.is_none());
+            }
+        }
+    });
+    *info_refresh_holder.borrow_mut() = Some(refresh_info.clone());
+    refresh_info();
+
+    page.add(&info_group);
     page.add(&general);
 
     let proton_group = adw::PreferencesGroup::builder()

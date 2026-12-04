@@ -15,6 +15,7 @@ pub mod fixes;
 pub mod fsutil;
 pub mod i18n;
 pub mod import;
+pub mod info;
 pub mod launch;
 pub mod library;
 pub mod model;

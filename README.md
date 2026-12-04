@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.33-brightgreen?style=flat-square" alt="Download 1.0.33"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.34-brightgreen?style=flat-square" alt="Download 1.0.34"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -151,11 +151,14 @@ path.
   Microsoft files are downloaded by winetricks at runtime and are never stored
   in the repository; cabextract and curl or wget must be installed.
 - **Per-game editor** with autosave on focus loss / switch changes. A read-only
-  Info strip shows the game type, the engine chosen automatically, the platform
-  and whether an online-fix is active; there is no engine picker. It edits name,
-  executable, arguments and cover. Proton, WINEPREFIX and Windows components
-  appear only for Windows Proton launches. **Remove game** deletes the local
-  folder after confirmation; Steam and Epic entries have no remove action.
+  Info card shows the origin, the automatic execution ("Windows · Proton",
+  "Linux · Nativo") and an Online-fix badge only when it is active; there is no
+  engine picker and no "No" column. If the executable or platform is missing,
+  the card shows an attention banner that opens the existing executable picker.
+  It edits name, executable, arguments and cover. Proton, WINEPREFIX and
+  Windows components appear only for Windows Proton launches. **Remove game**
+  deletes the local folder after confirmation; Steam and Epic entries have no
+  remove action.
 - **First-run guide**: a short modal with what the system must provide, the
   install command for Arch, Debian/Ubuntu or Fedora detected from the system,
   a copy button and a "do not show again" switch.
@@ -297,14 +300,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.33-x86_64.AppImage`).
+(`RogueLauncher-1.0.34-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.33-x86_64.AppImage
-./RogueLauncher-1.0.33-x86_64.AppImage
+chmod +x RogueLauncher-1.0.34-x86_64.AppImage
+./RogueLauncher-1.0.34-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -316,7 +319,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.33-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.34-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source

@@ -396,18 +396,33 @@ impl Detail {
         self.title.set_label(&game.name);
         self.logo
             .set_logo(bp.asset_paths(&game.id).logo.as_deref(), bp.reduce_motion());
-        self.source_badge.set_label(game.source.label());
-        self.platform_badge.set_label(if game.is_windows() {
-            "Windows"
-        } else {
-            "Linux"
-        });
+        let source = match game.source {
+            launcherx_core::model::Source::Steam => i18n::tr(lang, "steam"),
+            launcherx_core::model::Source::Epic => i18n::tr(lang, "epic"),
+            launcherx_core::model::Source::Local => i18n::tr(lang, "local_single"),
+        };
+        self.source_badge.set_label(source);
+        self.platform_badge.set_label(i18n::tr(
+            lang,
+            if game.is_windows() {
+                "windows"
+            } else {
+                "linux"
+            },
+        ));
         self.fix_badge.set_visible(game.online_fix);
         self.fix_badge.set_label(i18n::tr(lang, "online_fix"));
         let description = game.meta_str("description").unwrap_or_default();
         self.description.set_label(description);
         self.description.set_visible(!description.is_empty());
-        self.launch_info.set_label(game.launch_mode.label());
+        let engine = match game.launch_mode {
+            launcherx_core::model::LaunchMode::Steam | launcherx_core::model::LaunchMode::Umu => {
+                "engine_proton"
+            }
+            launcherx_core::model::LaunchMode::Epic => "engine_epic",
+            launcherx_core::model::LaunchMode::Native => "engine_native",
+        };
+        self.launch_info.set_label(i18n::tr(lang, engine));
         self.last_info
             .set_label(&match format_timestamp(game.last_played, lang) {
                 Some(date) => date,

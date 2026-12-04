@@ -1268,15 +1268,21 @@ impl Home {
         } else {
             i18n::tr(bp.lang(), "bp_never_played").to_string()
         };
-        let platform = if game.is_windows() {
-            "Windows"
-        } else {
-            "Linux"
+        let source = match game.source {
+            launcherx_core::model::Source::Steam => i18n::tr(bp.lang(), "steam"),
+            launcherx_core::model::Source::Epic => i18n::tr(bp.lang(), "epic"),
+            launcherx_core::model::Source::Local => i18n::tr(bp.lang(), "local_single"),
         };
-        self.meta.set_label(&format!(
-            "{}  ·  {platform}  ·  {last}",
-            game.source.label()
-        ));
+        let platform = i18n::tr(
+            bp.lang(),
+            if game.is_windows() {
+                "windows"
+            } else {
+                "linux"
+            },
+        );
+        self.meta
+            .set_label(&format!("{source}  ·  {platform}  ·  {last}"));
         self.update_status_visuals(bp, &game);
         let paths = bp.asset_paths(game_id);
         self.logo

@@ -78,6 +78,38 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Online-fix",
             It => "Online-fix",
         },
+        "info_origin" => match lang {
+            En => "Origin",
+            It => "Origine",
+        },
+        "info_execution" => match lang {
+            En => "Execution",
+            It => "Esecuzione",
+        },
+        "info_runtime" => match lang {
+            En => "{system} · {engine}",
+            It => "{system} · {engine}",
+        },
+        "info_executable_missing" => match lang {
+            En => "Executable not selected",
+            It => "Eseguibile non scelto",
+        },
+        "info_platform_unknown" => match lang {
+            En => "Platform not detected",
+            It => "Piattaforma non rilevata",
+        },
+        "info_choose" => match lang {
+            En => "Choose…",
+            It => "Scegli…",
+        },
+        "info_configure" => match lang {
+            En => "Configure",
+            It => "Configura",
+        },
+        "info_tile_a11y" => match lang {
+            En => "{label}: {value}",
+            It => "{label}: {value}",
+        },
 
         // Header / toolbar.
         "categories" => match lang {
@@ -164,22 +196,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Info",
             It => "Info",
         },
-        "game_platform" => match lang {
-            En => "Platform",
-            It => "Piattaforma",
-        },
-        "system" => match lang {
-            En => "System",
-            It => "Sistema",
-        },
-        "game_type" => match lang {
-            En => "Game type",
-            It => "Tipo di gioco",
-        },
-        "platform" => match lang {
-            En => "Platform",
-            It => "Piattaforma",
-        },
         "windows" => match lang {
             En => "Windows",
             It => "Windows",
@@ -187,22 +203,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "linux" => match lang {
             En => "Linux",
             It => "Linux",
-        },
-        "unknown" => match lang {
-            En => "Unknown",
-            It => "Sconosciuto",
-        },
-        "engine_unknown" => match lang {
-            En => "Not selected",
-            It => "Da scegliere",
-        },
-        "linux_native" => match lang {
-            En => "Linux native",
-            It => "Linux nativo",
-        },
-        "engine_steam" => match lang {
-            En => "Steam",
-            It => "Steam",
         },
         "engine_epic" => match lang {
             En => "Epic Games",
@@ -215,14 +215,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "engine_proton" => match lang {
             En => "Proton",
             It => "Proton",
-        },
-        "yes" => match lang {
-            En => "Yes",
-            It => "Sì",
-        },
-        "no" => match lang {
-            En => "No",
-            It => "No",
         },
         "reset_prefix_automatic" => match lang {
             En => "Reset prefix",

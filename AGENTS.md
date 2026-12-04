@@ -80,7 +80,8 @@ accounts, no logins, no game installation/update management.
     local discovery, executable detection, online-fix detection and overrides,
     Proton discovery, launch planning, settings/library persistence, cover
     providers (SteamGridDB, Steam and the internal others), the cover source
-    cache and winetricks component installation.
+    cache, the pure per-game `InfoView` derivation and winetricks component
+    installation.
   - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
@@ -306,16 +307,18 @@ accounts, no logins, no game installation/update management.
   through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
   are no manual Save or Play buttons inside it. It opens with a read-only Info
-  strip (type, derived engine, platform, online fix), then edits name,
+  card derived by the pure `info::info_view`: an Origin tile, an Execution tile
+  ("System · Engine") and, only when active, the Online-fix badge. A missing
+  executable or platform becomes an attention banner whose button reuses the
+  existing executable picker; there is no "No" badge or empty column. The card
+  is a wrapping FlowBox, so it adapts to narrow dialogs. It then edits name,
   executable, arguments and cover. There is no launch-mode choice. Proton,
   WINEPREFIX and Windows components appear only for Windows Proton launches,
   never for native Linux or plain store launches. The prefix row's Reset is
   disabled without a custom prefix and asks for confirmation. The cover search
   title, working directory, command preview, per-game environment and extra DLL
   overrides are not exposed; the working directory is derived from the
-  executable when missing. A local game whose executable is still unresolved
-  shows `Sconosciuto` / `Da scegliere` instead of a guessed system and engine.
-  Rows whose title is enough carry no description.
+  executable when missing. Rows whose title is enough carry no description.
 - Local games get a one-way `.desktop` entry in `~/.local/share/applications`,
   created if missing and removed when the game leaves the library. The entry
   icon is the executable icon when `icoextract` and `ffmpeg` are available,
