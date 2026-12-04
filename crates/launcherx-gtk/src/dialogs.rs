@@ -504,6 +504,22 @@ fn fill_info_body(body: &gtk::Box, lang: Lang, view: &InfoView, exe_pick: &gtk::
     }
 }
 
+fn find_text_label(widget: &gtk::Widget, text: &str) -> Option<gtk::Label> {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.label() == text
+    {
+        return Some(label.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Some(found) = find_text_label(&next, text) {
+            return Some(found);
+        }
+        child = next.next_sibling();
+    }
+    None
+}
+
 fn find_first_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
     if widget.css_classes().iter().any(|item| item == class) {
         return Some(widget.clone());
@@ -691,28 +707,15 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
     }
 
-    let info_group = adw::PreferencesGroup::new();
+    let info_group = adw::PreferencesGroup::builder()
+        .title(i18n::tr(lang, "info"))
+        .build();
     info_group.add_css_class("app-info-group");
-    let info_card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(8)
-        .margin_end(8)
-        .build();
-    let info_title = gtk::Label::builder()
-        .label(i18n::tr(lang, "info"))
-        .xalign(0.0)
-        .css_classes(["app-info-title"])
-        .build();
     let info_body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
         .build();
-    info_card.append(&info_title);
-    info_card.append(&info_body);
-    info_group.add(&info_card);
+    info_group.add(&info_body);
     let refresh_info: InfoRefresh = Rc::new({
         let ui = ui.clone();
         let game_id = game_id.to_string();
@@ -1325,22 +1328,33 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
     if std::env::var_os("LX_INFO_BOUNDS").is_some() {
-        let card = info_card.clone();
-        let title = info_title.clone();
         let body = info_body.clone();
+        let info_group = info_group.clone();
+        let general = general.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
             let Some(icon) = find_first_class(body.upcast_ref(), "app-info-icon") else {
                 eprintln!("INFO_BOUNDS missing icon");
                 return;
             };
-            let title_bounds = card.compute_bounds(&title);
-            let icon_bounds = card.compute_bounds(&icon);
+            let info_title = find_text_label(info_group.upcast_ref(), i18n::tr(lang, "info"));
+            let general_title = find_text_label(general.upcast_ref(), i18n::tr(lang, "game"));
+            let name_label = find_text_label(general.upcast_ref(), i18n::tr(lang, "name"));
+            let title_bounds = info_title
+                .as_ref()
+                .and_then(|title| dialog.compute_bounds(title));
+            let general_title_bounds = general_title
+                .as_ref()
+                .and_then(|title| dialog.compute_bounds(title));
+            let name_bounds = name_label
+                .as_ref()
+                .and_then(|label| dialog.compute_bounds(label));
+            let icon_bounds = dialog.compute_bounds(&icon);
             let tile_bounds = find_first_class(body.upcast_ref(), "app-info-tile")
-                .and_then(|tile| card.compute_bounds(&tile));
-            let body_bounds = card.compute_bounds(&body);
+                .and_then(|tile| dialog.compute_bounds(&tile));
+            let body_bounds = dialog.compute_bounds(&body);
             let flow_bounds = body
                 .first_child()
-                .and_then(|flow| card.compute_bounds(&flow));
+                .and_then(|flow| dialog.compute_bounds(&flow));
             let info_group_bounds = dialog.compute_bounds(&info_group);
             let general_group_bounds = dialog.compute_bounds(&general);
             let info_list = find_first_class(info_group.upcast_ref(), "boxed-list")
@@ -1358,8 +1372,10 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 )
             });
             eprintln!(
-                "INFO_BOUNDS title_x={:?} body_x={:?} flow_x={:?} tile_x={:?} icon_x={:?} icon_size={}x{} image_center={:?} square_center=({:.1},{:.1})",
+                "INFO_BOUNDS info_title_x={:?} general_title_x={:?} name_x={:?} body_x={:?} flow_x={:?} tile_x={:?} icon_x={:?} icon_size={}x{} image_center={:?} square_center=({:.1},{:.1})",
                 title_bounds.map(|rect| rect.x()),
+                general_title_bounds.map(|rect| rect.x()),
+                name_bounds.map(|rect| rect.x()),
                 body_bounds.map(|rect| rect.x()),
                 flow_bounds.map(|rect| rect.x()),
                 tile_bounds.map(|rect| rect.x()),

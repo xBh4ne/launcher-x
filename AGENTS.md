@@ -307,11 +307,12 @@ accounts, no logins, no game installation/update management.
   through the official launcher.
 - The game editor autosaves on field focus-out and switch/combo changes; there
   are no manual Save or Play buttons inside it. It opens with a read-only Info
-  card derived by the pure `info::info_view`: an Origin tile, an Execution tile
-  ("System · Engine") and, only when active, the Online-fix badge. A missing
+  section (no card) derived by the pure `info::info_view`: an Origin tile, an
+  Execution tile ("System · Engine") and, only when active, the Online-fix
+  badge. Its title and content share the group-title axis; the tile row is a
+  wrapping FlowBox. A missing
   executable or platform becomes an attention banner whose button reuses the
-  existing executable picker; there is no "No" badge or empty column. The card
-  is a wrapping FlowBox, so it adapts to narrow dialogs. It then edits name,
+  existing executable picker; there is no "No" badge or empty column. It then edits name,
   executable, arguments and cover. There is no launch-mode choice. Proton,
   WINEPREFIX and Windows components appear only for Windows Proton launches,
   never for native Linux or plain store launches. The prefix row's Reset is
