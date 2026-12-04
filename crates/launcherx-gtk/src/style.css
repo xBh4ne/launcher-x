@@ -184,6 +184,30 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   border-radius: 16px;
 }
 
+.app-info-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: @window_fg_color;
+}
+
+/* FlowBox adds its own child inset; the card already provides the gutter and
+   the title/tile must share the exact same left edge. */
+.app-info-flow,
+.app-info-flow > flowboxchild {
+  padding: 0;
+  margin: 0;
+}
+
+/* The Info card is read-only: no row hover/selection tint. */
+.app-info-group listbox > row:hover,
+.app-info-group listbox > row:selected {
+  background-color: transparent;
+}
+
+.app-info-flow > flowboxchild:hover {
+  background-color: transparent;
+}
+
 .app-info-icon {
   min-width: 40px;
   min-height: 40px;
@@ -206,7 +230,8 @@ preferencespage > scrolledwindow > viewport > clamp > box {
 .app-info-badge {
   padding: 4px 10px;
   border-radius: 999px;
-  background-color: alpha(@accent_bg_color, 0.18);
+  background-color: alpha(#3584e4, 0.18);
+  border: 1px solid alpha(#3584e4, 0.32);
   color: @window_fg_color;
 }
 

@@ -345,8 +345,9 @@ fn info_tile(lang: Lang, label: &str, value: &str, icon: &str) -> gtk::Box {
         .spacing(12)
         .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
+        .css_classes(["app-info-tile"])
         .build();
-    let icon_box = gtk::Box::builder()
+    let icon_box = gtk::CenterBox::builder()
         .width_request(40)
         .height_request(40)
         .halign(gtk::Align::Center)
@@ -357,7 +358,7 @@ fn info_tile(lang: Lang, label: &str, value: &str, icon: &str) -> gtk::Box {
     image.set_pixel_size(20);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
-    icon_box.append(&image);
+    icon_box.set_center_widget(Some(&image));
 
     let labels = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -470,6 +471,7 @@ fn fill_info_body(body: &gtk::Box, lang: Lang, view: &InfoView, exe_pick: &gtk::
         .homogeneous(false)
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Start)
+        .css_classes(["app-info-flow"])
         .build();
     flow.append(&info_tile(
         lang,
@@ -490,7 +492,7 @@ fn fill_info_body(body: &gtk::Box, lang: Lang, view: &InfoView, exe_pick: &gtk::
             lang,
             i18n::tr(lang, "info_execution"),
             &value,
-            "system-run-symbolic",
+            "computer-symbolic",
         ));
     }
     if view.online_fix {
@@ -500,6 +502,20 @@ fn fill_info_body(body: &gtk::Box, lang: Lang, view: &InfoView, exe_pick: &gtk::
     if let Some(attention) = view.attention {
         body.append(&attention_banner(lang, attention, exe_pick));
     }
+}
+
+fn find_first_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    if widget.css_classes().iter().any(|item| item == class) {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Some(found) = find_first_class(&next, class) {
+            return Some(found);
+        }
+        child = next.next_sibling();
+    }
+    None
 }
 
 /// Libadwaita caps AdwPreferencesPage content at 600 px. Let both the per-game
@@ -675,19 +691,28 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
     }
 
-    let info_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "info"))
-        .build();
+    let info_group = adw::PreferencesGroup::new();
     info_group.add_css_class("app-info-group");
+    let info_card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    let info_title = gtk::Label::builder()
+        .label(i18n::tr(lang, "info"))
+        .xalign(0.0)
+        .css_classes(["app-info-title"])
+        .build();
     let info_body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(16)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(4)
-        .margin_end(4)
         .build();
-    info_group.add(&info_body);
+    info_card.append(&info_title);
+    info_card.append(&info_body);
+    info_group.add(&info_card);
     let refresh_info: InfoRefresh = Rc::new({
         let ui = ui.clone();
         let game_id = game_id.to_string();
@@ -1299,6 +1324,61 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
+    if std::env::var_os("LX_INFO_BOUNDS").is_some() {
+        let card = info_card.clone();
+        let title = info_title.clone();
+        let body = info_body.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            let Some(icon) = find_first_class(body.upcast_ref(), "app-info-icon") else {
+                eprintln!("INFO_BOUNDS missing icon");
+                return;
+            };
+            let title_bounds = card.compute_bounds(&title);
+            let icon_bounds = card.compute_bounds(&icon);
+            let tile_bounds = find_first_class(body.upcast_ref(), "app-info-tile")
+                .and_then(|tile| card.compute_bounds(&tile));
+            let body_bounds = card.compute_bounds(&body);
+            let flow_bounds = body
+                .first_child()
+                .and_then(|flow| card.compute_bounds(&flow));
+            let info_group_bounds = dialog.compute_bounds(&info_group);
+            let general_group_bounds = dialog.compute_bounds(&general);
+            let info_list = find_first_class(info_group.upcast_ref(), "boxed-list")
+                .and_then(|list| dialog.compute_bounds(&list));
+            let general_list = find_first_class(general.upcast_ref(), "boxed-list")
+                .and_then(|list| dialog.compute_bounds(&list));
+            let image = icon.first_child();
+            let image_center = image.as_ref().and_then(|image| {
+                image.compute_point(
+                    &icon,
+                    &gtk::graphene::Point::new(
+                        image.width() as f32 / 2.0,
+                        image.height() as f32 / 2.0,
+                    ),
+                )
+            });
+            eprintln!(
+                "INFO_BOUNDS title_x={:?} body_x={:?} flow_x={:?} tile_x={:?} icon_x={:?} icon_size={}x{} image_center={:?} square_center=({:.1},{:.1})",
+                title_bounds.map(|rect| rect.x()),
+                body_bounds.map(|rect| rect.x()),
+                flow_bounds.map(|rect| rect.x()),
+                tile_bounds.map(|rect| rect.x()),
+                icon_bounds.map(|rect| rect.x()),
+                icon.width(),
+                icon.height(),
+                image_center.map(|point| (point.x(), point.y())),
+                icon.width() as f64 / 2.0,
+                icon.height() as f64 / 2.0,
+            );
+            eprintln!(
+                "INFO_GROUP_BOUNDS info={:?} general={:?} info_list={:?} general_list={:?}",
+                info_group_bounds.map(|rect| (rect.x(), rect.width())),
+                general_group_bounds.map(|rect| (rect.x(), rect.width())),
+                info_list.map(|rect| (rect.x(), rect.width())),
+                general_list.map(|rect| (rect.x(), rect.width())),
+            );
+        });
+    }
     tracing::debug!("editor built in {:?}", started.elapsed());
 }
 
